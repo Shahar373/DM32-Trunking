@@ -87,12 +87,23 @@ function Write-Dm32Log([string]$Log, [string]$Text) {
 	Add-Content -Encoding utf8 -Path $Log -Value $Text
 }
 
+# Runs a native command and returns its stdout and stderr lines as strings; the exit code stays in $LASTEXITCODE.
+# Windows PowerShell 5.1 turns every stderr line of a redirected native command into an error record, and with
+# $ErrorActionPreference = 'Stop' (set above) the first one ends the script with NativeCommandError. So the
+# preference is relaxed for this call only. Arguments must not contain double quotes: 5.1 passes them on unescaped.
+function Invoke-Dm32Native([string]$Exe, [string[]]$Arguments) {
+	foreach ($a in $Arguments) { if ($a.Contains('"')) { throw "argument with a double quote refused: $a" } }
+	$ErrorActionPreference = 'Continue'
+	$out = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" }
+	return , ([string[]]$out)
+}
+
 # Runs Windows Python ("py") with the given arguments after the read-only check; output goes to the screen and the log.
 # Returns the exit code.
 function Invoke-Dm32Py([string]$Log, [string[]]$PyArgs) {
 	Assert-Dm32ReadOnly $PyArgs
 	Write-Dm32Log $Log ("> py " + ($PyArgs -join ' '))
-	$out = & py @PyArgs 2>&1
+	$out = Invoke-Dm32Native 'py' $PyArgs
 	$code = $LASTEXITCODE
 	foreach ($line in $out) { Write-Dm32Log $Log ("  " + $line) }
 	Write-Dm32Log $Log "  (exit $code)"

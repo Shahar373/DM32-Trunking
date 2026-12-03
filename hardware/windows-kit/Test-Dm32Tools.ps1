@@ -21,9 +21,11 @@ function Check([bool]$ok, [string]$what) {
 $py = Get-Command py -ErrorAction SilentlyContinue
 Check ($null -ne $py) 'Windows Python launcher (py) on PATH'
 if ($py) {
-	$ver = (& py -c 'import sys; print("%d.%d" % sys.version_info[:2])') 2>&1
-	Check ([version]"$ver" -ge [version]'3.11') "Python $ver (3.11 or later)"
-	& py -c 'import serial' 2>$null
+	# No double quotes inside the Python code: Windows PowerShell 5.1 does not escape them for native commands.
+	$ver = (Invoke-Dm32Native 'py' @('-c', 'import sys; print(chr(46).join(map(str, sys.version_info[:2])))')) | Select-Object -First 1
+	$verOk = ($LASTEXITCODE -eq 0) -and ("$ver" -match '^\d+\.\d+$') -and ([version]"$ver" -ge [version]'3.11')
+	Check $verOk "Python $ver (3.11 or later)"
+	Invoke-Dm32Native 'py' @('-c', 'import serial') | Out-Null
 	Check ($LASTEXITCODE -eq 0) 'pyserial installed (py -m pip install pyserial)'
 }
 
@@ -32,9 +34,9 @@ Check (Test-Path $p.Loader) "upstream tools\serial_loader.py at $($p.Loader)"
 Check (Test-Path $p.DebugTool) "upstream tools\rfoundry_debug.py at $($p.DebugTool)"
 Check (Test-Path $p.Verify) "this project's tools\verify-dm32-backup.py at $($p.Verify)"
 if (Get-Command git -ErrorAction SilentlyContinue) {
-	$head = (& git -C $p.Upstream rev-parse HEAD) 2>&1
+	$head = (Invoke-Dm32Native 'git' @('-C', $p.Upstream, 'rev-parse', 'HEAD')) | Select-Object -First 1
 	Check ("$head" -eq $Dm32UpstreamPin) "upstream checkout at the pinned commit $Dm32UpstreamPin (found $head)"
-	$dirty = (& git -C $p.Upstream status --porcelain) 2>&1
+	$dirty = Invoke-Dm32Native 'git' @('-C', $p.Upstream, 'status', '--porcelain')
 	Check ([string]::IsNullOrWhiteSpace("$dirty")) 'upstream checkout has no local changes'
 } else {
 	Check $false 'git on PATH (to check the upstream commit)'

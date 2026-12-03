@@ -45,7 +45,7 @@ function Invoke-Dm32Debug([string[]]$cmd) {
 	$a = @($p.DebugTool, '--port', $Port) + $cmd
 	Assert-Dm32ReadOnly $a
 	Write-Dm32Log $log ("> py " + ($a -join ' '))
-	$out = & py @a 2>&1
+	$out = Invoke-Dm32Native 'py' $a
 	foreach ($l in $out) { Write-Dm32Log $log ("  " + $l) }
 	return , ([string[]]$out)
 }
