@@ -184,3 +184,25 @@ Reported by the owner; not runs in the project container; logs private. Status V
 
 Everything on the radio after the backups: the flash probe, the install, the first boot, every stage of
 `hardware/FIRST_HARDWARE_EXPERIMENT.md`. The PowerShell scripts of both kits (no PowerShell in the container).
+
+## 9. After the first install refusal (2026-12-03, research/17)
+
+The first physical install attempt stopped before writing (upstream's first-stage check, research/17). After the
+board-aware fix (`tools/dm32-stubtool.py`, rehearsal in `dm32-install-prep.py`), full regression in the project
+container, logs `build/phase6/`, all exit 0:
+
+| Run | Result |
+|---|---|
+| `make check` | **PASS** |
+| `make test-tools` | **PASS** 69 tests (16 new for the front end, 3 new rehearsal tests) |
+| `make test` | **PASS**, t3MsTest 34,398 checks, 0 failures |
+| `make test-tier2` | **PASS** 24/24 |
+| `make test-rxonly` | **PASS** (lab: no transmit in any scenario) |
+| `make test-simcore` | **PASS** |
+| `make sim` | **PASS** |
+| `make sim-soak` | **PASS**: 9,885/9,885 followed, 0 false, 0 sends |
+| `make test-all` | **PASS**, 101 `PASSED` lines |
+| `make fw-variants-repro` | **PASS**: `rx-only-lab` `d66e63a6…` identical across two builds (the image is unchanged by this fix) |
+| `tools/make-install-package.sh --check` | **PASS**: the image equals `MANIFEST.txt` |
+
+On the radio: the board-aware write is **NOT RUN**.
