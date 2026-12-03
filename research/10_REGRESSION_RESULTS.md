@@ -229,3 +229,24 @@ Run in this container at commit `37babf5` plus this note; upstream pin `a8941a69
 | Codec merge of the real lab image by upstream's `merge()` (synthetic codec) | `python3 -m unittest tests.tools.test_codec_check` | **PASS**: application bytes intact |
 
 Nothing here ran on the radio.
+
+## Phase 6 (2026-12-03): codec install route, recovery, records
+
+Run in this container at commit `d73409b`; upstream pin `a8941a69`, clean.
+
+| Check | Command | Result |
+|---|---|---|
+| Pin and repository hygiene | `make check` | **PASS** |
+| Offline tools, 106 tests (new: `test_codec_prep.py` 7, `test_t3_records.py` 7, `test_ps_kit.py` 6) | `make test-tools` | **PASS** |
+| Upstream Tier III host tests | `make test` | **PASS**: t3MsTest 34,398 checks, t3AccessTest 8,678, t3PduTest 1,253, 0 failures |
+| DMR Tier II set | `make test-tier2` | **PASS**: 24 tests, 0 failed |
+| RX-only lab/control builds | `make test-rxonly` | **PASS** |
+| Tier III receive path through the radio core | `make test-simcore` | **PASS**: recall 1.000, 0 false |
+| ETSI vectors, replay, scenario suite | `make sim` | **PASS** |
+| 24 simulated hours | `make sim-soak` | **PASS**: 9,885/9,885 followed, 0 false |
+| Upstream whole host suite | `make test-all` | **PASS** (101 PASSED lines) |
+| Firmware variants rebuilt | `make fw-variants-repro` (C-SKY compiler on PATH) | **PASS**: lab `.bin` `d66e63a6…` and stripped ELF identical |
+| Install package | `tools/make-install-package.sh --check` | **PASS** |
+
+The codec install, the RX-only recovery and the PowerShell scripts did NOT run on the radio or under PowerShell
+(no PowerShell in this container; the scripts are checked statically by `test_ps_kit.py` only).
