@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       firmware:
-        description: "Also compile the unmodified upstream DM-32UV image (receive only, never flashed)"
+        description: "Also build the unmodified upstream DM-32UV image (default and receive-only; never flashed)"
         type: boolean
         default: false
 permissions:
@@ -27,5 +27,12 @@ jobs:
         with:
           submodules: true
       - run: tools/bootstrap.sh --firmware
-      # upstream's pinned csky-elf GCC 14.2.0 image (upstream/RadioFoundry/platform/hrc7000/platform.toml)
-      - run: make upstream-fw-check
+      # upstream's pinned csky-elf GCC 14.2.0, its layer checked by digest (no Docker needed)
+      - run: echo "$(tools/fetch-csky-toolchain.sh "$RUNNER_TEMP/csky")" >> "$GITHUB_PATH"
+      - run: tools/fw-baseline.sh --repro --out build/fw-baseline
+      - run: cat build/fw-baseline/*/sha256.txt build/fw-baseline/repro.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fw-baseline-${{ github.sha }}
+          path: build/fw-baseline
+          retention-days: 30

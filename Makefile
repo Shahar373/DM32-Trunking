@@ -2,12 +2,10 @@
 # no flash target.
 .DEFAULT_GOAL := help
 UP := upstream/RadioFoundry
-# The container that holds the pinned csky-elf GCC, named by upstream (platform/hrc7000/platform.toml)
-CSKY_RUN := $(UP)/tools/docker/csky-toolchain/run.sh
 # A receive-only Tier III build: upstream's switch for a listen-only trunking receiver
 RX_ONLY := CONFIG_DMR_TRUNK_TX=n
 
-.PHONY: help bootstrap env check test test-all upstream-config upstream-fw-check docker-build docker-test docker-shell
+.PHONY: help bootstrap env check test test-all upstream-config upstream-fw-check upstream-fw-repro toolchain docker-build docker-test docker-shell
 
 help:
 	@echo "make bootstrap         fetch the pinned RadioFoundry submodule"
@@ -16,7 +14,9 @@ help:
 	@echo "make test              upstream DMR Tier III host tests (seconds)"
 	@echo "make test-all          upstream's whole host test suite (minutes)"
 	@echo "make upstream-config   the DM-32UV feature switches of a receive-only trunking build"
-	@echo "make upstream-fw-check compile the unmodified DM-32UV image, receive-only (build check; never flashed)"
+	@echo "make toolchain         fetch upstream's pinned csky-elf GCC 14.2.0 (prints the dir to add to PATH)"
+	@echo "make upstream-fw-check build the unmodified DM-32UV image, default and receive-only, with reports (never flashed)"
+	@echo "make upstream-fw-repro the same, plus a rebuild from a fresh clone and a SHA-256 comparison"
 	@echo "make docker-build | docker-test | docker-shell   the same, in the project's container"
 
 bootstrap:
@@ -33,15 +33,15 @@ test-all:
 upstream-config:
 	@$(MAKE) --no-print-directory -C $(UP) BOARD=dm32 $(RX_ONLY) print-config | grep -E '^(DMR|DMR_TRUNK[A-Z_]*)='
 
-# Needs tools/bootstrap.sh --firmware. Uses csky-elf-gcc from PATH when there is one, else upstream's Docker image.
-# The output lands in upstream/RadioFoundry/build/dm32 (ignored by upstream) and is a compile check only.
+# Needs tools/bootstrap.sh --firmware and csky-elf-gcc on PATH (tools/fetch-csky-toolchain.sh). Builds the unmodified
+# upstream dm32 image, default and receive-only, into build/fw-baseline with sizes, map, stack check and SHA-256.
+# A compile check only: never flashed.
 upstream-fw-check:
-	tools/check-upstream-pin.sh
-	@if command -v csky-elf-gcc > /dev/null 2>&1; then \
-		$(MAKE) -C $(UP) BOARD=dm32 $(RX_ONLY); \
-	else \
-		$(CSKY_RUN) make BOARD=dm32 $(RX_ONLY); \
-	fi
+	tools/fw-baseline.sh
+upstream-fw-repro:
+	tools/fw-baseline.sh --repro
+toolchain:
+	@tools/fetch-csky-toolchain.sh
 
 docker-build:
 	docker compose -f docker/compose.yaml build

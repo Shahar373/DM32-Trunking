@@ -1,8 +1,9 @@
 #!/bin/sh
 # Fetches the pinned RadioFoundry submodule. Run once after cloning.
 #   tools/bootstrap.sh            RadioFoundry only (enough for docs and host tests)
-#   tools/bootstrap.sh --firmware also FreeRTOS-Kernel, the one nested submodule a DM-32UV image needs
-#   tools/bootstrap.sh --all      every nested submodule (ST HAL, CMSIS, TinyUSB; about 100 MB more)
+#   tools/bootstrap.sh --firmware also every nested submodule (FreeRTOS, ST HAL, CMSIS, TinyUSB): upstream's Makefile
+#                                 refuses any firmware build, the DM-32UV's included, until all of them are checked out
+#   tools/bootstrap.sh --all      the same as --firmware
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -20,8 +21,7 @@ if [ -n "$crlf" ]; then
 fi
 case "${1:-}" in
 "") ;;
---firmware) git -c core.autocrlf=false -C "$SUB" submodule update --init --depth 1 third_party/FreeRTOS-Kernel ;;
---all) git -c core.autocrlf=false -C "$SUB" submodule update --init ;;
+--firmware|--all) git -c core.autocrlf=false -C "$SUB" submodule update --init ;;
 *) echo "usage: $0 [--firmware|--all]" >&2; exit 2 ;;
 esac
 exec "$ROOT/tools/check-upstream-pin.sh"
