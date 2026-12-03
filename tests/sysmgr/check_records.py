@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 The DM32-Trunking Authors
+"""The records the on-radio System Manager encodes (t3_profile.c, printed by t3mgrTest --records) against the offline
+encoder tools/dm32-t3-records.py, byte for byte, and both audited listen-only.
+
+  check_records.py RECORDS.json      exit 0 when every record matches
+"""
+import importlib.util
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def load_records():
+    spec = importlib.util.spec_from_file_location("t3rec", os.path.join(ROOT, "tools", "dm32-t3-records.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def profile(r):
+    return {"name": r["name"], "own_id": r["own_id"], "model": r["model"], "net": r["net"], "radio_par": r["radio_par"],
+            "cc": r["cc"], "opts": r["opts"],
+            "plan": {"base_tx_hz": r["base_tx_hz"], "first_lcn": r["first_lcn"], "sep_code": r["sep_code"],
+                     "tx_low": r["tx_low"], "split_hz": r["split_hz"]}}
+
+
+def check(rows, rec, out=print):
+    bad = 0
+    for r in rows:
+        want_sys = rec.system_record(profile(r)).hex()
+        want_ent = rec.chan_record(r["system"], r["ctrl_lcn"], r["rx_hz"], r["tx_hz"], ctrl=True).hex()
+        lcn_rx, lcn_tx = rec_lcn(r)
+        problems = []
+        if r["sys"] != want_sys:
+            problems.append("system record %s, offline %s" % (r["sys"], want_sys))
+        if r["entry"] != want_ent:
+            problems.append("entry %s, offline %s" % (r["entry"], want_ent))
+        if (lcn_rx, lcn_tx) != (r["rx_hz"], r["tx_hz"]):
+            problems.append("control channel %d/%d Hz, offline %d/%d" % (r["rx_hz"], r["tx_hz"], lcn_rx, lcn_tx))
+        if not r["round_trip"] or r["tx"]:
+            problems.append("decode: round trip %s, transmit flag %s" % (r["round_trip"], r["tx"]))
+        if bytes.fromhex(r["sys"])[1] & 0x03:
+            problems.append("header flags 0x%02x: transmit or needs-key set" % bytes.fromhex(r["sys"])[1])
+        if problems:
+            bad += 1
+            out("FAIL system %d (%s): %s" % (r["system"], r["name"], "; ".join(problems)))
+        else:
+            out("ok   system %d (%s): system record and control entry match dm32-t3-records.py, listen only"
+                % (r["system"], r["name"]))
+    return bad
+
+
+def rec_lcn(r):
+    spec = importlib.util.spec_from_file_location("t3lab", os.path.join(ROOT, "tools", "dm32-t3-lab.py"))
+    lab = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lab)
+    return tuple(lab.lcn_hz(profile(r), r["ctrl_lcn"]))
+
+
+def main(argv):
+    if len(argv) != 2:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    with open(argv[1]) as fh:
+        rows = json.load(fh)
+    bad = check(rows, load_records())
+    print("# records: %d of %d match" % (len(rows) - bad, len(rows)))
+    return 1 if bad or not rows else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
