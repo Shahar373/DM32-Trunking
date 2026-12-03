@@ -64,8 +64,8 @@ T ((Get-Dm32CodecManifest (Join-Path $ik 'CODEC_MANIFEST.txt') 'codec-id') -eq '
 
 # 3. Test-Dm32CodecRuntime.ps1 offline on the device-format fixtures
 $rt = Join-Path $wk 'Test-Dm32CodecRuntime.ps1'
-$none = Join-Path $fix 'dm32-runtime-none.log'
-$codec = Join-Path $fix 'dm32-runtime-codec.log'
+$none = Join-Path $fix 'dm32-runtime-none.capture.txt'
+$codec = Join-Path $fix 'dm32-runtime-codec.capture.txt'
 $r = Run-Script $rt @('-Expect', 'none', '-PttUe', '-FromLog', $none, '-Root', $tmp)
 T ($r.Code -eq 0 -and $r.Text -match 'RESULT: all checks PASS \(-Expect none, codec=absent;') "runtime: lab image without codec, codec=absent: PASS (exit $($r.Code))"
 $newest = Newest-Log '*codec-runtime-none.log'
@@ -93,7 +93,7 @@ T ($r.Code -eq 2) "runtime: no log: no verdict (exit $($r.Code))"
 # 4. Record-Dm32RfTest.ps1 offline
 $rf = Join-Path $wk 'Record-Dm32RfTest.ps1'
 $rfCsv = Join-Path $fix 'dm32-rf-pass.csv'
-$rfLog = Join-Path $fix 'dm32-rf-pass.log'
+$rfLog = Join-Path $fix 'dm32-rf-pass.capture.txt'
 $r = Run-Script $rf @('-FromCsv', $rfCsv, '-FromLog', $rfLog, '-Root', $tmp)
 T ($r.Code -eq 0 -and $r.Text -match 'RESULT: all 14 attempts PASS against an instrument \(VHF and UHF;') "rf: both bands complete: PASS (exit $($r.Code))"
 $rfOut = Join-Path $tmp 'rf-pass.log'

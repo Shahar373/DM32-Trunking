@@ -19,7 +19,7 @@ spec.loader.exec_module(rv)
 
 with open(os.path.join(FIX, "dm32-rf-pass.csv"), encoding="utf-8", newline="") as f:
     ROWS = list(csv.DictReader(f))
-with open(os.path.join(FIX, "dm32-rf-pass.log"), encoding="utf-8", newline="") as f:
+with open(os.path.join(FIX, "dm32-rf-pass.capture.txt"), encoding="utf-8", newline="") as f:
     LOG = f.read()
 DIAG = rv.last_diag(LOG)
 
@@ -106,7 +106,7 @@ class RfVerdict(unittest.TestCase):
         with open(os.path.join(ROOT, "hardware", "install-kit", "Dm32Install.ps1")) as f:
             pat = re.search(r"-Pattern '(\^RESULT: all \\d\+ attempts PASS[^']*)' \$rf", f.read()).group(1)
         out = []
-        rc = rv.main(["--csv", os.path.join(FIX, "dm32-rf-pass.csv"), "--log", os.path.join(FIX, "dm32-rf-pass.log")],
+        rc = rv.main(["--csv", os.path.join(FIX, "dm32-rf-pass.csv"), "--log", os.path.join(FIX, "dm32-rf-pass.capture.txt")],
                      out=out.append)
         self.assertEqual(rc, 0)
         self.assertRegex(out[-1], pat)
@@ -121,11 +121,11 @@ class RfVerdict(unittest.TestCase):
             with open(p, "w", newline="") as f:
                 f.write(buf.getvalue())
             out = []
-            self.assertEqual(rv.main(["--csv", p, "--log", os.path.join(FIX, "dm32-rf-pass.log")], out=out.append), 1)
+            self.assertEqual(rv.main(["--csv", p, "--log", os.path.join(FIX, "dm32-rf-pass.capture.txt")], out=out.append), 1)
             self.assertNotRegex(out[-1], pat)
             with open(p, "w") as f:
                 f.write("attempt,start,end,peak_dbm,new_line_dbm,refused_on_screen,verdict,note\n")   # the old format
-            self.assertEqual(rv.main(["--csv", p, "--log", os.path.join(FIX, "dm32-rf-pass.log")], out=out.append), 2)
+            self.assertEqual(rv.main(["--csv", p, "--log", os.path.join(FIX, "dm32-rf-pass.capture.txt")], out=out.append), 2)
 
     def test_ps_script_matches(self):
         """Record-Dm32RfTest.ps1 records the same attempt names, bands and CSV columns the verdict needs."""

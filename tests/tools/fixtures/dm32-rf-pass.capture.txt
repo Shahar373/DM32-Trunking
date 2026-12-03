@@ -1,0 +1,21 @@
+# rf-test, 2026-12-04T10:00:00+02:00, LABPC
+# Reconstructed fixture in the script's log format and the firmware's diag format; invented levels.
+instrument: SDR, RBW 10 kHz, 40 dB, 1 m
+The firmware's own view (read-only):
+> py C:\dm32\RadioFoundry\tools\rfoundry_debug.py --port COM4 diag
+  --- COM4  t=1503.221 s
+    radio FM MEM ch 3 'UHF 3' 438.50000 IDLE
+    radio rssi -121 nz 3 sq 4 pw L tx 0ms
+    DMR on+cb tk 81003
+    ts 0/81990 si 81990
+    V1290 H9 T9 I0
+    C0 D0 crc0 u2
+    le0 ab0 rs0/0/0 h0 st0
+    cc1 ts1 00410040
+    00000 00000000 k0
+    tx0 rf0 pa0 s0
+    un0 rj0 ok0 ov0 L0/0
+    bat 2702 7790mV
+    fd wr 260 uo 0 ue 21
+    ptt ign 21
+    codec none

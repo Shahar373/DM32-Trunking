@@ -1,0 +1,125 @@
+# codec-runtime, 2026-12-03T20:00:00+02:00, LABPC
+# Reconstructed fixture: the firmware's output format (core/debuglink, boards/dm32/diag_dm32.c,
+# platform/hrc7000/dmr_glue.c) filled with the owner-reported readings of 2026-12-03. Not a verbatim capture.
+> py C:\dm32\RadioFoundry\tools\rfoundry_debug.py --port COM4 version
+  view=6
+  git=a8941a69
+  source=local
+  board=DM-32UV
+  features=FM,SUBTONE,DMR,DMR_TRUNK,USB,HOSTLINK,DEBUGLINK
+  codec=dm32-049
+  display=160x128x16
+> py C:\dm32\RadioFoundry\tools\rfoundry_debug.py --port COM4 diag
+  --- COM4  t=812.004 s
+    radio DMR VFO ch 0 'VFO A' 438.50000 IDLE
+    radio rssi -121 nz 3 sq 4 pw L tx 0ms
+    DMR on+cb tk 41213
+    ts 0/41890 si 41890
+    V648 H5 T5 I0
+    C0 D0 crc0 u2
+    le0 ab0 rs0/0/0 h0 st0
+    cc1 ts1 00410040
+    00000 00000000 k0
+    tx0 rf0 pa0 s0
+    un0 rj0 ok0 ov0 L0/0
+    txb m0 ts0 c0 r0/0 a255
+    txb 00000000 d0
+    
+    
+    
+    bat 2711 7820mV
+    rssi 88 nz 41 fm 12
+    fd wr 214 uo 0 ue 10
+    ur 18233 ut 90411 ts 0
+    hb 0 ie 05 fl - 0
+    flash 852018 cal page rf ok
+    txc 0 mod 0000 0000
+    pa 0/0 0/0
+    gps no 0/0 b0 off
+    ptt ign 7
+    aud 0 ov 0 un 0
+    codec 049
+> py C:\dm32\RadioFoundry\tools\rfoundry_debug.py --port COM4 view --section dmr --section dmr_stats
+  dmr.built=1
+  dmr.active=1
+  dmr.codec=1
+  dmr.killed=0
+  voice.tx_mic_peak=0
+  voice.tx_test=0
+  call.rx_calls=2
+  call.rx_calls_played=2
+  call.rx_voice_bursts=103
+  call.rx_lost_frames=0
+  call.tx_calls=0
+  call.tx_denied=0
+  call.tx_alias_lcs=0
+  call.tx_gps_lcs=0
+  voice.rx_in=310
+  voice.rx_frames=310
+  voice.rx_concealed=0
+  voice.rx_silence=0
+  voice.rx_calls=2
+  voice.rx_lost=0
+  voice.tx_frames=0
+> py C:\dm32\RadioFoundry\tools\rfoundry_debug.py --port COM4 view --section tasks
+  tasks.count=11
+  tasks.untracked=0
+  tasks.min_free=460
+  tasks.min_task=idle
+  tasks.free.audio=1630
+  tasks.free.ui=640
+  tasks.free.radio=1180
+  tasks.heap_free=5212
+  tasks.heap_min_free=4960
+  tasks.irq_free=1530
+> py C:\dm32\RadioFoundry\tools\rfoundry_debug.py --port COM4 view --section watchdog --section crash
+  watchdog.feeds=9123
+  watchdog.idle_age_ms=12
+  watchdog.max_gap_ms=275
+  crash.built=1
+  crash.valid=0
+> py C:\dm32\RadioFoundry\tools\rfoundry_debug.py --port COM4 view --section t3
+  t3.built=1
+  t3.tx_built=0
+  t3.on=0
+  t3.state=off
+  t3.reg=none
+  t3.last_tx_age_ms=-1
+  t3.grants=0
+  t3.followed=0
+  t3.sent=0
+  t3.ra_tries=0
+  t3.send_fail=0
+[INFO] diag ue 10
+> py C:\dm32\RadioFoundry\tools\rfoundry_debug.py --port COM4 diag
+  --- COM4  t=861.310 s
+    radio DMR VFO ch 0 'VFO A' 438.50000 IDLE
+    radio rssi -121 nz 3 sq 4 pw L tx 0ms
+    DMR on+cb tk 41213
+    ts 0/41890 si 41890
+    V648 H5 T5 I0
+    C0 D0 crc0 u2
+    le0 ab0 rs0/0/0 h0 st0
+    cc1 ts1 00410040
+    00000 00000000 k0
+    tx0 rf0 pa0 s0
+    un0 rj0 ok0 ov0 L0/0
+    txb m0 ts0 c0 r0/0 a255
+    txb 00000000 d0
+    
+    
+    
+    bat 2711 7820mV
+    rssi 88 nz 41 fm 12
+    fd wr 214 uo 0 ue 13
+    ur 18233 ut 90411 ts 0
+    hb 0 ie 05 fl - 0
+    flash 852018 cal page rf ok
+    txc 0 mod 0000 0000
+    pa 0/0 0/0
+    gps no 0/0 b0 off
+    ptt ign 7
+    aud 0 ov 0 un 0
+    codec 049
+> py C:\dm32\RadioFoundry\tools\rfoundry_debug.py --port COM4 crash
+  no crash record

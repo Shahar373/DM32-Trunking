@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 The DM32-Trunking Authors
 """tools/dm32-codec-runtime.py, the verdict of Test-Dm32CodecRuntime.ps1, on logs in the device's own output format
-(fixtures/dm32-runtime-*.log: the firmware's formats filled with the owner-reported readings of 2026-12-03, including
+(fixtures/dm32-runtime-*.capture.txt: the firmware's formats filled with the owner-reported readings of 2026-12-03, including
 codec=absent on the lab image without codec). No-codec accepts only absent; a codec must be exactly the manifest's
 codec-id; every required reading fails closed when missing; every transmit indicator above 0 fails."""
 import importlib.util
@@ -22,7 +22,7 @@ def fixture(name):
         return f.read()
 
 
-NONE, CODEC = fixture("dm32-runtime-none.log"), fixture("dm32-runtime-codec.log")
+NONE, CODEC = fixture("dm32-runtime-none.capture.txt"), fixture("dm32-runtime-codec.capture.txt")
 
 
 def run(text, expect, ptt=3, codec_id="dm32-049"):
