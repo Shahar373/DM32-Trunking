@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 The DM32-Trunking Authors
+# Shared guard of the install kit. Dot-source it: . "$PSScriptRoot\Dm32Install.ps1"
+#
+# THE INSTALL KIT WRITES THE RADIO'S PROGRAM FLASH. It is kept apart from the read-only lab kit (..\windows-kit), whose
+# paths, logs and native-command helper it reuses. Every write the kit can make is built here, by one of three
+# functions, with a fixed argument list; nothing else in the kit may name a write (tools/check-repo.sh checks it):
+#   Get-Dm32InstallArgs   stubtool.py PORT --board dm32 --slow-cable --baud off --write-app <lab image>
+#   Get-Dm32RestoreArgs   stubtool.py PORT --board dm32 --slow-cable --baud off --write-app <app_from_dump.bin>
+#   Get-Dm32FallbackArgs  serial_loader.py --stock <official stock file> --port PORT   (the Baofeng update mode)
+# Both write routes touch only the application area 0xC000..0x100000 of the program flash: stubtool refuses any other
+# range (check_write_range), and the Baofeng bootloader below 0xC000 is never written. No tool here writes the data
+# flash. Flags that are refused in every command, whoever builds it: --force, --replace-stage, --boot, --attach,
+# --rfoundry-enter, --write-test, --write-q128, --yes.
+. "$PSScriptRoot\..\windows-kit\Dm32Kit.ps1"
+
+$Dm32InstallRefused = @('^--force$', '^--replace-stage$', '^--boot', '^--attach$', '^--rfoundry-enter$', '^--write-test$',
+	'^--write-q128$', '^--yes$', '^-y$', '^--stub$', '^--load-base$', '^--legacy-stub$')
+
+function Get-Dm32InstallPaths([string]$Root = 'C:\dm32') {
+	$p = Get-Dm32Paths $Root
+	$fw = Join-Path $Root 'fw'
+	$p | Add-Member -NotePropertyName Fw -NotePropertyValue $fw
+	$p | Add-Member -NotePropertyName Image -NotePropertyValue (Join-Path $fw 'rfoundry_dm32_rx-only-lab.bin')
+	$p | Add-Member -NotePropertyName Expected -NotePropertyValue (Join-Path $fw 'expected_progmem.bin')
+	$p | Add-Member -NotePropertyName AppFromDump -NotePropertyValue (Join-Path $fw 'app_from_dump.bin')
+	$p | Add-Member -NotePropertyName Prep -NotePropertyValue (Join-Path $fw 'PREP.txt')
+	$p | Add-Member -NotePropertyName Approval -NotePropertyValue (Join-Path $Root 'logs\FLASH-APPROVAL.txt')
+	$p | Add-Member -NotePropertyName InstallPrep -NotePropertyValue (Join-Path $Root 'DM32-Trunking\tools\dm32-install-prep.py')
+	$p | Add-Member -NotePropertyName Manifest -NotePropertyValue (Join-Path $Root 'DM32-Trunking\hardware\install-kit\MANIFEST.txt')
+	return $p
+}
+
+# The image SHA-256 the repository's manifest names (the Git copy, never one from a download)
+function Get-Dm32ManifestSha([string]$Manifest) {
+	$line = Get-Content $Manifest | Where-Object { $_ -match '^image-sha256:\s*([0-9a-f]{64})\s*$' } | Select-Object -First 1
+	if (-not $line) { throw "no image-sha256 line in $Manifest" }
+	return ($line -replace '^image-sha256:\s*', '').Trim().ToUpper()
+}
+
+# The owner's written flash approval, a text file kept with the private logs (README.md, "Approval file"). Returns ''
+# when it is complete and names this image, otherwise what is wrong.
+function Test-Dm32Approval($p, [string]$Sha) {
+	if (-not (Test-Path $p.Approval)) { return 'missing' }
+	$kv = @{}
+	foreach ($l in Get-Content $p.Approval) {
+		if ($l -match '^\s*([a-z0-9-]+)\s*:\s*(.*?)\s*$') { $kv[$Matches[1]] = $Matches[2] }
+	}
+	foreach ($k in @('image-sha256', 'approved-by', 'date', 'site', 'rf-monitor', 'go-no-go')) {
+		if (-not $kv.ContainsKey($k) -or [string]::IsNullOrWhiteSpace($kv[$k])) { return "no '${k}:' line" }
+	}
+	if ($kv['image-sha256'].ToUpper() -ne $Sha.ToUpper()) { return 'it names another image' }
+	if ($kv['go-no-go'] -ne 'all gates GO') { return "go-no-go must read 'all gates GO'" }
+	$d = [datetime]::MinValue
+	if (-not [datetime]::TryParseExact($kv['date'], 'yyyy-MM-dd', $null, 'None', [ref]$d)) { return 'date is not yyyy-MM-dd' }
+	$age = ((Get-Date).Date - $d.Date).TotalDays
+	if ($age -lt 0 -or $age -gt 14) { return 'date is in the future or more than 14 days old: approve again' }
+	return ''
+}
+
+function Assert-Dm32InstallArgs([string[]]$PyArgs) {
+	foreach ($a in $PyArgs) {
+		foreach ($pat in $Dm32InstallRefused) {
+			if ($a -match $pat) { throw "Refused: '$a' is never used by the install kit." }
+		}
+	}
+}
+
+function Get-Dm32InstallArgs($p, [string]$Port) {
+	$a = @($p.StubTool, $Port, '--board', 'dm32', '--slow-cable', '--baud', 'off', '--write-app', $p.Image)
+	Assert-Dm32InstallArgs $a
+	return , $a
+}
+
+function Get-Dm32RestoreArgs($p, [string]$Port) {
+	$a = @($p.StubTool, $Port, '--board', 'dm32', '--slow-cable', '--baud', 'off', '--write-app', $p.AppFromDump)
+	Assert-Dm32InstallArgs $a
+	return , $a
+}
+
+function Get-Dm32FallbackArgs($p, [string]$Port, [string]$Stock) {
+	$a = @($p.Loader, '--stock', $Stock, '--port', $Port)
+	Assert-Dm32InstallArgs $a
+	return , $a
+}
+
+# Runs one write command: the line is logged, the output shown as it comes and logged. Returns the exit code.
+function Invoke-Dm32Write([string]$Log, [string[]]$PyArgs) {
+	Assert-Dm32InstallArgs $PyArgs
+	Write-Dm32Log $Log ("> py " + ($PyArgs -join ' '))
+	$out = Invoke-Dm32Native 'py' $PyArgs -Echo
+	$code = $LASTEXITCODE
+	foreach ($line in $out) { Add-Content -Encoding utf8 -Path $Log -Value ("  " + $line) }
+	Write-Dm32Log $Log "  (exit $code)"
+	return $code
+}
+
+# The fallback's serial_loader.py waits for Enter behind a prompt without a newline, which a line-by-line capture would
+# hide: it runs on the console directly, and only the command line and exit code go to the log
+function Invoke-Dm32WriteInteractive([string]$Log, [string[]]$PyArgs) {
+	Assert-Dm32InstallArgs $PyArgs
+	foreach ($a in $PyArgs) { if ($a.Contains('"')) { throw "argument with a double quote refused: $a" } }
+	Write-Dm32Log $Log ("> py " + ($PyArgs -join ' '))
+	# Start-Process joins its arguments with spaces and quotes nothing (5.1): each is quoted here
+	$line = ($PyArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+	$proc = Start-Process -FilePath 'py' -ArgumentList $line -NoNewWindow -Wait -PassThru
+	$code = $proc.ExitCode
+	Write-Dm32Log $Log "  (exit $code; the tool's output was on the screen only)"
+	return $code
+}
+
+# The rules after a write that did not end well, shown whenever a write fails (README.md, "Stop rules")
+$Dm32WriteFailedText = @"
+THE WRITE DID NOT FINISH. Do not enter the Baofeng update mode, do not try another tool.
+1. Leave the radio and the cable as they are. Note the last lines above in the lab log.
+2. Switch the radio OFF. Run the SAME script again: it starts the stub at power-on again, skips the sectors that are
+   already right and writes the rest. The bootloader (0x0000-0xBFFF) was not touched, so the power-on route still works.
+3. If it fails twice more: stop. Use another cable (FTDI FT232R preferred) and run Restore-Dm32Stock.ps1.
+"@

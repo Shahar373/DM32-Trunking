@@ -8,6 +8,9 @@
 # into a write. There is deliberately no flash or restore script.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# Python buffers its output when it goes into a pipe: without this, a prompt such as stubtool's "switch it ON now"
+# would show only after the run has ended
+$env:PYTHONUNBUFFERED = '1'
 
 # The upstream commit this kit was checked against (this repository's submodule pin)
 $Dm32UpstreamPin = 'a8941a69a2bf0f6846bae4a0739b6e55ff9772f4'
@@ -29,6 +32,7 @@ function Get-Dm32Paths([string]$Root = 'C:\dm32') {
 		Loader     = Join-Path $Root 'RadioFoundry\tools\serial_loader.py'
 		DebugTool  = Join-Path $Root 'RadioFoundry\tools\rfoundry_debug.py'
 		Verify     = Join-Path $Root 'DM32-Trunking\tools\verify-dm32-backup.py'
+		FlashProbe = Join-Path $Root 'DM32-Trunking\tools\dm32-flash-probe.py'
 	}
 }
 
@@ -91,10 +95,11 @@ function Write-Dm32Log([string]$Log, [string]$Text) {
 # Windows PowerShell 5.1 turns every stderr line of a redirected native command into an error record, and with
 # $ErrorActionPreference = 'Stop' (set above) the first one ends the script with NativeCommandError. So the
 # preference is relaxed for this call only. Arguments must not contain double quotes: 5.1 passes them on unescaped.
-function Invoke-Dm32Native([string]$Exe, [string[]]$Arguments) {
+function Invoke-Dm32Native([string]$Exe, [string[]]$Arguments, [switch]$Echo) {
 	foreach ($a in $Arguments) { if ($a.Contains('"')) { throw "argument with a double quote refused: $a" } }
 	$ErrorActionPreference = 'Continue'
-	$out = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" }
+	# each line goes to the screen as it comes (prompts, progress), and is also returned for the log
+	$out = & $Exe @Arguments 2>&1 | ForEach-Object { $s = "$_"; if ($Echo) { Write-Host ("  " + $s) }; $s }
 	return , ([string[]]$out)
 }
 
@@ -103,9 +108,9 @@ function Invoke-Dm32Native([string]$Exe, [string[]]$Arguments) {
 function Invoke-Dm32Py([string]$Log, [string[]]$PyArgs) {
 	Assert-Dm32ReadOnly $PyArgs
 	Write-Dm32Log $Log ("> py " + ($PyArgs -join ' '))
-	$out = Invoke-Dm32Native 'py' $PyArgs
+	$out = Invoke-Dm32Native 'py' $PyArgs -Echo
 	$code = $LASTEXITCODE
-	foreach ($line in $out) { Write-Dm32Log $Log ("  " + $line) }
+	foreach ($line in $out) { Add-Content -Encoding utf8 -Path $Log -Value ("  " + $line) }	# already on the screen
 	Write-Dm32Log $Log "  (exit $code)"
 	return $code
 }

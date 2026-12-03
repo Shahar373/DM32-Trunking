@@ -5,7 +5,7 @@ UP := upstream/RadioFoundry
 # A receive-only Tier III build: upstream's switch for a listen-only trunking receiver
 RX_ONLY := CONFIG_DMR_TRUNK_TX=n
 
-.PHONY: help bootstrap env check test test-all test-tier2 test-rxonly test-simcore test-tools sim sim-soak upstream-config upstream-fw-check upstream-fw-repro fw-variants fw-variants-repro fw-sweep toolchain docker-build docker-test docker-shell
+.PHONY: help bootstrap env check test test-all test-tier2 test-rxonly test-simcore test-tools install-package sim sim-soak upstream-config upstream-fw-check upstream-fw-repro fw-variants fw-variants-repro fw-sweep toolchain docker-build docker-test docker-shell
 
 help:
 	@echo "make bootstrap         fetch the pinned RadioFoundry submodule"
@@ -15,7 +15,8 @@ help:
 	@echo "make test-all          upstream's whole host test suite (minutes)"
 	@echo "make test-tier2        the DMR Tier II regression set, one test at a time (research/10)"
 	@echo "make test-rxonly       the lab RX-only image's transmit-attempt tests, patched tree (research/09)"
-	@echo "make test-tools         unit tests of the offline backup verifier (synthetic files)"
+	@echo "make test-tools         unit tests of the offline tools: backup verifier, flash probe, cal decoder, install prep"
+	@echo "make install-package    zip the reproducible lab RX-only image for the Windows install kit (after fw-variants-repro)"
 	@echo "make test-simcore      the Tier III receive path through the radio core, lab and default builds (research/12)"
 	@echo "make sim               ETSI vectors, upstream's replay test and the scenario suite (research/11, 12)"
 	@echo "make sim-soak          24 simulated hours with every impairment, under ASan and UBSan (research/12)"
@@ -64,6 +65,8 @@ fw-variants:
 	tools/fw-variants.sh
 fw-variants-repro:
 	tools/fw-variants.sh --repro
+install-package:
+	tools/make-install-package.sh
 fw-sweep:
 	tools/fw-sweep.sh
 toolchain:

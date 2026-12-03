@@ -31,5 +31,15 @@ bad=$(git ls-files 'hardware/windows-kit/*.ps1' | grep -v 'Dm32Kit\.ps1$' | xarg
 	-e "'--(write|erase|flash|boot|rfoundry-enter|attach|yes)" -e "'(claim|clear|detour)'" -e "serial_loader[^#]*--stock'[^#]*$" \
 	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
 [ -z "$bad" ] || { echo "a lab-kit script names a write (the kit must only read):" >&2; echo "$bad" >&2; fail=1; }
+# The install kit writes, but only through its guard: outside Dm32Install.ps1 no script line that is not a comment may
+# name a write tool flag, and the refused flags appear nowhere but in the guard's refusal list
+bad=$(git ls-files 'hardware/install-kit/*.ps1' | grep -v 'Dm32Install\.ps1$' | xargs -r grep -n -E -i \
+	-e "'--(write|erase|flash|boot|rfoundry-enter|attach|yes|force|replace-stage|stub|load-base|legacy-stub)" \
+	-e "'(claim|clear|detour)'" -e "(Loader|serial_loader)[^#]*'--stock'" \
+	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[ -z "$bad" ] || { echo "an install-kit script names a write outside Dm32Install.ps1:" >&2; echo "$bad" >&2; fail=1; }
+# PowerShell 5.1 reads a file without a BOM as ANSI: every kit script stays ASCII
+bad=$(git ls-files 'hardware/*/*.ps1' | xargs -r grep -l -P '[^\x00-\x7F]' || true)
+[ -z "$bad" ] || { echo "non-ASCII PowerShell script (5.1 misreads it):" >&2; echo "$bad" >&2; fail=1; }
 [ $fail -eq 0 ] && echo "repo: ok"
 exit $fail

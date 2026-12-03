@@ -12,6 +12,10 @@
 | P2: 24 simulated hours, every impairment, ASan + UBSan | the same | `make sim-soak` |
 | P3: the Tier III receive path through the radio core and simulated modem, lab and default builds | [`simcore/`](simcore/) on the patched overlay | `make test-simcore` |
 | Offline backup verifier: NRF-049 codec window, exactly one calibration page, `cal_page.bin` in the sums (synthetic files) | [`tools/`](tools/) | `make test-tools` |
+| Read-only data-flash probe: only read opcodes reach the stub, protection/SFDP/calibration-scan verdicts, and a run through upstream's real `stubtool.Radio` with no write op sent | [`tools/test_flash_probe.py`](tools/test_flash_probe.py) | `make test-tools` |
+| Calibration decoder equals upstream's `baofeng_cal.c` (300 pages, compiled from the pinned tree), int32 overflow warned | [`tools/test_cal_decode.py`](tools/test_cal_decode.py), [`tools/cal_ref.c`](tools/cal_ref.c) | `make test-tools` |
+| Install prep: stock/dump/image agreement, wrapped or foreign images refused, restore file checked, first-boot prediction | [`tools/test_install_prep.py`](tools/test_install_prep.py) | `make test-tools` |
+| Install package: the lab image equals `hardware/install-kit/MANIFEST.txt`, reproducible zip | `tools/make-install-package.sh` | `make install-package` |
 | Linked lab image has no keying code | `tools/check-no-rf.sh` (run by `make fw-variants`) | `make fw-variants` |
 | Hardware in the loop | upstream `tests/hil` (pytest); **not used** until phase 3 and the owner's go-ahead | n/a |
 

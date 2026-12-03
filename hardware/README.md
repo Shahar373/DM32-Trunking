@@ -4,6 +4,9 @@
 - [BACKUP_RESTORE_GUIDE.md](BACKUP_RESTORE_GUIDE.md): read-only identification, backups, calibration, verification and restore preparation on Windows (written, not run).
 - [RF_REVISION_IDENTIFICATION.md](RF_REVISION_IDENTIFICATION.md): how to tell RF section A from B, and why the firmware version does not.
 - `tools/verify-dm32-backup.py`: offline check of backup files; never opens a port.
+- [install-kit/](install-kit/README.md): the Windows install kit for the lab RX-only image (writes the program flash;
+  route A, stop rules, restore, approval file). Written, not run.
+- [FIRST_HARDWARE_EXPERIMENT.md](FIRST_HARDWARE_EXPERIMENT.md): the staged first experiment, stage 0 without writing.
 - [windows-kit/](windows-kit/README.md): the Windows lab kit (read-only scripts, Go/No-Go before any flash, the lab
   RX-only test guide with run-time measurements, the data-flash restore limit, the NRF-049 codec). Written, not run.
 - Upstream's hardware reference: `upstream/RadioFoundry/docs/spec/hardware-dm32.md`, `modem-hrc7000.md`,

@@ -1,0 +1,18 @@
+# DM32-Trunking lab install package: the image the install kit accepts. The install script refuses any image whose
+# SHA-256 is not image-sha256 below, as this file is in the Git checkout (not the copy inside a downloaded zip).
+# Reproduce it: make bootstrap && tools/bootstrap.sh --firmware && make fw-variants-repro && tools/make-install-package.sh
+variant: rx-only-lab (research/09_TRUE_RX_ONLY.md): RFOUNDRY_LAB_NO_RF=1 overlay, firmware/configs/rx-only-lab.cfg
+board: dm32 (Baofeng DM-32UV), make BOARD=dm32
+image: rfoundry_dm32_rx-only-lab.bin (raw application image linked at 0x0300C000; not BFUV32-V2-wrapped)
+image-sha256: d66e63a6e986a276be690c563fe36a6a960fb95d634a0bc7d090fa87fb3c868f
+image-size: 435768 bytes, 107 sectors of 4 KB, program flash 0x00C000..0x077000
+ram: 149912 of 211456 B; modem SRAM 6 KB of 12128 B
+codec: none (no codec slot; DMR voice is silent; NRF049_CODEC_COMPATIBILITY.md)
+switches: CONFIG_P25=n CONFIG_NXDN=n CONFIG_APRS=n CONFIG_HOTSPOT=n CONFIG_NET_PPP=n CONFIG_DMR_IP_GATEWAY=n CONFIG_SFR=n CONFIG_SATELLITE_TLE=n CONFIG_GPS_SKY=n CONFIG_BCAST_FM=n CONFIG_AM_RX=n CONFIG_LANG_ES=n CONFIG_DMR_TRUNK_TX=n CONFIG_FM_TX_TONES=n CONFIG_DTMF=n CONFIG_STUB_ENTRY=n
+upstream: RadioFoundry a8941a69a2bf0f6846bae4a0739b6e55ff9772f4 (unmodified submodule)
+patch: firmware/patches/rx-only/0001-Lab-build-no-RF-transmission-RFOUNDRY_LAB_NO_RF.patch sha256 ec767f0deb1d604a6031ede9d90bc2f66e2ab437285e9ca8cd380f996f67a56f
+toolchain: csky-elf-gcc 14.2.0, gcc sha256 bc2d15a13f79733d8e5d637a46da53a78324716514f50160c992062c4dcd5892
+reproducible: two builds from copies at different paths give the same image (build/fw-variants/repro.txt), 2026-12-03
+no-rf: tools/check-no-rf.sh PASS on the linked ELF (no FM or DMR transmit path, tx() empty, burst_on() only PA off)
+host-tests: make test-rxonly (12 transmit attempts, none sent), make test-simcore (0 TX), 2026-12-03
+radio-status: NEVER RUN ON A RADIO. Install only after every gate of hardware/windows-kit/GO_NO_GO.md and a separate written flash approval.

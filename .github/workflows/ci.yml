@@ -39,10 +39,13 @@ jobs:
       - run: cat build/fw-variants/*/sha256.txt build/fw-variants/repro.txt >> "$GITHUB_STEP_SUMMARY"
       - run: tests/rxonly/run.sh   # the overlay needs the nested submodules fetched above
       - run: tests/simcore/run.sh  # the Tier III receive path through the radio core (research/12)
+      - run: tools/make-install-package.sh   # the lab image must equal hardware/install-kit/MANIFEST.txt
+      - run: cat build/install-package/*/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: fw-baseline-${{ github.sha }}
           path: |
             build/fw-baseline
             build/fw-variants
+            build/install-package
           retention-days: 30

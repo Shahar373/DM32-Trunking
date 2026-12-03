@@ -5,10 +5,12 @@ image. **This kit never writes to the radio**: there is no flash, restore or era
 through `Dm32Kit.ps1`, which refuses write, erase and firmware-load flags and allows only the debug link's read
 commands. The flash itself is a later, separately approved step (GO_NO_GO.md).
 
-Status on 2026-12-03 (owner, lab PC; logs private): steps 1-4 are **done**. Python 3.14, pyserial 3.5, upstream at the
-pin, both self-tests passed; CH340 1A86:7523 on COM4; boot ROM, stub v7 and two full reads at 300000 baud with 0
-retries and identical SHA-256. **Do not repeat step 4.** Steps 5-7 are next: follow [NEXT_STEPS.md](NEXT_STEPS.md).
-This project's container has no PowerShell, so the scripts themselves were checked by review only; the verifier they
+Status on 2026-12-03, phase 4 (owner, lab PC; logs private): steps 1-6 are **done** and passed. Next: the no-write
+stage 0 (`Probe-Dm32Flash.ps1`, then the install kit's readiness check), [NEXT_STEPS.md](NEXT_STEPS.md). The install
+itself is a separate kit, [../install-kit](../install-kit/README.md), which writes.
+
+Python 3.14, pyserial 3.5 on PowerShell 5.1, upstream at the pin; CH340 1A86:7523 on COM4; boot ROM, stub v7 and two
+full reads at 300000 baud with 0 retries and identical SHA-256. **Do not repeat step 4.** This project's container has no PowerShell, so the scripts themselves were checked by review only; the verifier they
 call (`tools/verify-dm32-backup.py`) has unit tests (`make test-tools`). Report any script error.
 
 ## Layout on the lab PC
@@ -36,6 +38,7 @@ window you run them from.
 | 5b | `Test-Dm32BackupCopy.ps1 -Path <copy>`: on each copy of the backup folder | no |
 | 6 | `Test-Dm32RestorePlan.ps1`: stock file, dump against it, `serial_loader --dry-run` | no |
 | 7 | GO_NO_GO.md: every gate, with its evidence, in a lab log made from LAB_LOG_TEMPLATE.md (kept outside Git) | — |
+| 8 | `Probe-Dm32Flash.ps1 -Port COMn -CalAddr 0xB3000`: data flash ID, protection bits, SFDP timings, the firmware's own calibration scan on the live chip (research/14) | reads only (stub in RAM) |
 | later | LAB_RX_ONLY_TEST_GUIDE.md and `Measure-Dm32Runtime.ps1`: only after an approved flash | reads only |
 
 Background: DATA_FLASH_RESTORE_LIMITS.md (why the 16 MB dump is a record, not a restore image) and

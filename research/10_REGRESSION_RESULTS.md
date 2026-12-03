@@ -125,11 +125,62 @@ These are the owner's results, not runs in the project container. The logs and e
 | Program flash JEDEC | `C84014` (GD, 8 Mbit) | VERIFIED (owner) |
 | Data flash JEDEC | `852018` (Puya, 128 Mbit). Upstream's notes say Puya radios fail flash init, its driver accepts the ID: first-boot criterion (DEVICE_PROFILE 2.5) | VERIFIED (ID); conflict UNKNOWN |
 | Backups | two full reads of both flashes, 0 retries, identical SHA-256 | VERIFIED (owner) |
-| Offline verification (codec window, calibration page, SHA256SUMS) | not yet run on the real files | NOT RUN |
-| Copies, stock file, restore dry run | not yet | NOT RUN |
+| Offline verification (codec window, calibration page, SHA256SUMS) | done later the same day: §8.3 | VERIFIED (owner) |
+| Stock file, restore dry run | done later the same day: §8.3; copies on other media still to confirm | VERIFIED (owner) / open |
 | Flash | none | — |
 
 In the container, the verifier the kit uses now has its own tests: `make test-tools`, 13 tests on synthetic files
 (codec window required, NRFB-050 and unknown builds fail, zero or two calibration pages fail and extract nothing, an
 existing `cal_page.bin` is compared and not overwritten, `cal_page.bin` is listed in the sums, outputs inside a Git
 tree are refused). **PASS** 13/13.
+
+## 8. Phase 4: first hardware experiment preparation (2026-12-03)
+
+### 8.1 Regression, project container (logs `build/phase5/`, all exit 0)
+
+| Run | Result |
+|---|---|
+| `make check` | **PASS** (pin clean; repository rules, now also: no write outside the install kit's guard, ASCII-only PowerShell) |
+| `make test` | **PASS**: t3AccessTest 8,678, t3SiteTest 11, t3MsTest 34,398 checks, 0 failures |
+| `make test-all` | **PASS**: exit 0, 101 `PASSED` lines |
+| `make test-tier2` | **PASS** 24/24 |
+| `make test-rxonly` | **PASS**: lab and control, 12 scenarios each, `DMR_TRUNK_TX` 1 and 0; the lab build keys in none, the control keys as expected |
+| `make test-simcore` | **PASS** 12: the radio core follows 61/61, 0 false, in lab and default builds |
+| `make sim` | **PASS**: every scenario of the suite, recall 1.000, 0 false |
+| `make sim-soak` | **PASS**: 86,399 s, 9,885/9,885 followed, 0 false, **0 sends** |
+| `make fw-variants-repro` | **PASS**: all three `.bin` identical across two builds; `rx-only-lab` `d66e63a6…` |
+| `tools/check-no-rf.sh` (lab ELF) | **PASS** (part of fw-variants) |
+| `make test-tools` | **PASS** 50 tests (backup verifier 13, flash probe 16, calibration decoder against upstream's C on 300 pages, install prep) |
+| `tools/make-install-package.sh` | **PASS**: image equals `hardware/install-kit/MANIFEST.txt`; the zip is identical when built twice |
+
+TX prevention, re-checked: statically (`check-no-rf.sh`: no FM or DMR keying path in the linked lab image), by
+simulation (`test-rxonly`: 12 transmit attempts, 0 keyed; `sim-soak`: 0 sends in 24 simulated hours), and by the
+manifest's switches (`CONFIG_DMR_TRUNK_TX=n`, no tones, no DTMF, no stub entry). On air: **NOT RUN**.
+
+### 8.2 Upstream bug found offline: int32 overflow in calibration interpolation
+
+`drivers/cal/baofeng/baofeng_cal.c` `interp()` multiplies `(hi - lo) * (int32_t)rem` in 32 bits. With the band steps
+of the factory page it overflows when two neighbouring PA points differ by more than 76 counts on UHF (step
+1,750,000 Hz) or 141 on VHF (950,000 Hz): undefined behaviour and, in practice, a wrong TX drive value. It touches
+only transmit power, which the lab image never uses. `tools/dm32-cal-decode.py` emulates the wrap, prints a `[WARN]`
+for every overflow, and is checked bit for bit against upstream's unmodified C (`tests/tools/cal_ref.c`, 150 plausible
+and 150 random pages). Not reported upstream from here (the upstream submodule is not modified).
+
+### 8.3 Owner-reported results on the lab PC (after commit 08a6e05)
+
+Reported by the owner; not runs in the project container; logs private. Status VERIFIED (owner).
+
+| Item | Result |
+|---|---|
+| PowerShell compatibility fixes | verified on Windows PowerShell 5.1 |
+| `Test-Dm32Tools.ps1`, `Test-Dm32Backup.ps1`, `Test-Dm32RestorePlan.ps1` | ALL PASS |
+| Codec window | DM32.NRF.01.049 |
+| Calibration | one page, at data flash 0x0B3000; `cal_page.bin` extracted and verified |
+| `SHA256SUMS.txt` | 5 files, re-checked with `Get-FileHash` |
+| Stock file | `DM32_NRF_049_20251017.bin`, SHA-256 matching; equal to the application area over 873,708 B |
+| `serial_loader.py --dry-run` | PASS, COM4, 115200, 854 blocks |
+
+### 8.4 Not run
+
+Everything on the radio after the backups: the flash probe, the install, the first boot, every stage of
+`hardware/FIRST_HARDWARE_EXPERIMENT.md`. The PowerShell scripts of both kits (no PowerShell in the container).

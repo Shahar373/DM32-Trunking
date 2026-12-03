@@ -73,9 +73,12 @@ The Baofeng bootloader region is never written by upstream tools. This project a
 retries, SHA-256 identical between the two reads, stored in `C:\dm32\backup\read1` and `read2`.** Nothing was
 written to the radio. The files and their SHA-256 values are in the owner's private lab log only.
 
-Still to do on those files (no radio needed; [windows-kit/NEXT_STEPS.md](windows-kit/NEXT_STEPS.md)): the offline
-verification with `Test-Dm32Backup.ps1` (stock build must be DM32.NRF.01.049 by its codec window; exactly one
-calibration page; `cal_page.bin` extracted and listed in `SHA256SUMS.txt`), and the copies on other media.
+**Offline verification done (owner, lab PC, 2026-12-03, reported after commit 08a6e05):** `Test-Dm32Tools.ps1`,
+`Test-Dm32Backup.ps1` and `Test-Dm32RestorePlan.ps1` ALL PASS on Windows PowerShell 5.1; the codec window identifies
+**DM32.NRF.01.049**; exactly **one calibration page, at data flash 0x0B3000**; `cal_page.bin` extracted and verified;
+`SHA256SUMS.txt` lists all five files and was re-checked with `Get-FileHash`. The official stock file
+`DM32_NRF_049_20251017.bin` (SHA-256 matching) equals the radio's application area over all **873,708 bytes**;
+`serial_loader.py --dry-run` on COM4 planned 854 blocks. Status: **Verified (owner-reported)**; the logs stay private.
 
 Upstream's rule (`docs/testing/dm32-bringup.md` 0.1) is to back up **both** flashes before flashing anything:
 
@@ -93,7 +96,9 @@ Upstream's rule (`docs/testing/dm32-bringup.md` 0.1) is to back up **both** flas
 
 ### 2.4 Restore
 
-- The way back to stock is the Baofeng updater or `tools/serial_loader.py --stock <file>`. **For this radio the
+- Decided (research/16, gate G3.5): **route A**, the backup's own application area written back through the boot ROM
+  and the stub, each sector read back (`install-kit/Restore-Dm32Stock.ps1`); **route B**, the Baofeng updater or
+  `tools/serial_loader.py --stock <file>`, only as the fallback. **For this radio the
   file is `DM32_NRF_049_20251017.bin`, not the generic `DM32.01.01.049.bin` that upstream's manuals name.** The
   reason is in section 3: an NRF radio may have the newer RF section, and upstream reports that the older builds leave
   that section's receiver dead.
@@ -103,6 +108,13 @@ Upstream's rule (`docs/testing/dm32-bringup.md` 0.1) is to back up **both** flas
 
 ### 2.5 Puya data flash: a conflict in upstream to settle at the first boot
 
+**Analysed in [research/14](../research/14_PUYA_852018_COMPATIBILITY.md):** the pinned HR_C7000 driver accepts any
+maker and sizes the part by its capacity byte; every command it sends is standard on the PY25Q128HA; its busy limits
+(20 ms program, 1000 ms erase) are 8x and 4x above Puya's maxima. Trap 11 describes the STM32F4 path, not this one.
+The open risk is write protection (BP/CMP bits, the Configure Register's WPS), which the read-only probe
+(`windows-kit/Probe-Dm32Flash.ps1`) reads before any install. Status: IMPLEMENTED_NOT_TESTED (code and datasheet);
+on the radio UNKNOWN until the probe and the first boot.
+
 The pinned driver reads any JEDEC ID whose capacity byte it knows, and its comment names Puya `85 20 18`
 (`platform/hrc7000/flash_spi0.c:72`); the hardware page lists Puya among the parts and a Puya radio among those
 measured (`hardware-dm32.md` §8.10, §10). Its §16 "traps and open items" table still says, as item 11, "Data flash
@@ -111,7 +123,18 @@ change, but that is an inference. It does not touch the backups (the stub read a
 flashed, its first boot must show `flash 852018` in `diag` (Go/No-Go G4.1 and the lab guide step 4); anything else is
 a stop.
 
+### 2.6 Factory calibration page
+
+One page, at data flash **0x0B3000** (owner-reported, `Test-Dm32Backup.ps1`), inside the firmware's scan
+(0x1000..0xC8FFF; the first page whose last byte is 2). Its content stays in the private backup. `tools/dm32-cal-decode.py`
+decodes it offline exactly as the firmware does (checked against upstream's C code on 300 pages) and warns about
+upstream's int32 overflow in `interp()` (research/10 §8), which affects only transmit power.
+
 ## 3. Open question: which RF section is fitted
+
+**Inference, 2026-12-03:** builds 046–049 leave the newer section's receiver dead (`hardware-dm32.md` 8.10). If the
+radio receives normally on its NRF-049 build (gate G1.5, still to be stated by the owner), section **A** is the likely
+one. The lab image's `diag` (`rf A|B|-`) settles it; FIRST_HARDWARE_EXPERIMENT.md stage 6.
 
 Upstream (`hardware-dm32.md` 8.10) documents **two DM-32UV RF sections**. Set-up A is the classic one. The newer
 set-up B ships with `DM32.NRFB.01.050`, and on it "the older builds (046 to 049) leave their receiver dead". RadioFoundry
@@ -137,5 +160,6 @@ Until this is settled, every plan for this radio carries both A and B.
 | Date | Change |
 |---|---|
 | 2026-12-03 | Created. Firmware build verified on the radio. Chips and revision expected, not verified |
+| 2026-12-03 | Phase 4 (owner-reported): offline backup checks, NRF-049 codec window, calibration page 0xB3000, stock file = application area (873,708 B), dry run 854 blocks. Puya analysis (research/14); restore route A decided (research/16); RF section A inferred, not verified |
 | 2026-12-03 | Owner's lab PC run: cable CH340 on COM4; bootloader answered `BFUV32-V2`; boot ROM + stub v7 at 300000 baud; program flash `C84014`, data flash `852018` (Puya, not the GD/Boya expected); two full backups, identical, 0 retries; nothing written. RF revision still UNKNOWN (the flash chips don't tell it) |
 | 2026-12-03 | **Correction:** section 2.4 gave the NRF-049 file's SHA-256 as `aff6b4dc…0f8f`. That was an error in this document: `…0f8f` is the end of a different file's hash (`DM32.01.L01.048.bin`, `fda860fe…700f8f`, upstream `tools/hrc7000_codec.py:140`). The correct value, the same in both upstream sources (`tools/hrc7000_codec.py:156` and `tools/rfoundry/rfoundry/codec_maps/dm32/dm32-nrf-049.json:9`), is `aff6b4dc09dcce45847173defba26e94157cc628af86826e21e5af227bdc52dd`. RF revision set to UNKNOWN |

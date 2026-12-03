@@ -8,7 +8,7 @@ Facts from upstream at the pin `a8941a69` (paths relative to `upstream/RadioFoun
 | Memory | Backup | Restore | Status |
 |---|---|---|---|
 | Program flash (1 MB, firmware) | `stubtool.py --progmem` via the boot ROM | yes: the stock file through Baofeng's updater, or `serial_loader.py --stock` (untested on a radio upstream), or the web installer's Restore of a whole program-memory dump | D |
-| Data flash (16 MB: codeplug, calibration, IDs, the stock firmware's own areas) | `stubtool.py --q128` via the boot ROM | **no tool writes it back on a DM-32UV**: `stubtool --write-q128` raises "for the STM32 radios" (`stub/stubtool.py:3366`); the web installer's restore "does not write the data memory back" (`site/js/c7000ui.js:1563`) | V |
+| Data flash (16 MB: codeplug, calibration, IDs, the stock firmware's own areas) | `stubtool.py --q128` via the boot ROM | **no tool writes it back on a DM-32UV**: `stubtool --write-q128` raises "for the STM32 radios" (`stub/stubtool.py:3366`); the web installer's restore "does not write the data memory back" (`site/i18n/en.json:1364`, shown by `site/static/js/flasher/c7000ui.js:1564`) | V |
 
 So the 16 MB dump is a **record**, not a restore image. What protects the data flash is that nothing writes below
 0x700000:

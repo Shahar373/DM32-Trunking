@@ -7,29 +7,36 @@ Every gate needs evidence that is recorded in the private lab log (not in Git): 
 Radio: Baofeng DM-32UV, stock firmware DM32.NRF.01.049, RF revision UNKNOWN, program flash `C84014`, data flash
 `852018` (Puya) (hardware/DEVICE_PROFILE.md).
 
-## Status on 2026-12-03
+## Status on 2026-12-03 (phase 4)
 
-Facts the owner measured on the lab PC (reported; logs private). **Overall: NO-GO**, because gates are still open.
+Facts the owner measured on the lab PC (reported; logs private). **Overall: NO-GO for the flash**, because gates are
+still open; **GO for the no-write stage 0** of [../FIRST_HARDWARE_EXPERIMENT.md](../FIRST_HARDWARE_EXPERIMENT.md).
 The next actions are in [NEXT_STEPS.md](NEXT_STEPS.md).
 
 | Gate | Status | Evidence / what is missing |
 |---|---|---|
-| G0.1 | backup step done with the owner's consent; **flash approval: not given** | — |
+| G0.1 | backup step done with the owner's consent; **flash approval: not given** | `FLASH-APPROVAL.txt` (install-kit README) |
 | G0.2 | open | authorised lab site not named yet |
-| G0.3 | **PASS** | Python 3.14 x64, pyserial 3.5, upstream at `a8941a69`, both self-tests passed |
-| G0.4 | **PASS** | CH340 1A86:7523 on COM4; the boot ROM route worked with it (stub v7, 300000 baud) |
+| G0.3 | **PASS** (owner) | `Test-Dm32Tools.ps1` ALL PASS on PowerShell 5.1, Python 3.14, pyserial 3.5 |
+| G0.4 | **PASS** (owner) | CH340 1A86:7523 on COM4; the boot ROM route worked with it (stub v7, 300000 baud, reads) |
 | G0.5 | to record per session | — |
 | G1.1 | **PASS** (owner) | two full reads, 0 retries, identical SHA-256 |
-| G1.2 | open | `Test-Dm32Backup.ps1` with the updated verifier: the codec window must identify DM32.NRF.01.049 |
-| G1.3 | open | the same run: exactly one calibration page, `cal_page.bin` extracted and listed in `SHA256SUMS.txt` |
-| G1.4 | open | two more copies, each checked by `Test-Dm32BackupCopy.ps1` |
-| G1.5 | **to confirm** in the log | the radio started stock firmware after the reads (not stated yet) |
-| G2.1-G2.3 | open | the stock file is not on hand yet; `Test-Dm32RestorePlan.ps1` |
-| G2.4 | **partly**: the bootloader answered `BFUV32-V2` | record in the log that update mode was entered with PTT + SK1 at power-on |
+| G1.2 | **PASS** (owner) | `Test-Dm32Backup.ps1`: codec window DM32.NRF.01.049 |
+| G1.3 | **PASS** (owner) | exactly one calibration page, at 0x0B3000; `cal_page.bin` extracted, listed in `SHA256SUMS.txt` (5 files, re-checked with `Get-FileHash`) |
+| G1.4 | **to confirm**: copies on three media, `Test-Dm32BackupCopy.ps1` on each | the report names one verified set |
+| G1.5 | **to confirm** in the log | the radio started stock and receives as before |
+| G2.1 | **PASS** (owner) | `DM32_NRF_049_20251017.bin`, SHA-256 matching (copy from the M7OCM archive; the hash equals the official file's) |
+| G2.2 | **PASS** (owner) | the application area equals the stock image over 873,708 bytes |
+| G2.3 | **PASS** (owner) | `serial_loader.py --dry-run`: 854 blocks, COM4, 115200 |
+| G2.4 | **partly**: the bootloader answered `BFUV32-V2` | record update-mode entry by PTT + SK1 (only the fallback route needs it) |
 | G2.5 | open | written acceptance of DATA_FLASH_RESTORE_LIMITS.md |
-| G3.1-G3.3 | **PASS in the project's container and CI** | lab image `.bin` SHA-256 `d66e63a6…`, reproducible; `check-no-rf` PASS; `test-rxonly`, `test-simcore` PASS (research/10 §6) |
-| G3.4, G3.5 | open | codec decision (recommended: none at first) and installer route, both in writing |
-| G4.1-G4.3 | open | stop criteria, RF monitor, restore rehearsal on paper |
+| G3.1-G3.3 | **PASS in the project's container** | `rx-only-lab` SHA-256 `d66e63a6…`, reproducible; `check-no-rf` PASS; `test-rxonly`, `test-simcore` PASS (research/10 §8) |
+| G3.4 | **decided by the project: no codec** | the owner confirms in the log |
+| G3.5 | **decided by the project: route A** install and restore, route B fallback (research/16) | the owner confirms in the log |
+| G3.6 | open (new) | `Probe-Dm32Flash.ps1`: `852018`, no protection bits, calibration scan at 0xB3000 equal to the backup (research/14) |
+| G3.7 | open (new) | `dm32-cal-decode.py` on `cal_page.bin`: plausible values, no int32-overflow warning |
+| G3.8 | open (new) | `Test-Dm32InstallReady.ps1`: READY (stock, dump and image agree; restore files ready) |
+| G4.1-G4.3 | open | stop criteria and stages ([../FIRST_HARDWARE_EXPERIMENT.md](../FIRST_HARDWARE_EXPERIMENT.md)), RF monitor, restore rehearsal on paper |
 
 ## G0 — Authorisation and setup (before the radio is even connected)
 
@@ -55,7 +62,7 @@ The next actions are in [NEXT_STEPS.md](NEXT_STEPS.md).
 
 | # | Gate | Go when | No-Go |
 |---|---|---|---|
-| G2.1 | Stock file | `DM32_NRF_049_20251017.bin` from Baofeng's official site, SHA-256 `aff6b4dc…52dd` | any other file; **never** the generic `DM32.01.01.049.bin` |
+| G2.1 | Stock file | `DM32_NRF_049_20251017.bin` (Baofeng's official site, or an archive copy: the SHA-256 decides), SHA-256 `aff6b4dc…52dd` | any other file; **never** the generic `DM32.01.01.049.bin` |
 | G2.2 | The radio's program flash equals that stock file's image | `verify-dm32-backup.py --stock` PASS | mismatch |
 | G2.3 | Upstream's plan | `serial_loader.py --stock … --dry-run` accepts the file | refused |
 | G2.4 | Update mode confirmed **by hand** (PTT + SK1 at power-on), without writing | the bootloader's update screen appears; switch off again | not reached (upstream marks this entry "unverified") |
@@ -70,6 +77,9 @@ The next actions are in [NEXT_STEPS.md](NEXT_STEPS.md).
 | G3.3 | Host tests of the same tree | `make test-rxonly` (no TX in any scenario) and `make test-simcore` (receive path, 0 TX) pass | any failure |
 | G3.4 | Codec decision recorded (NRF049_CODEC_COMPATIBILITY.md) | first flash **without** the codec (receive and trunking need none; DMR audio is silent), or with a codec merged by `hrc7000_codec.py --stock` from the verified file, its SHA checks passed | a codec from any other source |
 | G3.5 | Installer route decided in writing | the route, its upstream status ("untested on a radio" for `serial_loader.py`), and the fallback if it fails mid-write | undecided |
+| G3.6 | Data flash probed without writing (`Probe-Dm32Flash.ps1`, research/14) | `852018`, 16 MB; BP, CMP, WPS all 0; EP_FAIL, SUS 0; the firmware's calibration scan on the live chip finds one page at 0xB3000 equal to `cal_page.bin` | any FAIL |
+| G3.7 | Calibration page decoded offline (`tools/dm32-cal-decode.py`) | plausible values, no `[WARN]` | a FAIL or an overflow warning |
+| G3.8 | `install-kit\Test-Dm32InstallReady.ps1` | READY | NOT READY |
 
 ## G4 — The first power-on plan (LAB_RX_ONLY_TEST_GUIDE.md)
 

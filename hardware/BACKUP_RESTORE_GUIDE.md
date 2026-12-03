@@ -191,9 +191,10 @@ the calibration. `.gitignore` and `tools/check-repo.sh` block `*.bin`.
 | Stock file | download `DM32_NRF_049_20251017.bin` from Baofeng's official site; `Get-FileHash` must give `aff6b4dc09dcce45847173defba26e94157cc628af86826e21e5af227bdc52dd` | to do |
 | Wrong file risk | do **not** plan a restore with the generic `DM32.01.01.049.bin` that upstream's manuals name: on an unknown RF section it may leave the receiver dead (`hardware-dm32.md` 8.10) | rule |
 | Restore plan check | `py tools\serial_loader.py --stock C:\dm32\stock\DM32_NRF_049_20251017.bin --dry-run`: checks the file's **structure** (header, size, blank start) and prints the plan, touches nothing. It does **not** check the SHA-256 or which build it is (`serial_loader.py:148-180`): the generic 049 file would pass. `windows-kit\Test-Dm32RestorePlan.ps1` adds the SHA-256 check and the comparison with the dump | to do once the file is on hand |
-| Program flash restore routes (future, written decision first) | (1) Baofeng's own updater; (2) `serial_loader.py --stock`, which upstream calls untested on a radio; (3) upstream's web installer **Restore** with a whole program-memory dump, which never touches the bootloader | documented, not run |
-| Recovery if the application does not boot | update mode (PTT + SK1) still works. The boot ROM path (13.3) is independent of the Baofeng bootloader | documented |
+| Program flash restore routes (decided in research/16, gate G3.5) | **primary, route A**: `stubtool.py --board dm32 --write-app` with the backup's own application area, through the boot ROM, each sector read back by CRC (`install-kit\Restore-Dm32Stock.ps1`); **fallback, route B**: `serial_loader.py --stock` through update mode, which upstream calls untested on a radio and which reads nothing back; (3) upstream's web installer **Restore** with a whole program-memory dump (not used by the kits) | documented, not run |
+| Recovery if the application does not boot | the boot ROM path (13.3) is independent of the Baofeng bootloader and of the application (used for both backups on this radio). Update mode (PTT + SK1) should still work too, but upstream marks that **unverified** (13.2) | documented |
 | Data flash | no restore tool for the DM-32UV (details: `windows-kit/DATA_FLASH_RESTORE_LIMITS.md`). Upstream's installers never write the protected ranges (`board.toml [[flash.protect]]`). The backup is the record | known limit |
 
 The update loader erases the whole application area, codec slot included, before it writes (`hardware-dm32.md` 13.2).
-A program-flash restore therefore always writes the full stock image.
+A route-B restore therefore always writes the full stock image. Route A rewrites only the sectors that differ from the
+backup, and checks each by read-back.

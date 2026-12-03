@@ -12,9 +12,12 @@ leave the receiver dead (upstream docs/spec/hardware-dm32.md 8.10). This script 
 DM32.NRF.01.049 one (SHA-256 below) and checks that the radio's own program flash holds that build.
 
 .EXAMPLE
-.\Test-Dm32RestorePlan.ps1
+.\Test-Dm32RestorePlan.ps1 -Port COM4
 #>
-param([string]$Root = 'C:\dm32')
+param(
+	[ValidatePattern('^COM\d+$')][string]$Port = 'COM4',   # only named in the dry run's plan: no port is opened
+	[string]$Root = 'C:\dm32'
+)
 . "$PSScriptRoot\Dm32Kit.ps1"
 $p = Get-Dm32Paths $Root
 $log = New-Dm32Log 'restore-plan' $Root
@@ -40,7 +43,7 @@ if (Test-Path $prog) {
 }
 
 # upstream's plan: checks the file and prints what it would do; "touch nothing" (serial_loader.py --dry-run)
-$plan = Invoke-Dm32Py $log @($p.Loader, '--stock', $stock, '--dry-run')
+$plan = Invoke-Dm32Py $log @($p.Loader, '--stock', $stock, '--port', $Port, '--dry-run')
 Write-Dm32Log $log ($(if ($plan -eq 0) { '[PASS] serial_loader.py --dry-run accepted the file and printed its plan' }
 	else { '[FAIL] serial_loader.py --dry-run refused the file' }))
 Write-Dm32Log $log ''
