@@ -26,7 +26,8 @@
 | [23_CODEC_INSTALL_ROUTE.md](23_CODEC_INSTALL_ROUTE.md) | installing the NRF-049 codec on the running lab image: route A (whole image, `--keep-below`) vs slot only, recovery, rehearsals, approval |
 | [24_TIER3_ETSI_GAP_REVIEW.md](24_TIER3_ETSI_GAP_REVIEW.md) | the Tier III engine against ETSI TS 102 361-4: gaps G01-G17 ranked for listen-only, TX and Capacity Max |
 | [25_MEMORY_PERFORMANCE_REVIEW.md](25_MEMORY_PERFORMANCE_REVIEW.md) | memory and performance with the codec (2,120 B audio stack, heap and watchdog unchanged) and the headroom |
-| [26_CAPACITY_MAX_MODES_AND_INTEROP.md](26_CAPACITY_MAX_MODES_AND_INTEROP.md) | Capacity Max Open System vs Advantage Mode from public sources; requirements CMX-R11..R15; the interop scenarios |
+| [26_CAPACITY_MAX_MODES_AND_INTEROP.md](26_CAPACITY_MAX_MODES_AND_INTEROP.md) | Capacity Max Open System vs Advantage Mode from public sources; requirements CMX-R11..R15; the interop scenarios; Phase 8 gap review (§9) |
+| [27_PHASE8_TRUNKING_SYSTEM_MANAGER.md](27_PHASE8_TRUNKING_SYSTEM_MANAGER.md) | Phase 8: the soak miss, the end-to-end receive path, the replay converter, the System Manager on the radio (how it works), memory budget, what remains unverified |
 
 | Folder | Holds | In Git |
 |---|---|---|

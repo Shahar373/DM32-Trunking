@@ -1,11 +1,23 @@
-# Next steps (updated 2026-12-03, phase 7, after the codec install)
+# Next steps (updated 2026-12-03, phase 8: offline System Manager work; the installed image is unchanged)
 
 Where things stand (owner-reported, logs private): the tools, both backups, their offline checks, the stock file and
 the restore dry run all PASS (GO_NO_GO.md status table). **Nothing has been written to the radio.** The next work is
 the no-write stage 0 of [../FIRST_HARDWARE_EXPERIMENT.md](../FIRST_HARDWARE_EXPERIMENT.md), then the remaining
 decisions. **Nothing from `C:\dm32\backup`, `C:\dm32\fw` or the logs goes into any Git repository.**
 
-## Now (phase 7): the codec image is installed; verify it on air, then the interop lab
+## Phase 8 (offline, nothing to do on the radio)
+
+Phase 8 built the System Manager on the radio as a separate image, `rx-only-sysmgr` (research/27). It is **not
+installed** and is **not** part of any kit yet. Keep running the installed codec image. Nothing below needs it, and
+nothing in phase 8 changes the steps that follow.
+
+- The external RF re-verification (step 2 below) is **NOT RUN** and is still deferred. It does not block offline
+  work, but it must pass before any physical interop test, and before the sysmgr image is proposed for a flash.
+- Installing the sysmgr image would need a new written approval, a new install package and the same checks as the
+  codec install. None of that has been prepared.
+- Optional, offline: `py C:\dm32\DM32-Trunking\tools\dm32-t3-convert.py --self-test` (no radio, no capture).
+
+## Still next (from phase 7): the codec image is installed; verify it on air, then the interop lab
 
 The codec image runs (research/18 §8): 131/131 sectors, whole-flash PASS, `codec=dm32-049`, clear audio, TX counters 0.
 No flash is needed for anything below. Each step in its own session, logs private; stop at any FAIL (radio off,

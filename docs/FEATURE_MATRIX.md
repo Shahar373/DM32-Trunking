@@ -1,6 +1,6 @@
 # Feature matrix: DM-32UV running RadioFoundry (lab RX-only image + owner's codec)
 
-Updated 2026-12-03 after phase 7 started (research/18 §8). Upstream pin `a8941a69`. One row per feature, three kinds of
+Updated 2026-12-03 in phase 8 (research/27). Upstream pin `a8941a69`. One row per feature, three kinds of
 evidence kept apart: the **host** (builds, unit and simulation tests in this repository), the **radio** (the owner's
 DM-32UV: tool, firmware-reported or observation, research/18 §1), and **on air** (an external instrument or an
 authorised system). A blank or NOT RUN is never a pass.
@@ -32,11 +32,15 @@ REMOVED (by the RX-only build) / NOT RUN / UNKNOWN.
 
 | Feature | Host | Radio | On air | Overall | Evidence |
 |---|---|---|---|---|---|
-| ETSI Tier III listen-only: hunt, confirm TSCC, C_SYS_Parms, follow grants, return | ETSI vectors 539/0; 20 scenarios (research/26, `simulation/requirements.tsv`); 24 h soak; radio-core path | engine built (`t3.built 1`), TX not built; never staged | NOT RUN | IMPLEMENTED_NOT_TESTED | research/04, 12, 24 |
+| ETSI Tier III listen-only: hunt, confirm TSCC, C_SYS_Parms, follow grants, return | ETSI vectors 539/0; 22 scenarios (research/26, `simulation/requirements.tsv`); 24 h soak; radio-core path | engine built (`t3.built 1`), TX not built; never staged | NOT RUN | IMPLEMENTED_NOT_TESTED | research/04, 12, 24 |
 | ETSI Tier III registration, call set-up, short data, authentication (MS TX) | upstream host tests | not in the image | — | **REMOVED** (lab image); IMPLEMENTED_NOT_TESTED upstream | research/04 |
 | Capacity Max, Open System Mode, listen-only | the ETSI path above; interop scenarios (research/26) | NOT RUN | NOT RUN | **NOT VERIFIED**: no claim until an authorised system test | research/13, 26 |
 | Capacity Max, Open System Mode, registration and calls | — | — | — | **NOT VERIFIED**; needs TX, a licence and the operator | research/13 §2.2 |
 | Capacity Max, Advantage Mode | — | — | — | **NOT_SUPPORTED** (Motorola proprietary signalling) | research/05, 13 |
 | Capacity Plus, Linked Capacity Plus, Connect Plus | — | — | — | **NOT_SUPPORTED** (proprietary) | research/05 |
 | Tier III System Manager: lab profile, records, validation | `dm32-t3-lab`, `dm32-t3-records`, `dm32-sysmgr` tests | NOT RUN (no write to the codeplug by this project) | — | PARTIAL (PC side, offline) | research/22 |
+| Tier III System Manager on the radio: 8 profiles (create, edit, delete, select), listen only | `rx-only-sysmgr` variant (`CONFIG_T3_MGR`): `make test-sysmgr` (81 UI checks, records byte-identical to the PC tools, no TX bit) | **NOT RUN** (variant not flashed) | — | IMPLEMENTED_NOT_TESTED | research/27 §4 |
+| Trunking monitor screen (state, channel, signal, counters, TX sent 0) | host renders, `t3mgrTest` | **NOT RUN** | — | IMPLEMENTED_NOT_TESTED | research/27 §4 |
+| Receive path end to end (TSCC → grant → retune → voice → return) | `make test-simcore`: 12 runs, 92-97 % voice decoded, 0 TX | engine never staged | NOT RUN | IMPLEMENTED_NOT_TESTED | research/27 §2 |
+| Offline replay converter (synthetic and authorised lab captures) | `tools/dm32-t3-convert.py`, 12 tests | — | no real capture yet | IMPLEMENTED (offline) | research/27 §3 |
 | Tier III monitor (read-only watcher, TX alarm) | tests on recorded views | 45 snapshots, no TX indicator (engine off) | — | IMPLEMENTED; on a live system NOT RUN | research/21 |
