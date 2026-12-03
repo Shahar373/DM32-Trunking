@@ -55,17 +55,25 @@ git config --global core.longpaths true
 ```
 
 ```powershell
-git clone --recurse-submodules -b claude/wizardly-meitner-1e2y20 https://github.com/Shahar373/DM32-Trunking.git
+git clone -b claude/wizardly-meitner-1e2y20 https://github.com/Shahar373/DM32-Trunking.git
 ```
 
-Then, in the clone:
+Then, in the clone, fetch the submodule and run the tests in the container:
+
+```powershell
+docker compose -f docker/compose.yaml run --rm dev tools/bootstrap.sh
+```
 
 ```powershell
 docker compose -f docker/compose.yaml run --rm dev make check test
 ```
 
-`.gitattributes` forces LF for scripts and sources, so even with `core.autocrlf=true` the shell scripts run inside the
-container.
+Why `tools/bootstrap.sh` and not `--recurse-submodules`: upstream RadioFoundry has no `.gitattributes`. With Git for
+Windows' default `core.autocrlf=true`, its 2,011 text files would be checked out with CRLF. Its shell scripts then fail
+in Linux, and the submodule looks modified. `tools/bootstrap.sh` checks the submodule out with LF and sets
+`core.autocrlf=false` inside it. It also repairs a submodule that was already checked out with CRLF.
+`tools/check-upstream-pin.sh` fails on any CRLF file in upstream. Our own files are safe either way, because
+`.gitattributes` forces LF.
 
 ## 3. Firmware compile check (no flashing)
 
@@ -90,6 +98,10 @@ and it is a compile check: **it is not flashed**.
 `tools/check-repo.sh` (run by `make check` and CI) rejects file names Windows can't check out, names that differ only
 in case, paths over 180 characters, and tracked binaries. The pinned upstream tree was checked on 2026-12-03: 3,104
 files, no symlinks, no reserved characters, no case clashes, longest path 77 characters.
+
+Tested on 2026-12-03 against GitHub: a fresh `git clone --recurse-submodules` of the branch passes `make check test`.
+A clone with `core.autocrlf=true` (Git for Windows' default) produced CRLF in upstream, and the pin check caught it.
+`tools/bootstrap.sh` restored LF and the check passed. Not tested: an actual Windows machine, WSL2 and Docker Desktop.
 
 ## 5. CI
 

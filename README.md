@@ -62,7 +62,7 @@ git clone --recurse-submodules -b claude/wizardly-meitner-1e2y20 https://github.
 ```
 
 ```bash
-cd DM32-Trunking && make env check test
+cd DM32-Trunking && tools/bootstrap.sh && make env check test
 ```
 
 `make test` runs upstream's DMR Tier III host tests from the pinned, unmodified tree in a few seconds. For Windows

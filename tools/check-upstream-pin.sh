@@ -24,5 +24,10 @@ if [ -n "$dirty" ]; then
 	echo "$dirty" >&2
 	fail=1
 fi
+crlf=$(git -C "$SUB" ls-files --eol | awk '$1 == "i/lf" && $2 == "w/crlf"' | wc -l)
+if [ "$crlf" -gt 0 ]; then
+	echo "pin: $crlf files in $SUB are checked out with CRLF (core.autocrlf=true); run tools/bootstrap.sh to fix" >&2
+	fail=1
+fi
 [ $fail -eq 0 ] && echo "pin: $SUB at $want, clean"
 exit $fail
