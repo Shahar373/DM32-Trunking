@@ -206,3 +206,26 @@ container, logs `build/phase6/`, all exit 0:
 | `tools/make-install-package.sh --check` | **PASS**: the image equals `MANIFEST.txt` |
 
 On the radio: the board-aware write is **NOT RUN**.
+
+(The board-aware write later passed on the radio: research/17 §8, research/18.)
+
+## Phase 5 (2026-12-03): after the Tier III lab, watch and codec-check tools
+
+Run in this container at commit `37babf5` plus this note; upstream pin `a8941a69`, clean.
+
+| Check | Command | Result |
+|---|---|---|
+| Pin and repository hygiene (incl. the new rule: no state-changing debug command in the read-only kit) | `make check` | **PASS** |
+| Offline tools, 86 tests (new: `test_t3_lab.py` 12, `test_codec_check.py` 5) | `make test-tools` | **PASS** |
+| Upstream Tier III host tests | `make test` | **PASS**: t3MsTest 34,398 checks, 0 failures |
+| DMR Tier II set | `make test-tier2` | **PASS**: 24 tests, 0 failed |
+| RX-only lab/control builds | `make test-rxonly` | **PASS** |
+| Tier III receive path through the radio core | `make test-simcore` | **PASS** |
+| ETSI vectors, replay, scenario suite | `make sim` | **PASS** |
+| 24 simulated hours, ASan + UBSan | `make sim-soak` | **PASS**: 9,885/9,885 calls followed, 0 false, 0 sends |
+| Upstream whole host suite | `make test-all` | **PASS** (101 PASSED lines) |
+| Firmware variants rebuilt from a fresh copy | `make fw-variants-repro` | **PASS**: lab `.bin` `d66e63a6…` identical, stripped ELF identical; full ELF and map differ by debug-info paths only, as before. (The first attempt in the batch stopped because the C-SKY compiler was not on PATH, and was rerun with it.) |
+| Install package | `tools/make-install-package.sh --check` | **PASS**: the image equals `MANIFEST.txt` |
+| Codec merge of the real lab image by upstream's `merge()` (synthetic codec) | `python3 -m unittest tests.tools.test_codec_check` | **PASS**: application bytes intact |
+
+Nothing here ran on the radio.
