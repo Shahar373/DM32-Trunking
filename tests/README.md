@@ -15,6 +15,7 @@
 | Read-only data-flash probe: only read opcodes reach the stub, protection/SFDP/calibration-scan verdicts, and a run through upstream's real `stubtool.Radio` with no write op sent | [`tools/test_flash_probe.py`](tools/test_flash_probe.py) | `make test-tools` |
 | Calibration decoder equals upstream's `baofeng_cal.c` (300 pages, compiled from the pinned tree), int32 overflow warned | [`tools/test_cal_decode.py`](tools/test_cal_decode.py), [`tools/cal_ref.c`](tools/cal_ref.c) | `make test-tools` |
 | Install prep: stock/dump/image agreement, wrapped or foreign images refused, restore file checked, first-boot prediction | [`tools/test_install_prep.py`](tools/test_install_prep.py) | `make test-tools` |
+| Board-aware write front end: upstream's first-stage refusal reproduced on a synthetic DM-32UV stock image, the install and restore written exactly, DB25-D and GENERIC unchanged, refused images and flags, exit codes 0/2/3 | [`tools/test_dm32_stubtool.py`](tools/test_dm32_stubtool.py) | `make test-tools` |
 | Install package: the lab image equals `hardware/install-kit/MANIFEST.txt`, reproducible zip | `tools/make-install-package.sh` | `make install-package` |
 | Linked lab image has no keying code | `tools/check-no-rf.sh` (run by `make fw-variants`) | `make fw-variants` |
 | Hardware in the loop | upstream `tests/hil` (pytest); **not used** until phase 3 and the owner's go-ahead | n/a |

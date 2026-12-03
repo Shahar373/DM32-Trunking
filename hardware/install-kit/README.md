@@ -12,7 +12,7 @@ Python tools they call, which have unit tests (`make test-tools`). Report any sc
 | Built from | upstream RadioFoundry `a8941a69` unmodified + the RX-only patch (research/09), csky-elf-gcc 14.2.0, reproducible |
 | Codec | none: DMR voice is silent, receive and trunking need none |
 | Transmit | impossible by construction (research/09; `check-no-rf` PASS; `test-rxonly` 12 attempts, 0 sent) |
-| Install route | A: boot ROM + upstream stub, `--write-app`, sector CRC read-back (research/16) |
+| Install route | A: boot ROM + upstream stub, `--write-app` through `tools/dm32-stubtool.py`, sector CRC read-back (research/16, 17) |
 | Restore | A: the backup's own application area; fallback B: the official stock file through update mode |
 
 ## Files
@@ -25,6 +25,7 @@ Python tools they call, which have unit tests (`make test-tools`). Report any sc
 | `Test-Dm32Progmem.ps1 -Port COM4 -Against installed\|backup` | no | 1 MB program flash compared by CRC with the expected file |
 | `Restore-Dm32Stock.ps1 -Port COM4 [-Fallback]` | **yes** | back to stock: route A, or route B with `-Fallback` |
 | `Dm32Install.ps1` | — | the guard: the only place a write command is built (three fixed argument lists) |
+| `..\..\tools\dm32-stubtool.py` | (called) | the board-aware front end to upstream's `stubtool.py` both route-A writes run through (research/17); exit 2 = nothing written, 3 = write interrupted |
 
 Refused in every command: `--force`, `--replace-stage`, `--boot*`, `--attach`, `--rfoundry-enter`, `--write-test`,
 `--write-q128`, `--yes`, `--stub`, `--load-base`, `--legacy-stub`.
@@ -71,6 +72,17 @@ go-no-go: all gates GO
 ```
 
 ## Stop rules
+
+Every write ends in one of three lines, and the rules differ:
+
+| Line | Meaning | Do |
+|---|---|---|
+| `Written and verified by CRC` | done | radio off, `Test-Dm32Progmem.ps1` |
+| `[STOPPED BEFORE WRITING]` (exit 2) | refused or failed before the first sector write: the program flash is as it was | power-cycle (it boots what it had); read the refusal; send it to the project; no retry with other flags |
+| `[WRITE INTERRUPTED]` (exit 3) | sector writes began and did not finish | as below: radio off, rerun the same script |
+
+The first attempt on 2026-12-03 ended in the first kind (upstream's first-stage refusal, research/17): nothing was
+written.
 
 - **Refused before writing** (board check, flash ID, size, unconfirmed CONFIG, a missing file): nothing was written.
   Investigate. Never add `--force`.

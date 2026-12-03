@@ -13,7 +13,10 @@ Refuses to start unless:
   - C:\dm32\logs\FLASH-APPROVAL.txt is complete, names this image and is at most 14 days old;
   - the person types WRITE and the first 8 characters of the image's SHA-256.
 Then runs, and nothing else:
-  stubtool.py PORT --board dm32 --slow-cable --baud off --write-app C:\dm32\fw\rfoundry_dm32_rx-only-lab.bin
+  dm32-stubtool.py --upstream C:\dm32\RadioFoundry PORT --board dm32 --slow-cable --baud off --write-app C:\dm32\fw\rfoundry_dm32_rx-only-lab.bin
+(the project's board-aware front end to upstream's stubtool.py, research/17: on a stock DM-32UV upstream alone refuses,
+because the stock entry word equals its DB25-D first-stage marker). Exit 2 means nothing was written; 3 means the
+write began and did not finish.
 What that does: at power-on the boot ROM loads the stub into RAM; the stub checks the program flash's ID, compares each
 4 KB sector of 0xC000..0x77000 by CRC and rewrites only those that differ (each erased, programmed and read back by
 CRC, up to 3 times), then checks the whole range by CRC again. The Baofeng bootloader (0x0000-0xBFFF) and the data
@@ -39,7 +42,10 @@ if (-not (Test-Path $p.Prep) -or -not (Select-String -Quiet -SimpleMatch 'RESULT
 	-not (Select-String -Quiet -SimpleMatch $want.ToLower() $p.Prep)) {
 	$why += 'PREP.txt is missing, failed or is for another image: run Test-Dm32InstallReady.ps1'
 }
-foreach ($f in @($p.AppFromDump, $p.Expected, (Join-Path $p.Stock 'DM32_NRF_049_20251017.bin'), $p.StubTool)) {
+elseif (-not (Select-String -Quiet -SimpleMatch '[PASS] rehearsal: install through tools/dm32-stubtool.py' $p.Prep)) {
+	$why += 'PREP.txt predates the offline install rehearsal (research/17): run Test-Dm32InstallReady.ps1 again'
+}
+foreach ($f in @($p.AppFromDump, $p.Expected, (Join-Path $p.Stock 'DM32_NRF_049_20251017.bin'), $p.StubTool, $p.StubWrap)) {
 	if (-not (Test-Path $f)) { $why += "missing ${f} (the way back must be ready before the way in)" }
 }
 $appr = Test-Dm32Approval $p $want
@@ -60,10 +66,16 @@ This WRITES the radio's program flash (application area only). Before you go on:
 When the tool says so, switch the radio ON, then do not touch it, the cable or the battery until the tool ends.
 "@ "WRITE $sha8"
 
-$code = Invoke-Dm32Write $log (Get-Dm32InstallArgs $p $Port)
-if ($code -ne 0) {
+$outcome = Invoke-Dm32Write $log (Get-Dm32InstallArgs $p $Port)
+if ($outcome -eq 'not-written') {
+	Write-Dm32Log $log '[STOPPED BEFORE WRITING]'
+	Write-Dm32Log $log $Dm32NotWrittenText
+	exit 2
+}
+if ($outcome -ne 'ok') {
+	Write-Dm32Log $log '[WRITE INTERRUPTED]'
 	Write-Dm32Log $log $Dm32WriteFailedText
-	exit 1
+	exit 3
 }
 Write-Dm32Log $log ''
 Write-Dm32Log $log 'Written and verified by CRC. Now:'

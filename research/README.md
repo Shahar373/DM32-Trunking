@@ -17,6 +17,7 @@
 | [14_PUYA_852018_COMPATIBILITY.md](14_PUYA_852018_COMPATIBILITY.md) | the Puya data flash against the driver: detection, commands, timings, protection, no-write tests |
 | [15_RAM_DIAGNOSTICS.md](15_RAM_DIAGNOSTICS.md) | what can run from RAM through the boot ROM without flashing, memory limits |
 | [16_INSTALL_RESTORE_REVIEW.md](16_INSTALL_RESTORE_REVIEW.md) | install and restore routes reviewed, mid-write failure, the route chosen |
+| [17_FIRST_STAGE_REFUSAL.md](17_FIRST_STAGE_REFUSAL.md) | the first install refused by upstream's first-stage check on a stock DM-32UV: root cause, board comparison, board-aware fix, preflight |
 
 | Folder | Holds | In Git |
 |---|---|---|

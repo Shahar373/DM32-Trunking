@@ -18,7 +18,7 @@ from stage 2 to the end; any emission at any stage is a stop.
 | **0b** | `py tools\dm32-cal-decode.py --page C:\dm32\backup\cal_page.bin --addr 0xB3000` (no radio) | `RESULT: the page decodes to plausible values`, no `[WARN]` (upstream's int32 overflow in `interp()`, research/10 §8); keep the printed `txc` and band tables for stage 5 | FAIL or a WARN: the page is not what the firmware expects | — |
 | **0c** | `install-kit\Test-Dm32InstallReady.ps1 -Port COM4` (no radio) | READY except the approval line; note the first-boot prediction (blank / foreign / ours) | any other FAIL | — |
 | **0d** | Paper rehearsal of the way back (G4.3) and the stop rules | done, signed in the log | — | — |
-| **1** | `install-kit\Install-Dm32LabImage.ps1 -Port COM4` (route A, research/16), then radio off, then `Test-Dm32Progmem.ps1 -Port COM4 -Against installed` | "verified by CRC", then `[PASS] identical` | the write fails (follow the printed rules), or the comparison differs | rerun (resumes); `Restore-Dm32Stock.ps1` |
+| **1** | `install-kit\Install-Dm32LabImage.ps1 -Port COM4` (route A, research/16), then radio off, then `Test-Dm32Progmem.ps1 -Port COM4 -Against installed` | "verified by CRC", then `[PASS] identical` | `[STOPPED BEFORE WRITING]`: nothing written, power-cycle, report the refusal; `[WRITE INTERRUPTED]` or a differing comparison: follow the printed rules | rerun (resumes); `Restore-Dm32Stock.ps1` |
 | **2 Boot** | Normal power-on, antenna or dummy load, RF monitor on | power latch holds, backlight, Home screen within ~5 s; no reset loop | no boot, reset loop, emission | off; `Restore-Dm32Stock.ps1` (route A works whatever the app does) |
 | **3 Display** | Look at Home, menus, status bar | text readable, no garbage, backlight steady | garbled or blank screen with a running radio (note it, the image may still be fine: continue only with the debug link answering) | as 2 |
 | **4 Buttons** | Every key, the encoder, side keys; **PTT once** | menus react; PTT shows a refusal, nothing on the RF monitor | a key does nothing (note), any emission (**stop**) | as 2 |
@@ -29,6 +29,12 @@ from stage 2 to the end; any emission at any stage is a stop.
 | **9 DMR Tier III** | the guide's step 7, **only at the authorised site / lab system**, listen only | CAMPED, follows grants, returns to the TSCC; `sent 0`; nothing on the RF monitor | `sent` > 0, any emission | as 2 |
 | **10 Endurance** | the guide's step 9 (1 h, then 8 h) | thresholds of the guide | reset, crash, a threshold | as 2 |
 | **11 Back to stock** | `Restore-Dm32Stock.ps1 -Port COM4`, radio off, `Test-Dm32Progmem.ps1 -Port COM4 -Against backup` | `[PASS] identical`; stock boots and receives as before | differs | rerun; `-Fallback` (route B) only if route A cannot load |
+
+## Attempt log
+
+| Date | Stage | Result |
+|---|---|---|
+| 2026-12-03 | 1 (owner, plain upstream `stubtool --write-app`) | **stopped before writing**: upstream's first-stage check refused (research/17); boot ROM, stub, CONFIG dm32 and `C84014` all succeeded; nothing written. Fixed by `tools/dm32-stubtool.py`; stage 0c must be rerun |
 
 ## After the experiment
 

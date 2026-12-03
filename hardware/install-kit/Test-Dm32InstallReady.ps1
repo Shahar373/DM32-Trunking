@@ -11,7 +11,10 @@ In order, each a PASS or a FAIL:
   2. the backup folder's SHA256SUMS.txt (Test-Dm32BackupCopy.ps1 on C:\dm32\backup);
   3. the image in C:\dm32\fw has the SHA-256 of hardware\install-kit\MANIFEST.txt (the Git copy);
   4. tools\dm32-install-prep.py: stock file and dump agree, image is a raw DM-32UV RadioFoundry build, the restore and
-     expected files written; it also says whether the first boot will write the data flash at all;
+     expected files written; the install and the restore rehearsed offline on upstream's emulated radio (plain
+     upstream's first-stage refusal reproduced when 0xC000 holds the stock entry word, the install through
+     tools\dm32-stubtool.py leaving exactly expected_progmem.bin, the restore leaving exactly the backup); it also says
+     whether the first boot will write the data flash at all;
   5. serial_loader.py --dry-run accepts the image for the DM-32UV (no port is opened);
   6. the written flash approval C:\dm32\logs\FLASH-APPROVAL.txt (README.md, "Approval file") names this image.
 READY only when all pass. A NOT READY never changes anything.
@@ -47,7 +50,8 @@ $stock = Join-Path $p.Stock 'DM32_NRF_049_20251017.bin'
 $prepArgs = @($p.InstallPrep, '--upstream', $p.Upstream, '--progmem', (Join-Path $p.Backup 'read1\progmem.bin'),
 	'--q128', (Join-Path $p.Backup 'read1\q128.bin'), '--stock', $stock, '--image', $p.Image,
 	'--image-sha256', $want.ToLower(), '--out', $p.Fw)
-Step ((Invoke-Dm32Py $log $prepArgs) -eq 0) 'dm32-install-prep.py: stock, dump and image agree; restore and expected files ready'
+Step ((Invoke-Dm32Py $log $prepArgs) -eq 0) 'dm32-install-prep.py: stock, dump and image agree; install and restore rehearsed offline; files ready'
+Step (Test-Path $p.StubWrap) "board-aware write front end $($p.StubWrap) present"
 
 Step ((Invoke-Dm32Py $log @($p.Loader, '--model', 'dm32', $p.Image, '--port', $Port, '--dry-run')) -eq 0) `
 	'serial_loader.py --dry-run accepts the image for the DM-32UV'

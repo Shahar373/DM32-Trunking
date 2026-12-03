@@ -5,12 +5,15 @@
 # THE INSTALL KIT WRITES THE RADIO'S PROGRAM FLASH. It is kept apart from the read-only lab kit (..\windows-kit), whose
 # paths, logs and native-command helper it reuses. Every write the kit can make is built here, by one of three
 # functions, with a fixed argument list; nothing else in the kit may name a write (tools/check-repo.sh checks it):
-#   Get-Dm32InstallArgs   stubtool.py PORT --board dm32 --slow-cable --baud off --write-app <lab image>
-#   Get-Dm32RestoreArgs   stubtool.py PORT --board dm32 --slow-cable --baud off --write-app <app_from_dump.bin>
+#   Get-Dm32InstallArgs   dm32-stubtool.py --upstream U PORT --board dm32 --slow-cable --baud off --write-app <lab image>
+#   Get-Dm32RestoreArgs   dm32-stubtool.py --upstream U PORT --board dm32 --slow-cable --baud off --write-app <app_from_dump.bin>
 #   Get-Dm32FallbackArgs  serial_loader.py --stock <official stock file> --port PORT   (the Baofeng update mode)
 # Both write routes touch only the application area 0xC000..0x100000 of the program flash: stubtool refuses any other
 # range (check_write_range), and the Baofeng bootloader below 0xC000 is never written. No tool here writes the data
-# flash. Flags that are refused in every command, whoever builds it: --force, --replace-stage, --boot, --attach,
+# flash. The two route-A writes go through tools\dm32-stubtool.py, the project's board-aware front end to upstream's
+# stubtool.py (research/17): upstream refuses the first install on a stock DM-32UV because the stock entry word equals
+# its DB25-D first-stage marker. Its exit code tells a refusal before writing (2) from an interrupted write (3).
+# Flags that are refused in every command, whoever builds it: --force, --replace-stage, --boot, --attach,
 # --rfoundry-enter, --write-test, --write-q128, --yes.
 . "$PSScriptRoot\..\windows-kit\Dm32Kit.ps1"
 
@@ -26,6 +29,7 @@ function Get-Dm32InstallPaths([string]$Root = 'C:\dm32') {
 	$p | Add-Member -NotePropertyName AppFromDump -NotePropertyValue (Join-Path $fw 'app_from_dump.bin')
 	$p | Add-Member -NotePropertyName Prep -NotePropertyValue (Join-Path $fw 'PREP.txt')
 	$p | Add-Member -NotePropertyName Approval -NotePropertyValue (Join-Path $Root 'logs\FLASH-APPROVAL.txt')
+	$p | Add-Member -NotePropertyName StubWrap -NotePropertyValue (Join-Path $Root 'DM32-Trunking\tools\dm32-stubtool.py')
 	$p | Add-Member -NotePropertyName InstallPrep -NotePropertyValue (Join-Path $Root 'DM32-Trunking\tools\dm32-install-prep.py')
 	$p | Add-Member -NotePropertyName Manifest -NotePropertyValue (Join-Path $Root 'DM32-Trunking\hardware\install-kit\MANIFEST.txt')
 	return $p
@@ -67,13 +71,13 @@ function Assert-Dm32InstallArgs([string[]]$PyArgs) {
 }
 
 function Get-Dm32InstallArgs($p, [string]$Port) {
-	$a = @($p.StubTool, $Port, '--board', 'dm32', '--slow-cable', '--baud', 'off', '--write-app', $p.Image)
+	$a = @($p.StubWrap, '--upstream', $p.Upstream, $Port, '--board', 'dm32', '--slow-cable', '--baud', 'off', '--write-app', $p.Image)
 	Assert-Dm32InstallArgs $a
 	return , $a
 }
 
 function Get-Dm32RestoreArgs($p, [string]$Port) {
-	$a = @($p.StubTool, $Port, '--board', 'dm32', '--slow-cable', '--baud', 'off', '--write-app', $p.AppFromDump)
+	$a = @($p.StubWrap, '--upstream', $p.Upstream, $Port, '--board', 'dm32', '--slow-cable', '--baud', 'off', '--write-app', $p.AppFromDump)
 	Assert-Dm32InstallArgs $a
 	return , $a
 }
@@ -84,7 +88,10 @@ function Get-Dm32FallbackArgs($p, [string]$Port, [string]$Stock) {
 	return , $a
 }
 
-# Runs one write command: the line is logged, the output shown as it comes and logged. Returns the exit code.
+# Runs one write command: the line is logged, the output shown as it comes and logged. Returns the outcome:
+#   'ok'           written and verified
+#   'not-written'  stopped before the first sector write (dm32-stubtool exit 2, no WRITE BEGINS line): flash unchanged
+#   'interrupted'  anything else: sector writes began, or it cannot be told that they did not
 function Invoke-Dm32Write([string]$Log, [string[]]$PyArgs) {
 	Assert-Dm32InstallArgs $PyArgs
 	Write-Dm32Log $Log ("> py " + ($PyArgs -join ' '))
@@ -92,7 +99,10 @@ function Invoke-Dm32Write([string]$Log, [string[]]$PyArgs) {
 	$code = $LASTEXITCODE
 	foreach ($line in $out) { Add-Content -Encoding utf8 -Path $Log -Value ("  " + $line) }
 	Write-Dm32Log $Log "  (exit $code)"
-	return $code
+	$began = @($out | Where-Object { "$_" -match 'dm32-stubtool: WRITE BEGINS' }).Count -gt 0
+	if ($code -eq 0) { return 'ok' }
+	if ($code -eq 2 -and -not $began) { return 'not-written' }
+	return 'interrupted'
 }
 
 # The fallback's serial_loader.py waits for Enter behind a prompt without a newline, which a line-by-line capture would
@@ -109,7 +119,17 @@ function Invoke-Dm32WriteInteractive([string]$Log, [string[]]$PyArgs) {
 	return $code
 }
 
-# The rules after a write that did not end well, shown whenever a write fails (README.md, "Stop rules")
+# A write refused or stopped before its first sector (README.md, "Stop rules")
+$Dm32NotWrittenText = @"
+NOTHING WAS WRITTEN. The tool stopped before its first sector write; the program flash is exactly as it was.
+1. Switch the radio OFF and ON: it starts the firmware it had (stock, or the lab image).
+2. Read the refusal above and note it in the lab log. Do NOT retry with another flag, never --force or
+   --replace-stage, and do not switch to the update mode route because of a refusal.
+3. A boot ROM load failure (no greeting answered, stub not loaded): retry once, then another cable (FTDI FT232R).
+   Any other refusal: send the log lines to the project before trying again.
+"@
+
+# The rules after a write that began and did not end well (README.md, "Stop rules")
 $Dm32WriteFailedText = @"
 THE WRITE DID NOT FINISH. Do not enter the Baofeng update mode, do not try another tool.
 1. Leave the radio and the cable as they are. Note the last lines above in the lab log.

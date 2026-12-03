@@ -160,6 +160,7 @@ Until this is settled, every plan for this radio carries both A and B.
 | Date | Change |
 |---|---|
 | 2026-12-03 | Created. Firmware build verified on the radio. Chips and revision expected, not verified |
+| 2026-12-03 | First install attempt (owner): boot ROM, stub, CONFIG dm32, `C84014` OK; refused before writing by upstream's first-stage check, because the stock application's first word is `2C 11 01 C0` (research/17). Nothing written |
 | 2026-12-03 | Phase 4 (owner-reported): offline backup checks, NRF-049 codec window, calibration page 0xB3000, stock file = application area (873,708 B), dry run 854 blocks. Puya analysis (research/14); restore route A decided (research/16); RF section A inferred, not verified |
 | 2026-12-03 | Owner's lab PC run: cable CH340 on COM4; bootloader answered `BFUV32-V2`; boot ROM + stub v7 at 300000 baud; program flash `C84014`, data flash `852018` (Puya, not the GD/Boya expected); two full backups, identical, 0 retries; nothing written. RF revision still UNKNOWN (the flash chips don't tell it) |
 | 2026-12-03 | **Correction:** section 2.4 gave the NRF-049 file's SHA-256 as `aff6b4dc…0f8f`. That was an error in this document: `…0f8f` is the end of a different file's hash (`DM32.01.L01.048.bin`, `fda860fe…700f8f`, upstream `tools/hrc7000_codec.py:140`). The correct value, the same in both upstream sources (`tools/hrc7000_codec.py:156` and `tools/rfoundry/rfoundry/codec_maps/dm32/dm32-nrf-049.json:9`), is `aff6b4dc09dcce45847173defba26e94157cc628af86826e21e5af227bdc52dd`. RF revision set to UNKNOWN |

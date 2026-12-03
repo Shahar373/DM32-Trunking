@@ -8,7 +8,7 @@ through the Baofeng update mode (PTT + SK1), for when the boot ROM route cannot 
 
 .DESCRIPTION
 Route A runs, and nothing else:
-  stubtool.py PORT --board dm32 --slow-cable --baud off --write-app C:\dm32\fw\app_from_dump.bin
+  dm32-stubtool.py --upstream C:\dm32\RadioFoundry PORT --board dm32 --slow-cable --baud off --write-app C:\dm32\fw\app_from_dump.bin
 app_from_dump.bin is the backup's 0xC000..0x100000, written by dm32-install-prep.py and checked against the stock file;
 its SHA-256 must be the one PREP.txt recorded. Only sectors that differ are rewritten, each read back by CRC. It needs
 no flash approval: the way back must always be open. It still asks for a typed RESTORE.
@@ -48,6 +48,8 @@ OFF; hold PTT and SK1; switch ON; release. Then type the phrase; the tool then a
 writes. Do not run --probe first: the loader answers its handshake once per power-on.
 "@ 'RESTORE'
 	$code = Invoke-Dm32WriteInteractive $log (Get-Dm32FallbackArgs $p $Port $stock)
+	# route B erases at once and reads nothing back: any failure counts as interrupted
+	$outcome = if ($code -eq 0) { 'ok' } else { 'interrupted' }
 } else {
 	$why = @()
 	if (-not (Test-Path $p.AppFromDump)) { $why += "missing $($p.AppFromDump): run Test-Dm32InstallReady.ps1 (no radio needed)" }
@@ -64,11 +66,18 @@ RESTORE the stock firmware on $Port from the backup's application area (route A)
 This WRITES the radio's program flash (application area only). Battery charged; radio OFF; cable in; antenna on.
 When the tool says so, switch the radio ON, then do not touch it until the tool ends.
 "@ 'RESTORE'
-	$code = Invoke-Dm32Write $log (Get-Dm32RestoreArgs $p $Port)
+	$outcome = Invoke-Dm32Write $log (Get-Dm32RestoreArgs $p $Port)
 }
-if ($code -ne 0) {
+if ($outcome -eq 'not-written') {
+	Write-Dm32Log $log '[STOPPED BEFORE WRITING]'
+	Write-Dm32Log $log $Dm32NotWrittenText
+	exit 2
+}
+if ($outcome -ne 'ok') {
+	Write-Dm32Log $log '[WRITE INTERRUPTED]'
 	Write-Dm32Log $log $Dm32WriteFailedText
-	exit 1
+	if ($Fallback) { Write-Dm32Log $log 'Route B left the application area erased or partial: recover with route A (this script without -Fallback).' }
+	exit 3
 }
 Write-Dm32Log $log ''
 Write-Dm32Log $log 'Written. Switch the radio OFF with the knob, then:'

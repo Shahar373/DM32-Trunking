@@ -14,6 +14,10 @@ Checks (any FAIL: nothing is written):
     there for a codec (upstream platform/hrc7000/codec_slot.h, "DDRC");
   - the lab image has the manifest's SHA-256, is a raw image (not BFUV32-V2-wrapped: stubtool --write-app would put
     the header at 0xC000), fits 0xC000..0x100000, is a RadioFoundry build for the DM-32UV (stubtool.image_board_check);
+  - the write itself, rehearsed offline: upstream's real stubtool.Radio against its FakeRadio emulation of the radio
+    (universal stub, CONFIG dm32, sector writes with CRC read-back), first unpatched (does upstream's first-stage check
+    refuse? on a stock DM-32UV it does: research/17), then through tools/dm32-stubtool.py, which must leave exactly
+    expected_progmem.bin; then the route-A restore of app_from_dump.bin, which must leave exactly the dump;
 Writes, into --out (never inside a Git working tree):
   app_from_dump.bin      the dump's application area 0xC000..0x100000: the primary return to stock (route A writes
                          it back, and the radio is then byte-identical to the backup)
@@ -72,6 +76,75 @@ def first_boot(q128):
         return "ours", "0x711000..0x71AFFF already holds RadioFoundry records (unexpected on a radio that only ran stock)"
     return "foreign", ("0x711000..0x71AFFF holds other firmware's bytes: the region is foreign, the firmware refuses every "
                        "write there and keeps settings in RAM only; the first boot writes nothing to the data flash")
+
+
+def load_wrapper():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dm32_stubtool", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                                  "dm32-stubtool.py"))
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    return w
+
+
+def emulated_radio(st, progmem):
+    """Upstream's FakeRadio holding this program flash, powered on with the universal stub and configured for dm32."""
+    univ = st.stub_univ_image()
+    lay = st.univ_layout(univ)
+    fake = st.FakeRadio({"progmem": bytes(progmem), "q128": b"\xff" * 0x1000000},
+                        stub_len=(len(univ) + st.BLOCK - 1) // st.BLOCK * st.BLOCK)
+    fake.univ = {"run": 0x30000, "end": lay[1], "board": 0, "flags": 0, "honor": True}
+    radio = st.Radio(fake, log=lambda *a: None)
+    radio.start(wait=2, board="dm32", slow=True)
+    radio.configure("dm32")
+    return fake, radio
+
+
+def rehearse(st, w, progmem, image, files, out=print):
+    """The install and the restore, written to an emulated radio by upstream's own code. Returns the number of FAILs."""
+    fails = 0
+
+    def res(ok, what):
+        nonlocal fails
+        out(("[PASS] " if ok else "[FAIL] ") + what)
+        fails += not ok
+    head = bytes(progmem[APP_START:APP_START + 4])
+    vendor = head == st.STAGE_MAGIC
+    out("[INFO] 0x%X holds %s%s" % (APP_START, head.hex(), ": upstream's STAGE_MAGIC, here the stock application's entry "
+                                    "word (the DM-32UV has no RadioFoundry first stage)" if vendor else ""))
+    orig = getattr(st.Radio, "_dm32_orig_write_image", st.Radio.write_image)
+    fake, radio = emulated_radio(st, progmem)
+    try:
+        orig(radio, image)
+        refused = None
+    except st.DumpError as e:
+        refused = str(e)
+    if refused:
+        out("[INFO] plain upstream stubtool --write-app on this flash: REFUSED before writing (%s)" % refused[:90])
+    else:
+        out("[INFO] plain upstream stubtool --write-app on this flash: accepted")
+    res(not vendor or (refused is not None and "first stage" in refused and fake.images["progmem"] == bytes(progmem)),
+        "rehearsal: upstream's refusal is reproduced exactly when 0x%X holds the vendor entry, with nothing written" % APP_START)
+    lines = []
+    state = w.install(st, out=lines.append)
+    fake, radio = emulated_radio(st, progmem)
+    try:
+        radio.write_image(image)
+        err = None
+    except st.DumpError as e:
+        err = str(e)
+    res(err is None and fake.images["progmem"] == files["expected_progmem.bin"] and not fake.errors,
+        "rehearsal: install through tools/dm32-stubtool.py leaves exactly expected_progmem.bin%s" % (": " + err if err else ""))
+    for line in lines:
+        out("[INFO] " + line)
+    try:
+        radio.write_image(files["app_from_dump.bin"])
+        err = None
+    except st.DumpError as e:
+        err = str(e)
+    res(err is None and fake.images["progmem"] == bytes(progmem) and not fake.errors,
+        "rehearsal: restore (route A, app_from_dump.bin) leaves exactly the backup%s" % (": " + err if err else ""))
+    return fails
 
 
 def check(progmem, stock, image, image_sha, board_check, out=print):
@@ -135,6 +208,8 @@ def main(argv=None):
         lines.append(s)
     fails, files = check(data["progmem"], data["stock"], data["image"], a.image_sha256,
                          lambda img: stubtool.image_board_check(img, "dm32"), out)
+    if not fails:
+        fails += rehearse(stubtool, load_wrapper(), data["progmem"], data["image"], files, out)
     if a.q128:
         with open(a.q128, "rb") as f:
             q = f.read()

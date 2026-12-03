@@ -18,6 +18,10 @@ been run to write this radio: every write row below is IMPLEMENTED_NOT_TESTED on
 | Upstream evidence | DM-32UV writes measured with an FTDI cable (stub README :50–53, :66–69); the **power-on** entry for writes is "not yet run" in two upstream notes, `tested = true` in `board.toml` | protocol measured with the web flasher's port over FTDI; the Python tool "untested on a radio"; Windows/CH340 untested |
 | Evidence on this radio | two full **reads** through the same power-on entry, CH340, COM4 (owner) | dry-run only (854 blocks stock; 426 the lab image) |
 
+**Update (research/17):** on a stock DM-32UV, upstream's `stubtool.py --write-app` refuses the first install (its
+DB25-D first-stage check matches the stock entry word). The kit's route-A writes therefore go through
+`tools/dm32-stubtool.py`, which keeps every upstream guard and decides that check per board.
+
 **Decision (gate G3.5): install with route A; restore with route A from the dump's own application area; route B
 only as the fallback, always followed by a route-A read-only comparison.** Route A uses the entry already proven on
 this radio, checks every sector by read-back, resumes after a cut and does not depend on the Baofeng bootloader.

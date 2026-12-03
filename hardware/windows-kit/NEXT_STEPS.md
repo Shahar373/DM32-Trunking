@@ -5,6 +5,23 @@ the restore dry run all PASS (GO_NO_GO.md status table). **Nothing has been writ
 the no-write stage 0 of [../FIRST_HARDWARE_EXPERIMENT.md](../FIRST_HARDWARE_EXPERIMENT.md), then the remaining
 decisions. **Nothing from `C:\dm32\backup`, `C:\dm32\fw` or the logs goes into any Git repository.**
 
+## 0. After the first install attempt (2026-12-03)
+
+The attempt with plain upstream `stubtool.py --write-app` **stopped before writing**: upstream's first-stage check
+matches the stock application's first word `2C 11 01 C0` (research/17). The radio is unchanged; switch it off and on
+once and check that it starts stock. Then:
+
+1. `git pull` (A below): the kit now writes through `tools\dm32-stubtool.py`.
+2. Optional, no radio: confirm the root cause on your own files. In PowerShell:
+   `$b = [IO.File]::ReadAllBytes('C:\dm32\backup\read1\progmem.bin'); ($b[0xC000..0xC003] | % { $_.ToString('X2') }) -join ' '`
+   must print `2C 11 01 C0`.
+3. Rerun `..\install-kit\Test-Dm32InstallReady.ps1 -Port COM4`. Its prep step now rehearses the install and the restore
+   offline and must show: `plain upstream stubtool --write-app on this flash: REFUSED before writing`, then
+   `[PASS] rehearsal: install through tools/dm32-stubtool.py leaves exactly expected_progmem.bin` and
+   `[PASS] rehearsal: restore ... leaves exactly the backup`. The install script refuses a `PREP.txt` without these lines.
+4. Only then, with the approval still valid, `Install-Dm32LabImage.ps1` again. Never run stubtool directly with
+   `--force` or `--replace-stage`.
+
 ## A. Update the kits on the lab PC
 
 ```powershell

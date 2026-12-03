@@ -23,8 +23,10 @@ spec.loader.exec_module(m)
 ORIG_STOCK_SHA = m.STOCK_SHA256
 
 
-def files(app_len=0xD54EC, image_len=435768):
+def files(app_len=0xD54EC, image_len=435768, vendor_entry=False):
     app = bytes((i * 7 + 3) & 0xFF for i in range(app_len))
+    if vendor_entry:            # the stock DM32.NRF.01.049 application's first word, as on the owner's radio
+        app = bytes.fromhex("2c1101c02064") + app[6:]
     stock = b"BFUV32-V2" + b"\xff" * (0x100 - 9) + app
     prog = bytearray(b"\x5a" * 0xC000) + app
     prog += b"\xff" * (0x100000 - len(prog))
@@ -120,6 +122,56 @@ class FirstBoot(unittest.TestCase):
 
 
 @unittest.skipUnless(os.path.isfile(os.path.join(UP, "stub", "stubtool.py")), "upstream submodule not checked out")
+class Rehearse(unittest.TestCase):
+    """The install and the restore written to upstream's emulated radio, before the real radio is touched."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(UP, "stub"))
+        import stubtool
+        self.st = stubtool
+
+    def tearDown(self):
+        m.STOCK_SHA256 = ORIG_STOCK_SHA
+
+    def prepared(self, **kw):
+        prog, stock, image = files(**kw)
+        fails, out, lines = run(prog, stock, image)
+        self.assertEqual(fails, 0, "\n".join(lines))
+        return prog, image, out
+
+    def test_stock_vendor_entry_refusal_found_and_handled(self):
+        prog, image, out = self.prepared(vendor_entry=True)
+        lines = []
+        fails = m.rehearse(self.st, m.load_wrapper(), prog, image, out, lines.append)
+        self.assertEqual(fails, 0, "\n".join(lines))
+        text = "\n".join(lines)
+        self.assertIn("STAGE_MAGIC, here the stock application's entry word", text)
+        self.assertIn("plain upstream stubtool --write-app on this flash: REFUSED before writing", text)
+        self.assertIn("[PASS] rehearsal: install through tools/dm32-stubtool.py leaves exactly expected_progmem.bin", text)
+        self.assertIn("[PASS] rehearsal: restore (route A, app_from_dump.bin) leaves exactly the backup", text)
+
+    def test_without_the_board_aware_front_end_the_rehearsal_fails(self):
+        prog, image, out = self.prepared(vendor_entry=True)
+        import types
+        plain = types.SimpleNamespace(install=lambda st, out=None: None)      # upstream's write_image as it is
+        st = self.st
+        saved = st.Radio.write_image
+        st.Radio.write_image = getattr(st.Radio, "_dm32_orig_write_image", saved)
+        try:
+            lines = []
+            fails = m.rehearse(st, plain, prog, image, out, lines.append)
+        finally:
+            st.Radio.write_image = saved
+        self.assertGreaterEqual(fails, 1)
+        self.assertTrue(any(x.startswith("[FAIL] rehearsal: install") and "first stage" in x for x in lines))
+
+    def test_no_vendor_entry(self):
+        prog, image, out = self.prepared()
+        lines = []
+        self.assertEqual(m.rehearse(self.st, m.load_wrapper(), prog, image, out, lines.append), 0, "\n".join(lines))
+        self.assertIn("accepted", "\n".join(lines))
+
+
 class Main(unittest.TestCase):
     def tearDown(self):
         m.STOCK_SHA256 = ORIG_STOCK_SHA
