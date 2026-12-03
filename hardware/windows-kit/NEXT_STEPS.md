@@ -1,11 +1,26 @@
-# Next steps (from 2026-12-03, phase 4)
+# Next steps (updated 2026-12-03, phase 5)
 
 Where things stand (owner-reported, logs private): the tools, both backups, their offline checks, the stock file and
 the restore dry run all PASS (GO_NO_GO.md status table). **Nothing has been written to the radio.** The next work is
 the no-write stage 0 of [../FIRST_HARDWARE_EXPERIMENT.md](../FIRST_HARDWARE_EXPERIMENT.md), then the remaining
 decisions. **Nothing from `C:\dm32\backup`, `C:\dm32\fw` or the logs goes into any Git repository.**
 
-## 0. After the first install attempt (2026-12-03)
+## Now (phase 5): the lab image is installed and running
+
+No further flash without a new approval. In this order, each in its own session, logs private:
+
+1. `git -C C:\dm32\DM32-Trunking pull`, then `.\Test-Dm32Tools.ps1` (A below).
+2. **RF measurement** (gate G4.2): set up as ..\RF_MONITOR_PLAN.md (dummy load, ≥ 40 dB before the instrument, positive
+   control), then `.\Record-Dm32RfTest.ps1 -Port COM4`. Pass: every attempt PASS. Any FAIL: radio off at once.
+3. **Run time, 10 min then 1 h**: `.\Measure-Dm32Runtime.ps1 -Port COM4`, then
+   `.\Measure-Dm32Runtime.ps1 -Port COM4 -Repeat 6 -IntervalSeconds 600` with DMR traffic as before (research/19).
+4. **8 h**: `-Repeat 48 -IntervalSeconds 600`, bench supply or full battery.
+5. **Tier III**, only with an authorised source: ..\TIER3_LAB_PLAN.md (`tools\dm32-t3-lab.py`, `Watch-Dm32Tier3.ps1`).
+6. **Back to stock and again**: `..\install-kit\Restore-Dm32Stock.ps1 -Port COM4`, `Test-Dm32Progmem.ps1 -Against backup`;
+   reinstalling the lab image afterwards is a new write: it needs the approval file again.
+7. Optional, offline: the codec merge check of research/20 steps 1-3 (no radio).
+
+## 0. After the first install attempt (2026-12-03, closed: the install then PASSED, research/18)
 
 The attempt with plain upstream `stubtool.py --write-app` **stopped before writing**: upstream's first-stage check
 matches the stock application's first word `2C 11 01 C0` (research/17). The radio is unchanged; switch it off and on

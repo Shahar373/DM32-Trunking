@@ -20,7 +20,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
       - run: make env check test
       - run: make test-tier2   # the DMR Tier II regression set (research/10)
-      - run: make test-tools   # the offline backup verifier, synthetic files only
+      - run: make test-tools   # the offline tools (backup verifier, install prep, stubtool front end, Tier III lab/watch, codec check), synthetic files only
       - run: make sim          # ETSI vectors, upstream's replay test, the scenario suite (research/11, 12)
       - run: make sim-soak     # 24 simulated hours, every impairment, ASan + UBSan (research/12)
   firmware:
@@ -39,6 +39,7 @@ jobs:
       - run: cat build/fw-variants/*/sha256.txt build/fw-variants/repro.txt >> "$GITHUB_STEP_SUMMARY"
       - run: tests/rxonly/run.sh   # the overlay needs the nested submodules fetched above
       - run: tests/simcore/run.sh  # the Tier III receive path through the radio core (research/12)
+      - run: python3 -m unittest -v tests.tools.test_codec_check   # with the real lab image: a codec merge leaves it intact (research/20)
       - run: tools/make-install-package.sh   # the lab image must equal hardware/install-kit/MANIFEST.txt
       - run: cat build/install-package/*/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

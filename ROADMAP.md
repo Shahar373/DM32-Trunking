@@ -48,6 +48,12 @@ Later phases need the owner's go-ahead in writing (see [docs/RESEARCH-RULES.md](
 | 3.2 | Restore path rehearsed on paper, then verified | **Prepared** (owner-reported): the stock file's SHA-256 matches; it equals the application area over 873,708 B; `serial_loader --dry-run` 854 blocks. Route decided: A (boot ROM + stub, the dump's own application area) with B as fallback ([research/16](research/16_INSTALL_RESTORE_REVIEW.md)); scripts in [hardware/install-kit](hardware/install-kit/README.md). **Not run**: no write has been made |
 | 3.3 | RF section (A/B) determined | **Done: A** (RadioFoundry `diag` `rf A`, owner, 2026-12-03; research/18) |
 | 3.4 | First radio run of the lab RX-only image (`rx-only-lab`, research/09) | **Installed and running** (owner, 2026-12-03; research/18): boot, `flash 852018`, `cal factory`, FM receive, DMR conventional receive (2 calls, 0 lost frames). **Open**: the external RF measurement ([hardware/RF_MONITOR_PLAN.md](hardware/RF_MONITOR_PLAN.md)), Tier III on an authorised lab system, endurance, return to stock |
+| 3.5 | External RF measurement of every transmit attempt | [hardware/RF_MONITOR_PLAN.md](hardware/RF_MONITOR_PLAN.md) with a positive control; `Record-Dm32RfTest.ps1` CSV. **NOT RUN** (gate G4.2) |
+| 3.6 | Run-time memory and endurance (10 min, 1 h, 8 h) | `Measure-Dm32Runtime.ps1`: every task ≥ 64 B free, heap least free ≥ 2,048 B and steady, no reset or crash ([research/19](research/19_RUNTIME_MEMORY.md)). **NOT RUN**; static check passes (least free: idle 120 B) |
+| 3.7 | Tier III listen-only on an authorised lab system | [hardware/TIER3_LAB_PLAN.md](hardware/TIER3_LAB_PLAN.md): staging (RAM, listen only) from `tools/dm32-t3-lab.py`, `Watch-Dm32Tier3.ps1` events with no TX alarm, nothing on the RF monitor. **NOT RUN**; needs an authorised source. Tier III / Capacity Max / Capacity Plus **NOT VERIFIED** |
+| 3.8 | Return to stock and back | `Restore-Dm32Stock.ps1`, `Test-Dm32Progmem -Against backup` identical. **NOT RUN** |
+| 3.9 | DMR voice with the owner's NRF-049 codec, RX-only kept | [research/20](research/20_AMBE_CODEC_PLAN.md): offline merge + `tools/dm32-codec-check.py` PASS, then a **new flash approval**, then audio, audio-task stack, RF measurement again. **Plan**; the checker is implemented and tested |
+| 3.10 | System Manager (radio screens, PC configurator) | [research/22](research/22_SYSTEM_MANAGER_DESIGN.md). **Design**; the PC monitor and lab-profile tools exist (`dm32-t3-watch.py`, `dm32-t3-lab.py`) |
 
 ## Phase 4 and later (not planned in detail)
 
@@ -66,7 +72,8 @@ legally and technically possible. Transmit stays out of scope until a separate w
 | The RX-only patch drifts from upstream on a pin move | `tools/overlay.sh` fails if the patch does not apply; `make test-rxonly` and `check-no-rf.sh` re-run on every pin move |
 | Software RX-only taken as RF-proven | research/09 §6-7 keep the two apart; 3.4 needs the measurement |
 | No data-flash restore tool for the DM-32UV | backups are the record; the firmware cannot write below 0x700000; the area above changes for good ([windows-kit/DATA_FLASH_RESTORE_LIMITS.md](hardware/windows-kit/DATA_FLASH_RESTORE_LIMITS.md)) |
-| NRF-049 codec never run on a radio upstream | first flash without the codec ([windows-kit/NRF049_CODEC_COMPATIBILITY.md](hardware/windows-kit/NRF049_CODEC_COMPATIBILITY.md)) |
+| NRF-049 codec never run on a radio upstream | first flash without the codec ([windows-kit/NRF049_CODEC_COMPATIBILITY.md](hardware/windows-kit/NRF049_CODEC_COMPATIBILITY.md)); merged image checked offline before any approval ([research/20](research/20_AMBE_CODEC_PLAN.md)) |
+| No way to inject Tier III traffic on the radio | host replay for the engine; on air only from an authorised source ([research/21](research/21_TIER3_CONFIG_OBSERVE_INJECT.md) §3) |
 | Capacity Max uses CRC masks or a channel plan the engine does not expect | research/13 R04, R08: read them from an authorised recording before any claim |
 | Upstream moves fast (1377 commits) | pinned submodule; deliberate pin moves with the baseline re-run |
 | AMBE+2 licensing | never in the repository; codec taken from the owner's own radio or file |

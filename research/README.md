@@ -18,6 +18,11 @@
 | [15_RAM_DIAGNOSTICS.md](15_RAM_DIAGNOSTICS.md) | what can run from RAM through the boot ROM without flashing, memory limits |
 | [16_INSTALL_RESTORE_REVIEW.md](16_INSTALL_RESTORE_REVIEW.md) | install and restore routes reviewed, mid-write failure, the route chosen |
 | [17_FIRST_STAGE_REFUSAL.md](17_FIRST_STAGE_REFUSAL.md) | the first install refused by upstream's first-stage check on a stock DM-32UV: root cause, board comparison, board-aware fix, preflight |
+| [18_PHYSICAL_VALIDATION.md](18_PHYSICAL_VALIDATION.md) | the lab image on the radio: results by kind of evidence (tool, firmware-reported, observation), what they do not show |
+| [19_RUNTIME_MEMORY.md](19_RUNTIME_MEMORY.md) | static stack, heap and memory of the lab image; the run-time measurement plan |
+| [20_AMBE_CODEC_PLAN.md](20_AMBE_CODEC_PLAN.md) | DMR voice from the owner's NRF-049 stock file with RX-only kept: steps, offline check, risks |
+| [21_TIER3_CONFIG_OBSERVE_INJECT.md](21_TIER3_CONFIG_OBSERVE_INJECT.md) | Tier III on the lab image: configuration paths, staging, observation, injection options |
+| [22_SYSTEM_MANAGER_DESIGN.md](22_SYSTEM_MANAGER_DESIGN.md) | design of a Tier III System Manager on the radio and the PC |
 
 | Folder | Holds | In Git |
 |---|---|---|
