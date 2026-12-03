@@ -34,7 +34,7 @@ Later phases need the owner's go-ahead in writing (see [docs/RESEARCH-RULES.md](
 
 | # | Milestone | Tests | Success criteria | Status |
 |---|---|---|---|---|
-| 2.1 | Simulation harness in our tree | builds upstream's `core/dmr/trunk` against our own test drivers, without editing upstream | runs in CI. Upstream's `t3SiteTest` and `t3ReplayTest` results reproduced | **started** ([research/11](research/11_SIMULATION_ARCHITECTURE.md)): `simulation/t3gen` synthetic sites pass upstream's `t3ReplayTest` (17/17, 5 seeds); CI step added, not yet run |
+| 2.1 | Simulation harness in our tree | builds upstream's `core/dmr/trunk` against our own test drivers, without editing upstream | runs in CI. Upstream's `t3SiteTest` and `t3ReplayTest` results reproduced | **started** ([research/11](research/11_SIMULATION_ARCHITECTURE.md)): `simulation/t3gen` synthetic sites pass upstream's `t3ReplayTest` (17/17, 5 seeds); runs in CI (passed on GitHub 2026-12-03) |
 | 2.2 | Recorded Tier III control channel replay | `RFOUNDRY_T3_RECORDINGS` with recordings of an authorised system | engine reaches *camped*, with CRC and FEC error counts recorded | open (`make -C simulation replay` takes the manifest) |
 | 2.3 | Vendor CSBK survey (Cap+, LCP, Cap Max) in recordings | a passive classifier: FID, opcode, timing, slot use, never decoding content beyond headers | statistics per system; no transmit code | open |
 

@@ -101,5 +101,5 @@ grant was ever sent. Aligning call times to frames fixed it. That is a fault in 
 |---|---|
 | Synthetic generator, deterministic | VERIFIED (host) |
 | Unmodified engine passes upstream's replay checks on synthetic sites | VERIFIED (host, 5 seeds) |
-| In CI | IMPLEMENTED_NOT_TESTED (host job step added; it runs on the next push) |
+| In CI | VERIFIED: the host job ran `make sim` successfully on GitHub ([run](https://github.com/Shahar373/DM32-Trunking/actions/runs/47160937598)) |
 | Real recordings | NOT DONE (none authorised yet) |

@@ -88,6 +88,6 @@ Toolchain: `csky-elf-gcc` 14.2.0, binary SHA-256 `bc2d15a1…5892`. The rx-only 
 | Anything on a radio: boot, receive, heap and stack high-water marks, CPU load | no device access in this phase (owner's rule) |
 | RF measurement of the lab image | needs a lab and written go-ahead (doc 09 §7) |
 | CI firmware job | workflow dispatch was refused (HTTP 403) in phase 2. The job now also builds the variants and runs the RX-only tests, but it has not run |
-| CI host job with `test-tier2` and `sim` | added in this commit; it runs on the next push |
+| ~~CI host job with `test-tier2` and `sim`~~ | ran on GitHub after the push (commit `252089c`): `make env check test`, `test-tier2` and `sim` all pass ([run](https://github.com/Shahar373/DM32-Trunking/actions/runs/47160937598)) |
 | Windows / WSL2 / Docker image | not available in this container |
 | Replay of real Tier III recordings | none authorised yet |
