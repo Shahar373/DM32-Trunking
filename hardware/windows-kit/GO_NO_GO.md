@@ -4,7 +4,32 @@
 approved step writes the lab image (`rx-only-lab`, research/09) to the DM-32UV. A single **No-Go** stops the flash.
 Every gate needs evidence that is recorded in the private lab log (not in Git): a file, a SHA-256, or a screenshot.
 
-Radio: Baofeng DM-32UV, stock firmware DM32.NRF.01.049, RF revision UNKNOWN (hardware/DEVICE_PROFILE.md).
+Radio: Baofeng DM-32UV, stock firmware DM32.NRF.01.049, RF revision UNKNOWN, program flash `C84014`, data flash
+`852018` (Puya) (hardware/DEVICE_PROFILE.md).
+
+## Status on 2026-12-03
+
+Facts the owner measured on the lab PC (reported; logs private). **Overall: NO-GO**, because gates are still open.
+The next actions are in [NEXT_STEPS.md](NEXT_STEPS.md).
+
+| Gate | Status | Evidence / what is missing |
+|---|---|---|
+| G0.1 | backup step done with the owner's consent; **flash approval: not given** | — |
+| G0.2 | open | authorised lab site not named yet |
+| G0.3 | **PASS** | Python 3.14 x64, pyserial 3.5, upstream at `a8941a69`, both self-tests passed |
+| G0.4 | **PASS** | CH340 1A86:7523 on COM4; the boot ROM route worked with it (stub v7, 300000 baud) |
+| G0.5 | to record per session | — |
+| G1.1 | **PASS** (owner) | two full reads, 0 retries, identical SHA-256 |
+| G1.2 | open | `Test-Dm32Backup.ps1` with the updated verifier: the codec window must identify DM32.NRF.01.049 |
+| G1.3 | open | the same run: exactly one calibration page, `cal_page.bin` extracted and listed in `SHA256SUMS.txt` |
+| G1.4 | open | two more copies, each checked by `Test-Dm32BackupCopy.ps1` |
+| G1.5 | **to confirm** in the log | the radio started stock firmware after the reads (not stated yet) |
+| G2.1-G2.3 | open | the stock file is not on hand yet; `Test-Dm32RestorePlan.ps1` |
+| G2.4 | **partly**: the bootloader answered `BFUV32-V2` | record in the log that update mode was entered with PTT + SK1 at power-on |
+| G2.5 | open | written acceptance of DATA_FLASH_RESTORE_LIMITS.md |
+| G3.1-G3.3 | **PASS in the project's container and CI** | lab image `.bin` SHA-256 `d66e63a6…`, reproducible; `check-no-rf` PASS; `test-rxonly`, `test-simcore` PASS (research/10 §6) |
+| G3.4, G3.5 | open | codec decision (recommended: none at first) and installer route, both in writing |
+| G4.1-G4.3 | open | stop criteria, RF monitor, restore rehearsal on paper |
 
 ## G0 — Authorisation and setup (before the radio is even connected)
 
@@ -21,9 +46,9 @@ Radio: Baofeng DM-32UV, stock firmware DM32.NRF.01.049, RF revision UNKNOWN (har
 | # | Gate | Go when | No-Go |
 |---|---|---|---|
 | G1.1 | Two independent reads of both flashes | `read1` and `read2` have identical SHA-256 for `progmem.bin` (1 MB) and `q128.bin` (16 MB) | any difference, wrong size, or a blank file |
-| G1.2 | Stock build identified from the dump | `verify-dm32-backup.py` names **DM32.NRF.01.049** | any other build: stop, the restore and codec facts below do not apply |
-| G1.3 | Calibration | a page with ID 2 and header `00 40 00 47 FF FF FF FF` in 0x1000..0xC8FFF; `cal_page.bin` saved; its SHA-256 logged | no page, or two |
-| G1.4 | Copies | the backup folder, `SHA256SUMS.txt` and logs on three copies, two kinds of media, one off-site; each copy's SHA-256 re-checked | fewer copies |
+| G1.2 | Stock build identified from the dump | `verify-dm32-backup.py` (default `--expect-build nrf049`) PASSES its codec-window check: **DM32.NRF.01.049** (codec map `dm32-nrf-049`) | the check FAILS (another build, e.g. NRFB-050, or none): stop, the restore and codec facts below do not apply |
+| G1.3 | Calibration | **exactly one** page with ID 2 in 0x1000..0xC8FFF, header `00 40 00 47 FF FF FF FF`; `cal_page.bin` extracted, and listed in `SHA256SUMS.txt` (the verifier writes the list after the extraction) | no page, or more than one (never pick one by hand), a wrong header, or an existing `cal_page.bin` that differs |
+| G1.4 | Copies | the backup folder (dumps, `cal_page.bin`, `SHA256SUMS.txt`) and logs on three copies, two kinds of media, one off-site; `Test-Dm32BackupCopy.ps1 -Path <copy>` PASSES on each | fewer copies, or a copy that fails |
 | G1.5 | The radio still starts its own firmware after the reads | stock boot screen, receives as before | anything else: stop, use the recovery paths |
 
 ## G2 — Restore path ready (Test-Dm32RestorePlan.ps1; DATA_FLASH_RESTORE_LIMITS.md)
@@ -50,7 +75,7 @@ Radio: Baofeng DM-32UV, stock firmware DM32.NRF.01.049, RF revision UNKNOWN (har
 
 | # | Gate | Go when |
 |---|---|---|
-| G4.1 | Stop criteria written down | any of: no boot, `cal none` in `diag`, a reset loop, any sign of transmission on the spectrum analyser or test set |
+| G4.1 | Stop criteria written down | any of: no boot, `cal none` in `diag`, `diag` not showing `flash 852018` (the Puya data flash; DEVICE_PROFILE 2.5), a reset loop, any sign of transmission on the spectrum analyser or test set |
 | G4.2 | An RF monitor during the test | a spectrum analyser, SDR or service monitor on the radio's TX frequencies, to show that nothing is sent |
 | G4.3 | The return to stock rehearsed on paper | each step of Test-Dm32RestorePlan's plan, who does it, and how long it takes |
 

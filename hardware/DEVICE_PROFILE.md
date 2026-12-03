@@ -2,7 +2,8 @@
 
 The one radio this project targets. Every row says how it is known. **Verified** means it was read off the radio
 itself. **Expected** means it is assumed from the model, the firmware build or upstream's documentation, and has not
-been checked on this radio.
+been checked on this radio. "Owner, lab PC" rows were measured by the owner on the Windows lab PC and reported to the
+project; the raw logs and every backup stay in the owner's private lab log, outside this repository.
 
 Last updated: 2026-12-03.
 
@@ -16,9 +17,12 @@ Last updated: 2026-12-03.
 | SoC | Hongruan HR_C7000 (Dahua DH4570), C-SKY CK803S core | Expected | upstream `docs/spec/hardware-dm32.md` 1 |
 | RF transceiver | FD6818 | Expected | upstream `hardware-dm32.md` 8 |
 | RF section revision | **UNKNOWN** (A = classic set-up, or B = newer section) | UNKNOWN | see [RF_REVISION_IDENTIFICATION.md](RF_REVISION_IDENTIFICATION.md) |
-| Program flash | 1 MB SPI NOR, XIP at 0x03000000 (GD25Q80 class) | Expected | `hardware-dm32.md` 2, 13 |
-| Data flash | 16 MB SPI NOR, JEDEC 0x4018 class (GD25Q128 or Boya) | Expected | `hardware-dm32.md` 10 |
-| Programming port | K1 two-pin jack, UART0, 115200 8N1. The USB-C socket on the battery only charges | Expected | upstream `docs/spec/dm32-stock-cps.md` 1 |
+| Program flash | 1 MB SPI NOR, XIP at 0x03000000. **JEDEC `C8 40 14`**: GigaDevice, 8 Mbit (GD25Q80 class) | **Verified** (ID read by the boot-ROM stub; a full 1 MB read twice) | owner, lab PC, 2026-12-03; upstream `hardware-dm32.md` 2, 13 |
+| Data flash | 16 MB SPI NOR. **JEDEC `85 20 18`**: Puya, 128 Mbit (PY25Q128HA class) | **Verified** (ID read by the stub; a full 16 MB read twice) | owner, lab PC, 2026-12-03. Upstream: the Puya part is fitted with both RF sections, so it says nothing about A/B (`hardware-dm32.md` §8.10, line 1200); the pinned driver accepts it (`platform/hrc7000/flash_spi0.c:72`), while `hardware-dm32.md` §16 item 11 still says "Puya-flash radios fail flash init" (see 2.5) |
+| Programming port | K1 two-pin jack, UART0. The USB-C socket on the battery only charges | Expected (jack, UART) | upstream `docs/spec/dm32-stock-cps.md` 1 |
+| Programming cable | **WCH CH340, USB 1A86:7523, `COM4`** on the lab PC | **Verified** | owner, lab PC, 2026-12-03 |
+| Boot ROM route | the HR_C7000 boot ROM answered and loaded upstream's universal stub (**protocol v7**) into RAM; the link ran stably at **300000 baud**; two full reads, **0 retries** | **Verified** on this radio with this cable | owner, lab PC, 2026-12-03. Upstream warns some CH340 cables fail the ROM load (`hardware-dm32.md` 13.3); this one did not |
+| Lab PC tools | Windows Python 3.14 x64, pyserial 3.5, upstream at the pin `a8941a69`; `stubtool.py` and `serial_loader.py` self-tests passed | Verified | owner, lab PC, 2026-12-03 |
 | Serial number, DMR ID, codeplug | not recorded here | n/a | personal data stays out of the repository |
 
 ## 2. What the firmware build `DM32.NRF.01.049` means for this project
@@ -55,7 +59,7 @@ Upstream RadioFoundry knows this exact build (pinned commit `a8941a69`):
 | Item | Value | Upstream status |
 |---|---|---|
 | Entry | hold **PTT + SK1** while powering on; the green LED lights | `board.toml [flash.bootloader]`; "(unverified)" in `hardware-dm32.md` 13.2 |
-| Identity string | `BFUV32-V2` | measured |
+| Identity string | `BFUV32-V2` | measured upstream; **answered on this radio** (owner, lab PC, 2026-12-03) |
 | Protocol | XMODEM-like, 1 KB blocks, CRC-16/XMODEM, 115200 8N1 (`hardware-dm32.md` 13.2) | measured 2026-10-26 on another radio, with a generic-049 image |
 | Erase behaviour | the loader erases the **whole application area, codec slot included**, before writing. The codec can't be kept across an update and must be merged again every time | `hardware-dm32.md` 13.2, `keep_codec = false` |
 | One session per power-on | after steps 1-3 the loader ignores a new handshake until the radio is power-cycled. A probe-then-write sequence fails | measured |
@@ -63,7 +67,15 @@ Upstream RadioFoundry knows this exact build (pinned commit `a8941a69`):
 
 The Baofeng bootloader region is never written by upstream tools. This project adds no tool that writes it.
 
-### 2.3 Backup (required before any future write; **not done yet**; step by step in [BACKUP_RESTORE_GUIDE.md](BACKUP_RESTORE_GUIDE.md))
+### 2.3 Backup (required before any future write; step by step in [BACKUP_RESTORE_GUIDE.md](BACKUP_RESTORE_GUIDE.md))
+
+**Status, 2026-12-03 (owner, lab PC): two independent full reads of both flashes made through the boot-ROM stub, 0
+retries, SHA-256 identical between the two reads, stored in `C:\dm32\backup\read1` and `read2`.** Nothing was
+written to the radio. The files and their SHA-256 values are in the owner's private lab log only.
+
+Still to do on those files (no radio needed; [windows-kit/NEXT_STEPS.md](windows-kit/NEXT_STEPS.md)): the offline
+verification with `Test-Dm32Backup.ps1` (stock build must be DM32.NRF.01.049 by its codec window; exactly one
+calibration page; `cal_page.bin` extracted and listed in `SHA256SUMS.txt`), and the copies on other media.
 
 Upstream's rule (`docs/testing/dm32-bringup.md` 0.1) is to back up **both** flashes before flashing anything:
 
@@ -88,6 +100,16 @@ Upstream's rule (`docs/testing/dm32-bringup.md` 0.1) is to back up **both** flas
 - Obtain the NRF file from Baofeng's official download and check its SHA-256 before relying on it: `aff6b4dc09dcce45847173defba26e94157cc628af86826e21e5af227bdc52dd` (see the correction note in section 4). Keep it
   outside the repository.
 - Upstream says `serial_loader.py` is "untested on a radio". Its web flasher port was measured on one radio.
+
+### 2.5 Puya data flash: a conflict in upstream to settle at the first boot
+
+The pinned driver reads any JEDEC ID whose capacity byte it knows, and its comment names Puya `85 20 18`
+(`platform/hrc7000/flash_spi0.c:72`); the hardware page lists Puya among the parts and a Puya radio among those
+measured (`hardware-dm32.md` §8.10, §10). Its §16 "traps and open items" table still says, as item 11, "Data flash
+accepts only JEDEC part 0x4018 — Puya-flash radios fail flash init". This reads as a note from before the driver
+change, but that is an inference. It does not touch the backups (the stub read all 16 MB). If RadioFoundry is ever
+flashed, its first boot must show `flash 852018` in `diag` (Go/No-Go G4.1 and the lab guide step 4); anything else is
+a stop.
 
 ## 3. Open question: which RF section is fitted
 
@@ -115,4 +137,5 @@ Until this is settled, every plan for this radio carries both A and B.
 | Date | Change |
 |---|---|
 | 2026-12-03 | Created. Firmware build verified on the radio. Chips and revision expected, not verified |
+| 2026-12-03 | Owner's lab PC run: cable CH340 on COM4; bootloader answered `BFUV32-V2`; boot ROM + stub v7 at 300000 baud; program flash `C84014`, data flash `852018` (Puya, not the GD/Boya expected); two full backups, identical, 0 retries; nothing written. RF revision still UNKNOWN (the flash chips don't tell it) |
 | 2026-12-03 | **Correction:** section 2.4 gave the NRF-049 file's SHA-256 as `aff6b4dc…0f8f`. That was an error in this document: `…0f8f` is the end of a different file's hash (`DM32.01.L01.048.bin`, `fda860fe…700f8f`, upstream `tools/hrc7000_codec.py:140`). The correct value, the same in both upstream sources (`tools/hrc7000_codec.py:156` and `tools/rfoundry/rfoundry/codec_maps/dm32/dm32-nrf-049.json:9`), is `aff6b4dc09dcce45847173defba26e94157cc628af86826e21e5af227bdc52dd`. RF revision set to UNKNOWN |

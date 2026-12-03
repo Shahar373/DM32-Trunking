@@ -15,9 +15,11 @@ backup works without it and that writing is then refused by the tool itself (wit
 radio's LED shows progress; that also enables the tool's checked writes, which this script never asks for).
 
 Run it twice, with -Read 1 and -Read 2 and a power cycle between, then Test-Dm32Backup.ps1 compares the two.
+On this project's radio both reads were made on 2026-12-03: do not run it again; it refuses to write into a
+folder that is not empty anyway.
 
 .EXAMPLE
-.\Backup-Dm32.ps1 -Port COM5 -Read 1
+.\Backup-Dm32.ps1 -Port COM4 -Read 1
 #>
 param(
 	[Parameter(Mandatory)][ValidatePattern('^COM\d+$')][string]$Port,

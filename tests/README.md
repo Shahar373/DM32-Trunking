@@ -11,6 +11,7 @@
 | P2: synthetic Tier III sites: upstream's replay test, 13 scenarios against ground truth | [`../simulation/`](../simulation/README.md) | `make sim` |
 | P2: 24 simulated hours, every impairment, ASan + UBSan | the same | `make sim-soak` |
 | P3: the Tier III receive path through the radio core and simulated modem, lab and default builds | [`simcore/`](simcore/) on the patched overlay | `make test-simcore` |
+| Offline backup verifier: NRF-049 codec window, exactly one calibration page, `cal_page.bin` in the sums (synthetic files) | [`tools/`](tools/) | `make test-tools` |
 | Linked lab image has no keying code | `tools/check-no-rf.sh` (run by `make fw-variants`) | `make fw-variants` |
 | Hardware in the loop | upstream `tests/hil` (pytest); **not used** until phase 3 and the owner's go-ahead | n/a |
 

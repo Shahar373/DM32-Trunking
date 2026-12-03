@@ -43,9 +43,9 @@ Later phases need the owner's go-ahead in writing (see [docs/RESEARCH-RULES.md](
 
 | # | Milestone | Success criteria |
 |---|---|---|
-| 3.0 | Lab kit ready (no radio) | [hardware/windows-kit](hardware/windows-kit/README.md): port identification, tool checks, read-only backup wrapper, SHA-256 and calibration checks, restore-plan dry run, run-time measurement, [Go/No-Go](hardware/windows-kit/GO_NO_GO.md), data-flash and codec limits. **Written, not run** (no PowerShell in the project container) |
-| 3.1 | Full backups of program flash (1 MB) and data flash (16 MB) | two independent reads with matching SHA-256; factory calibration page located; stored off the repository. Procedure: [hardware/BACKUP_RESTORE_GUIDE.md](hardware/BACKUP_RESTORE_GUIDE.md) (written, not run); offline checker `tools/verify-dm32-backup.py` (tested on synthetic files only) |
-| 3.2 | Restore path rehearsed on paper, then verified | the NRF-049 stock file on hand, its SHA-256 matching `aff6b4dc…`; recovery via update mode and the ROM path documented step by step |
+| 3.0 | Lab kit ready (no radio) | [hardware/windows-kit](hardware/windows-kit/README.md): port identification, tool checks, read-only backup wrapper, SHA-256 and calibration checks, restore-plan dry run, run-time measurement, [Go/No-Go](hardware/windows-kit/GO_NO_GO.md), data-flash and codec limits. **Partly run** by the owner on 2026-12-03 (tool checks, port, reads; see 3.1); next: [NEXT_STEPS.md](hardware/windows-kit/NEXT_STEPS.md). The verifier it calls has unit tests (`make test-tools`) |
+| 3.1 | Full backups of program flash (1 MB) and data flash (16 MB) | two independent reads with matching SHA-256; factory calibration page located; stored off the repository. Procedure: [hardware/BACKUP_RESTORE_GUIDE.md](hardware/BACKUP_RESTORE_GUIDE.md). **Reads done** (owner, 2026-12-03: CH340 on COM4, stub v7, 300000 baud, two reads of both flashes, 0 retries, identical SHA-256; kept on the lab PC, never in Git). **Open**: offline verification with the updated `tools/verify-dm32-backup.py` (NRF-049 codec window, exactly one calibration page, `cal_page.bin` in `SHA256SUMS.txt`) and two verified copies (Go/No-Go G1.2-G1.5) |
+| 3.2 | Restore path rehearsed on paper, then verified | the NRF-049 stock file on hand, its SHA-256 matching `aff6b4dc…`; recovery via update mode and the ROM path documented step by step. **Open**: the stock file is not on hand yet; bootloader `BFUV32-V2` already answered (G2.4 partly) |
 | 3.3 | RF section (A/B) determined | recorded in DEVICE_PROFILE.md with the evidence. Options: [hardware/RF_REVISION_IDENTIFICATION.md](hardware/RF_REVISION_IDENTIFICATION.md) |
 | 3.4 | First radio run of the lab RX-only image (`rx-only-lab`, research/09) | Tier II receive works; the Tier III engine camps on a lab TSCC; **no RF output** measured on a spectrum analyser or SDR throughout, during the 12 transmit attempts of research/09 §7; heap and stack high-water marks read |
 
@@ -59,6 +59,7 @@ legally and technically possible. Transmit stays out of scope until a separate w
 | Risk | Mitigation |
 |---|---|
 | Losing factory calibration | phase 3.1 before anything else; upstream's protected regions |
+| The radio's Puya data flash (JEDEC `852018`): upstream's driver at the pin accepts it, while upstream's hardware notes say Puya radios fail flash init | first-boot stop criterion: `diag` must show `flash 852018` and `cal factory` ([DEVICE_PROFILE 2.5](hardware/DEVICE_PROFILE.md), Go/No-Go G4.1) |
 | Wrong stock file on restore (generic 049 on an NRF radio) | DEVICE_PROFILE.md 2.4; SHA-256 check |
 | Capacity Plus / Max are proprietary | clean room, public sources and passive observation only; legal review before any release |
 | `CONFIG_DMR_TRUNK_TX=n` mistaken for a receive-only radio | shown by test (research/09 §5); lab runs use only the `rx-only-lab` image |

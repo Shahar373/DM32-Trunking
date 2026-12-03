@@ -18,7 +18,7 @@ $log = New-Dm32Log 'ports' $Root
 # USB IDs of the cable chips upstream names (docs/spec/hardware-dm32.md 13.2, 13.3; tools/serial_loader.py)
 $known = @{
 	'VID_0403&PID_6001' = 'FTDI FT232R: carried a full install and the boot ROM route upstream (2026-10-26). Use --slow-cable; set the latency timer to 1 ms'
-	'VID_1A86&PID_7523' = 'WCH CH340: reaches the firmware; some cables fail the boot ROM load'
+	'VID_1A86&PID_7523' = 'WCH CH340: reaches the firmware; some cables fail the boot ROM load. On this project''s radio a CH340 cable carried the boot ROM, stub v7 and two full backups at 300000 baud (owner, 2026-12-03)'
 	'VID_067B&PID_2303' = 'Prolific PL2303: accepted by serial_loader.py; not reported on this radio'
 	'VID_10C4&PID_EA60' = 'SiLabs CP210x: accepted by serial_loader.py; not reported on this radio'
 	'VID_1FC9&PID_0094' = 'an STM32 RadioFoundry radio (not a DM-32UV cable)'

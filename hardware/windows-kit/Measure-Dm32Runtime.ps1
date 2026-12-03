@@ -18,7 +18,7 @@ Thresholds (upstream tests/hil/test_task_stacks.py): every task >= 64 bytes of s
 watchdog.max_gap_ms (the longest the idle task did not run) is the proxy.
 
 .EXAMPLE
-.\Measure-Dm32Runtime.ps1 -Port COM5 -Repeat 6 -IntervalSeconds 600
+.\Measure-Dm32Runtime.ps1 -Port COM4 -Repeat 6 -IntervalSeconds 600
 #>
 param(
 	[Parameter(Mandatory)][ValidatePattern('^COM\d+$')][string]$Port,

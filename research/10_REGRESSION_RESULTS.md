@@ -110,3 +110,26 @@ overlay patch unchanged), same container, same pin `a8941a69`, pin clean before 
 | 9 | No keying code in the lab image (both builds) | `tools/check-no-rf.sh` via row 8 | **PASS** |
 | 10 | Upstream's whole host suite | `make test-all` | **PASS**: exit 0, 233 test binary runs |
 | 11 | Windows lab kit (PowerShell) | — | **NOT RUN**: no PowerShell in the container. Static check only (row 1: no write in any script); first run on the lab PC |
+
+## 7. Hardware, reported by the owner (lab PC, 2026-12-03)
+
+These are the owner's results, not runs in the project container. The logs and every file stay on the lab PC.
+
+| Item | Result | Status |
+|---|---|---|
+| Python, pyserial | 3.14 x64, 3.5 | VERIFIED (owner) |
+| Upstream on the lab PC | at `a8941a69`; both self-tests passed | VERIFIED (owner) |
+| Cable | CH340, 1A86:7523, COM4 | VERIFIED (owner) |
+| Bootloader | `BFUV32-V2` | VERIFIED (owner) |
+| Boot ROM route, stub | stub v7 loaded and answered; stable at 300000 baud | VERIFIED (owner) |
+| Program flash JEDEC | `C84014` (GD, 8 Mbit) | VERIFIED (owner) |
+| Data flash JEDEC | `852018` (Puya, 128 Mbit). Upstream's notes say Puya radios fail flash init, its driver accepts the ID: first-boot criterion (DEVICE_PROFILE 2.5) | VERIFIED (ID); conflict UNKNOWN |
+| Backups | two full reads of both flashes, 0 retries, identical SHA-256 | VERIFIED (owner) |
+| Offline verification (codec window, calibration page, SHA256SUMS) | not yet run on the real files | NOT RUN |
+| Copies, stock file, restore dry run | not yet | NOT RUN |
+| Flash | none | — |
+
+In the container, the verifier the kit uses now has its own tests: `make test-tools`, 13 tests on synthetic files
+(codec window required, NRFB-050 and unknown builds fail, zero or two calibration pages fail and extract nothing, an
+existing `cal_page.bin` is compared and not overwritten, `cal_page.bin` is listed in the sums, outputs inside a Git
+tree are refused). **PASS** 13/13.

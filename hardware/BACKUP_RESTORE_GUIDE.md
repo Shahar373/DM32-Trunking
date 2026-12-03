@@ -4,9 +4,11 @@ For the project radio: Baofeng DM-32UV, stock `DM32.NRF.01.049`, RF revision UNK
 ([DEVICE_PROFILE.md](DEVICE_PROFILE.md)). Facts come from RadioFoundry at the pinned commit `a8941a69`, with the
 section or file named.
 
-> **Status: a written procedure, not yet run on this radio.** Every step that touches the radio needs the owner's
-> go-ahead for that step ([../docs/RESEARCH-RULES.md](../docs/RESEARCH-RULES.md)). Nothing in this guide writes to the
-> radio. The restore part is preparation only: no restore is performed.
+> **Status on 2026-12-03 (owner, lab PC):** sections 1-3 are **done** on this radio. A CH340 cable (1A86:7523) on COM4
+> carried the boot ROM load, stub v7 and two full reads of both flashes at 300000 baud with 0 retries and identical
+> SHA-256 (`C:\dm32\backup\read1`, `read2`). **Do not read the radio again.** Sections 4-6 are next, offline, as in
+> [windows-kit/NEXT_STEPS.md](windows-kit/NEXT_STEPS.md). The examples below say `COM5`; this radio's cable is `COM4`.
+> Nothing in this guide writes to the radio. The restore part is preparation only: no restore is performed.
 
 ## 0. What each step does to the radio
 
@@ -144,11 +146,10 @@ The factory calibration exists only in this radio, and no upstream tool writes i
 | Data flash 0x001000..0x0C8FFF | the stock codeplug's 200 pages of 4 KB. The calibration is the **page whose last byte (+0xFFF) is 2** | `hardware-dm32.md` 10.1, 11.1 |
 | Data flash 0x710000, 0x175 bytes | a decoded copy left by an earlier firmware, if any (header `00 40 00 47 FF FF FF FF`) | `hardware-dm32.md` 10.1 |
 
-Extract the page from the full backup:
-
-```powershell
-py tools\verify-dm32-backup.py --q128 C:\dm32\backup\read1\q128.bin --cal-out C:\dm32\backup\cal_page.bin
-```
+The page is extracted by the section 5 run (`--cal-out`). The verifier lists every candidate page (address, header,
+SHA-256) and extracts only when there is **exactly one**; with none or several it fails and extracts nothing: do not
+pick one by hand, send the candidate lines to the project. An existing `cal_page.bin` is compared, never overwritten,
+and `--cal-out` and `--sums` are refused inside a Git working tree.
 
 Keep `cal_page.bin` with the full dumps. Optional independent read of the page alone, once its address is known
 (0x005000 here as an example):
@@ -159,22 +160,28 @@ py C:\dm32\RadioFoundry\stub\stubtool.py COM5 --slow-cable --q128 C:\dm32\backup
 
 ## 5. Verify the backups (offline)
 
+`hardware\windows-kit\Test-Dm32Backup.ps1` runs this and then re-checks every `SHA256SUMS.txt` line with
+`Get-FileHash`:
+
 ```powershell
-py tools\verify-dm32-backup.py --progmem C:\dm32\backup\read1\progmem.bin --q128 C:\dm32\backup\read1\q128.bin --second-progmem C:\dm32\backup\read2\progmem.bin --second-q128 C:\dm32\backup\read2\q128.bin --stock C:\dm32\stock\DM32_NRF_049_20251017.bin
+py tools\verify-dm32-backup.py --progmem C:\dm32\backup\read1\progmem.bin --q128 C:\dm32\backup\read1\q128.bin --second-progmem C:\dm32\backup\read2\progmem.bin --second-q128 C:\dm32\backup\read2\q128.bin --stock C:\dm32\stock\DM32_NRF_049_20251017.bin --expect-build nrf049 --cal-out C:\dm32\backup\cal_page.bin --sums C:\dm32\backup\SHA256SUMS.txt
 ```
+
+(`--stock` only once the file is on hand.)
 
 | Check | Pass condition |
 |---|---|
 | Sizes | 1,048,576 and 16,777,216 bytes, neither blank |
 | Two reads | identical SHA-256 |
-| Stock build | the codec window matches the `DM32.NRF.01.049` profile (SHA-256 only; no codec bytes are printed) |
+| Stock build | **required**: the codec window matches the `DM32.NRF.01.049` profile (either known window offset; SHA-256 only, no codec bytes printed). NRFB-050 or an unknown window FAILS (`--expect-build any` only reports) |
 | Stock file (if given) | header `BFUV32-V2`; the program flash from 0xC000 equals the file minus its 256-byte header |
-| Calibration | a page with ID 2 and header `00 40 00 47 FF FF FF FF` |
+| Calibration | **exactly one** page with ID 2, header `00 40 00 47 FF FF FF FF`; the 0x710000 copy is reported only |
+| SHA256SUMS.txt | written **after** the extraction: both reads of both flashes and `cal_page.bin` |
 
-The tool was tested on synthetic files only (2026-12-03). Its first real run is on the owner's backups.
+The tool has 13 unit tests on synthetic files (`make test-tools`). Its first real run is on the owner's backups.
 
 Record the SHA-256 sums in a private lab log. `Get-FileHash -Algorithm SHA256 <file>` gives the same values. Keep three
-copies on two kinds of media, one of them off-site. **Never commit a dump**: it holds the codec, the codeplug, IDs and
+copies on two kinds of media, one of them off-site, and check each with `Test-Dm32BackupCopy.ps1 -Path <copy>`. **Never commit a dump**: it holds the codec, the codeplug, IDs and
 the calibration. `.gitignore` and `tools/check-repo.sh` block `*.bin`.
 
 ## 6. Prepare the restore path (nothing is written)

@@ -20,6 +20,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
       - run: make env check test
       - run: make test-tier2   # the DMR Tier II regression set (research/10)
+      - run: make test-tools   # the offline backup verifier, synthetic files only
       - run: make sim          # ETSI vectors, upstream's replay test, the scenario suite (research/11, 12)
       - run: make sim-soak     # 24 simulated hours, every impairment, ASan + UBSan (research/12)
   firmware:
