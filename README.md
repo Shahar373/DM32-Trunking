@@ -9,11 +9,11 @@ DM-32UV and implements a Tier III mobile station.
 > Capacity Plus, Linked Capacity Plus, Capacity Max). הפרויקט נמצא כעת **בשלב מחקר בלבד**: אין שינוי בקושחה המקורית,
 > אין צריבה למכשיר ואין מימוש פרוטוקולים חדשים. הבדיקות מתבצעות בסימולציה, ובהמשך במעבדה מורשית במצב RX Only.
 
-## Status: phase 0, research only
+## Status: research, no radio (phases 0-2)
 
 | Rule | In force |
 |---|---|
-| Upstream firmware is not modified | yes. `upstream/RadioFoundry` is pinned and checked clean |
+| Upstream firmware is not modified | yes. `upstream/RadioFoundry` is pinned and checked clean. Our changes are a patch queue applied to a copy (`tools/overlay.sh`) |
 | Nothing is written to a radio | yes. No flash target, no flashing tool |
 | No new protocol code | yes |
 | Testing | host simulation first, then an authorised lab, **receive only** |
@@ -47,9 +47,9 @@ traceability, vendor trunking gaps, resource budget).
 | [upstream/](upstream/README.md) | RadioFoundry as a pinned, read-only submodule, and the pin record |
 | [research/](research/README.md) | notes, reference list, capture rules |
 | [protocols/](protocols/README.md) | one folder per protocol target: what is known, sources, open questions |
-| [firmware/](firmware/README.md) | our firmware work. Empty in phase 0 |
+| [firmware/](firmware/README.md) | build configurations (DMR-minimal, lab RX-only) and the RX-only patch queue |
 | [simulation/](simulation/README.md) | host-side models and replay of recorded control channels |
-| [tests/](tests/README.md) | our test plans and, later, test code |
+| [tests/](tests/README.md) | test levels and our own tests (RX-only) |
 | [hardware/](hardware/README.md) | the target radio, lab set-up, RF safety |
 | [tools/](tools/) | bootstrap, pin check, environment check, test runners |
 | [docker/](docker/), [.devcontainer/](.devcontainer/devcontainer.json) | the build and test container |

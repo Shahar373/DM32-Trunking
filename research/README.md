@@ -7,6 +7,11 @@
 | [04_ETSI_TIER3_TRACEABILITY.md](04_ETSI_TIER3_TRACEABILITY.md) | TS 102 361-4 clause → code → test → status |
 | [05_VENDOR_TRUNKING_GAP_ANALYSIS.md](05_VENDOR_TRUNKING_GAP_ANALYSIS.md) | Capacity Plus, LCP, Capacity Max: public sources and gaps |
 | [06_EMBEDDED_RESOURCE_BUDGET.md](06_EMBEDDED_RESOURCE_BUDGET.md) | flash, RAM, sections, stacks, heap |
+| [07_DMR_MINIMAL_BUILD.md](07_DMR_MINIMAL_BUILD.md) | the DMR-minimal image: switches, per-feature sizes, result |
+| [08_MEMORY_ANALYSIS.md](08_MEMORY_ANALYSIS.md) | RAM map, full vs minimal vs lab, the 920 B question, stacks, heap |
+| [09_TRUE_RX_ONLY.md](09_TRUE_RX_ONLY.md) | the lab image that cannot transmit: design, path audit, tests, what RF must still show |
+| [10_REGRESSION_RESULTS.md](10_REGRESSION_RESULTS.md) | test-all, Tier II, Tier III, RX-only, builds, reproducibility |
+| [11_SIMULATION_ARCHITECTURE.md](11_SIMULATION_ARCHITECTURE.md) | host simulation of the Tier III engine on synthetic sites |
 
 | Folder | Holds | In Git |
 |---|---|---|

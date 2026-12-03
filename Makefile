@@ -5,7 +5,7 @@ UP := upstream/RadioFoundry
 # A receive-only Tier III build: upstream's switch for a listen-only trunking receiver
 RX_ONLY := CONFIG_DMR_TRUNK_TX=n
 
-.PHONY: help bootstrap env check test test-all upstream-config upstream-fw-check upstream-fw-repro toolchain docker-build docker-test docker-shell
+.PHONY: help bootstrap env check test test-all test-tier2 test-rxonly sim upstream-config upstream-fw-check upstream-fw-repro fw-variants fw-variants-repro fw-sweep toolchain docker-build docker-test docker-shell
 
 help:
 	@echo "make bootstrap         fetch the pinned RadioFoundry submodule"
@@ -13,10 +13,15 @@ help:
 	@echo "make check             pin check + repository hygiene"
 	@echo "make test              upstream DMR Tier III host tests (seconds)"
 	@echo "make test-all          upstream's whole host test suite (minutes)"
+	@echo "make test-tier2        the DMR Tier II regression set, one test at a time (research/10)"
+	@echo "make test-rxonly       the lab RX-only image's transmit-attempt tests, patched tree (research/09)"
+	@echo "make sim               a synthetic Tier III site through upstream's replay test (research/11)"
 	@echo "make upstream-config   the DM-32UV feature switches of a receive-only trunking build"
 	@echo "make toolchain         fetch upstream's pinned csky-elf GCC 14.2.0 (prints the dir to add to PATH)"
 	@echo "make upstream-fw-check build the unmodified DM-32UV image, default and receive-only, with reports (never flashed)"
 	@echo "make upstream-fw-repro the same, plus a rebuild from a fresh clone and a SHA-256 comparison"
+	@echo "make fw-variants       full, DMR-minimal and lab RX-only images side by side (research/07); -repro: twice"
+	@echo "make fw-sweep          one image per removed feature, for the size table (research/07)"
 	@echo "make docker-build | docker-test | docker-shell   the same, in the project's container"
 
 bootstrap:
@@ -30,6 +35,12 @@ test:
 	tools/upstream-host-tests.sh t3
 test-all:
 	tools/upstream-host-tests.sh all
+test-tier2:
+	tools/tier2-regression.sh
+test-rxonly:
+	tests/rxonly/run.sh
+sim:
+	$(MAKE) -C simulation
 upstream-config:
 	@$(MAKE) --no-print-directory -C $(UP) BOARD=dm32 $(RX_ONLY) print-config | grep -E '^(DMR|DMR_TRUNK[A-Z_]*)='
 
@@ -40,6 +51,12 @@ upstream-fw-check:
 	tools/fw-baseline.sh
 upstream-fw-repro:
 	tools/fw-baseline.sh --repro
+fw-variants:
+	tools/fw-variants.sh
+fw-variants-repro:
+	tools/fw-variants.sh --repro
+fw-sweep:
+	tools/fw-sweep.sh
 toolchain:
 	@tools/fetch-csky-toolchain.sh
 

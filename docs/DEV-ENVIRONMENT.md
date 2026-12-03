@@ -100,6 +100,17 @@ make upstream-fw-check
 
 `make upstream-config` prints the trunking switches without compiling.
 
+With the same toolchain on `PATH`:
+
+| Target | What | Result |
+|---|---|---|
+| `make fw-variants` | full, DMR-minimal and lab RX-only images side by side into `build/fw-variants/`; `fw-variants-repro` builds each twice and compares SHA-256 | [research/07](../research/07_DMR_MINIMAL_BUILD.md), [10](../research/10_REGRESSION_RESULTS.md) |
+| `make fw-sweep` | one image per removable feature group, sizes in `build/fw-sweep/sweep.tsv` | research/07 §3 |
+| `make test-rxonly` | the RX-only patch on an overlay copy, 4 host test builds, upstream's suite on the overlay (needs `bootstrap --firmware`; no toolchain) | [research/09](../research/09_TRUE_RX_ONLY.md) |
+
+Host only (no toolchain): `make test-tier2` (the DMR Tier II regression set) and `make sim` (a synthetic Tier III
+site through upstream's replay test, [research/11](../research/11_SIMULATION_ARCHITECTURE.md)).
+
 ## 4. Cloning checks (Windows safety)
 
 `tools/check-repo.sh` (run by `make check` and CI) rejects file names Windows can't check out, names that differ only
@@ -112,7 +123,8 @@ A clone with `core.autocrlf=true` (Git for Windows' default) produced CRLF in up
 
 ## 5. CI
 
-`.github/workflows/ci.yml` runs `make check test` on every push and pull request, in Ubuntu with the submodule checked
-out. The firmware job runs only by hand (`workflow_dispatch` with `firmware=true`): it fetches the toolchain, runs
-`tools/fw-baseline.sh --repro` and uploads `build/fw-baseline` as the artifact `fw-baseline-<commit>`. **It has not run
+`.github/workflows/ci.yml` runs `make check test test-tier2 sim` on every push and pull request, in Ubuntu with the
+submodule checked out. The firmware job runs only by hand (`workflow_dispatch` with `firmware=true`): it fetches the
+toolchain, runs `tools/fw-baseline.sh --repro` and `tools/fw-variants.sh --repro`, then `tests/rxonly/run.sh`, and
+uploads `build/fw-baseline` and `build/fw-variants` as the artifact `fw-baseline-<commit>`. **It has not run
 yet**: this project's cloud session may not dispatch workflows (HTTP 403). Steps in research/02 section 6.

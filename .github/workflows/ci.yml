@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       firmware:
-        description: "Also build the unmodified upstream DM-32UV image (default and receive-only; never flashed)"
+        description: "Also build the DM-32UV images (upstream baseline, DMR-minimal, lab RX-only) and the RX-only tests; never flashed"
         type: boolean
         default: false
 permissions:
@@ -19,6 +19,8 @@ jobs:
           submodules: true   # upstream/RadioFoundry only; its nested submodules are not needed here
       - run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
       - run: make env check test
+      - run: make test-tier2   # the DMR Tier II regression set (research/10)
+      - run: make sim          # a synthetic Tier III site through upstream's replay test (research/11)
   firmware:
     if: github.event_name == 'workflow_dispatch' && inputs.firmware
     runs-on: ubuntu-24.04
@@ -31,8 +33,13 @@ jobs:
       - run: echo "$(tools/fetch-csky-toolchain.sh "$RUNNER_TEMP/csky")" >> "$GITHUB_PATH"
       - run: tools/fw-baseline.sh --repro --out build/fw-baseline
       - run: cat build/fw-baseline/*/sha256.txt build/fw-baseline/repro.txt >> "$GITHUB_STEP_SUMMARY"
+      - run: tools/fw-variants.sh --repro --out build/fw-variants
+      - run: cat build/fw-variants/*/sha256.txt build/fw-variants/repro.txt >> "$GITHUB_STEP_SUMMARY"
+      - run: tests/rxonly/run.sh   # the overlay needs the nested submodules fetched above
       - uses: actions/upload-artifact@v4
         with:
           name: fw-baseline-${{ github.sha }}
-          path: build/fw-baseline
+          path: |
+            build/fw-baseline
+            build/fw-variants
           retention-days: 30

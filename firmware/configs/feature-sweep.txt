@@ -1,0 +1,21 @@
+# One build per line for tools/fw-sweep.sh: the group switched off with upstream's own CONFIG_ switches.
+# "baseline" is upstream's full dm32 default. "measure-*" lines only measure a cost; those features stay in.
+baseline:
+no-p25:              CONFIG_P25=n                                  # P25 conventional and P25 trunking follow it
+no-p25-trunk:        CONFIG_P25_TRUNK=n
+no-nxdn:             CONFIG_NXDN=n
+no-aprs:             CONFIG_APRS=n                                 # AFSK, APRS over DMR, receive, iGate, KISS, APRS-IS
+no-hotspot:          CONFIG_HOTSPOT=n                              # MMDVM over the host port, and split duplex
+no-ip-networking:    CONFIG_NET_PPP=n CONFIG_DMR_IP_GATEWAY=n      # PPP, TCP/IP, HTTP, web control, rigctl, mDNS, TFTP, SNMP, control station
+no-sfr:              CONFIG_SFR=n                                  # single-frequency repeater roles and their CW ID
+no-satellite:        CONFIG_SATELLITE_TLE=n
+no-gps-sky:          CONFIG_GPS_SKY=n                              # the sky view page; the GPS receiver stays
+no-bcast-fm:         CONFIG_BCAST_FM=n                             # broadcast FM receiver
+no-am-rx:            CONFIG_AM_RX=n                                # airband AM receive
+no-lang-es:          CONFIG_LANG_ES=n                              # Spanish UI text; English stays
+no-privacy:          CONFIG_DMR_PRIVACY=n                          # basic privacy and AES
+no-zone-share:       CONFIG_ZONE_SHARE=n
+no-fm-tx-extras:     CONFIG_FM_TX_TONES=n CONFIG_DTMF=n
+no-trunk-tx:         CONFIG_DMR_TRUNK_TX=n
+measure-debuglink:   CONFIG_DEBUGLINK=n                            # diagnostics: measured, kept
+measure-dmr-trunk:   CONFIG_DMR_TRUNK=n                            # Tier III: measured, kept

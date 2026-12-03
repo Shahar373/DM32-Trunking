@@ -137,6 +137,10 @@ triggered there, and PTT is refused by `t3_ptt_down`. Status: **UNKNOWN in pract
 image would need `tx_inhibit` set and verified, every test channel tagged `rx_only`, and the data service's automatic
 replies off, or a dedicated build-time TX kill. That is a design decision for a later phase, not implemented here.
 
+**Follow-up (2026-12-03):** the data-service gap above is now shown by a host test: with `CONFIG_DMR_TRUNK_TX=0`,
+an SMS on a Tier III control channel keys the transmitter. The lab image that blocks every path is in
+[09_TRUE_RX_ONLY.md](09_TRUE_RX_ONLY.md).
+
 ## 7. Limits and known gaps (from code and [docs])
 
 | Item | Status |

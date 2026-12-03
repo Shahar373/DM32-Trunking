@@ -17,6 +17,10 @@ unallocated in the RAM region. Whether the rest is taken at run time (the interr
 script symbols, not sections) is **UNKNOWN**. Until it is checked against `memory.ld` and on a radio, plan with
 upstream's figure: **RAM is the binding constraint**, not flash.
 
+**Update (doc 08 §3):** checked against `common.ld`/`memory.ld` and three older upstream builds. The 15,080 B is real
+unallocated RAM (nothing is placed after the RTOS heap, and the IRQ and start-up stacks are inside `.ram_lo` and the
+heap). The "920 B" comment is stale. The DMR-minimal image (doc 07) has 60,760 B free.
+
 ## 2. Sections (default build)
 
 | Section | Bytes | Where |

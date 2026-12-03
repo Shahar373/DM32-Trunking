@@ -21,21 +21,22 @@ Later phases need the owner's go-ahead in writing (see [docs/RESEARCH-RULES.md](
 
 | # | Milestone | Tests | Success criteria | Status |
 |---|---|---|---|---|
-| 1.1 | Tier II baseline | upstream's whole host suite (`make test-all`), with the DMR voice, data and FEC tests listed | all pass at the pin; the list of Tier II tests recorded as our regression set | open: `test-all` not run in this phase |
-| 1.2 | Tier III review against ETSI TS 102 361-4 | a traceability table: every PDU and procedure mapped to upstream code, test and status | each row labelled; upstream's "Not done yet" list reconciled | **done** as a code-and-host-test matrix ([research/04](research/04_ETSI_TIER3_TRACEABILITY.md)); the T3 host tests pass (2026-12-03). Not yet checked against the standard's own text; the TS version is UNKNOWN |
-| 1.3 | Tier III receive-only path isolated | which code `CONFIG_DMR_TRUNK_TX=n` removes, and whether any path can still key the transmitter | written argument plus a host test | **partial**: argument written ([research/03](research/03_DMR_CORE_ARCHITECTURE.md) §6). Finding: TX=n is not radio-wide RX-only, and the data service may still key on a T3 channel. No TX=n host test exists yet |
+| 1.1 | Tier II baseline | upstream's whole host suite (`make test-all`), with the DMR voice, data and FEC tests listed | all pass at the pin; the list of Tier II tests recorded as our regression set | **done** 2026-12-03: `test-all` passes (141 s); 24-test Tier II set in `make test-tier2`, all pass ([research/10](research/10_REGRESSION_RESULTS.md)) |
+| 1.2 | Tier III review against ETSI TS 102 361-4 | a traceability table: every PDU and procedure mapped to upstream code, test and status | each row labelled; upstream's "Not done yet" list reconciled | **done** ([research/04](research/04_ETSI_TIER3_TRACEABILITY.md)); T3 host tests pass. Checked against TS 102 361-4 **V1.12.1** (latest): one clause number corrected, partial references marked, opcodes match. Upstream's exact TS version UNKNOWN (newer than V1.8.1) |
+| 1.3 | Tier III receive-only path isolated | which code `CONFIG_DMR_TRUNK_TX=n` removes, and whether any path can still key the transmitter | written argument plus a host test | **done**: host tests build the core with TX=0 (`tests/rxonly`). The finding is confirmed: with TX=0 an SMS on a TSCC still keys (1 `tx()`, 21 bursts). Closed by 1.7 |
 | 1.4 | Capacity Plus / LCP / Capacity Max literature | per protocol: public sources, standard vs proprietary, legal notes | every fact sourced | **done** ([research/05](research/05_VENDOR_TRUNKING_GAP_ANALYSIS.md)); `protocols/*/README.md` still to be aligned |
 | 1.5 | Capture plan | equipment list, legal basis, which system | approved by the owner | open |
-| 1.6 | Resource budget | flash, RAM, sections, stacks, heap from the baseline build | numbers recorded | **done** for static numbers ([research/06](research/06_EMBEDDED_RESOURCE_BUDGET.md)); run-time heap and CPU UNKNOWN |
-| 1.7 | RX-only test image design | `tx_inhibit`, `rx_only` channels, automatic data replies off, or a build-time TX kill; a host test built with TX=n | a written design and a host test in our tree, upstream untouched | open (new) |
+| 1.6 | Resource budget | flash, RAM, sections, stacks, heap from the baseline build | numbers recorded | **done** for static numbers ([research/06](research/06_EMBEDDED_RESOURCE_BUDGET.md), [08](research/08_MEMORY_ANALYSIS.md)): the "920 B free" comment is stale, 15,080 B is real; run-time heap and CPU UNKNOWN |
+| 1.7 | RX-only test image design | `tx_inhibit`, `rx_only` channels, automatic data replies off, or a build-time TX kill; a host test built with TX=n | a written design and a host test in our tree, upstream untouched | **done in software** ([research/09](research/09_TRUE_RX_ONLY.md)): `RFOUNDRY_LAB_NO_RF` patch on an overlay + `rx-only-lab.cfg`; 48 host runs (24 lab, 24 control) pass; the linked image has no keying code (`check-no-rf.sh`). **RF not measured** (3.4) |
+| 1.8 | DMR minimal build | one image with DMR Tier II/III, FM, UI, drivers, diagnostics; P25, NXDN, APRS, hotspot, IP networking off; upstream untouched; full image still builds | builds, 0 warnings, stack check ok, reproducible | **done** ([research/07](research/07_DMR_MINIMAL_BUILD.md)): 459,036 B flash (−320,924), 150,696 B RAM (−45,680; 60,760 B free); `.bin` reproducible |
 
 ## Phase 2: simulation and recordings
 
-| # | Milestone | Tests | Success criteria |
-|---|---|---|---|
-| 2.1 | Simulation harness in our tree | builds upstream's `core/dmr/trunk` against our own test drivers, without editing upstream | runs in CI. Upstream's `t3SiteTest` and `t3ReplayTest` results reproduced |
-| 2.2 | Recorded Tier III control channel replay | `RFOUNDRY_T3_RECORDINGS` with recordings of an authorised system | engine reaches *camped*, with CRC and FEC error counts recorded |
-| 2.3 | Vendor CSBK survey (Cap+, LCP, Cap Max) in recordings | a passive classifier: FID, opcode, timing, slot use, never decoding content beyond headers | statistics per system; no transmit code |
+| # | Milestone | Tests | Success criteria | Status |
+|---|---|---|---|---|
+| 2.1 | Simulation harness in our tree | builds upstream's `core/dmr/trunk` against our own test drivers, without editing upstream | runs in CI. Upstream's `t3SiteTest` and `t3ReplayTest` results reproduced | **started** ([research/11](research/11_SIMULATION_ARCHITECTURE.md)): `simulation/t3gen` synthetic sites pass upstream's `t3ReplayTest` (17/17, 5 seeds); CI step added, not yet run |
+| 2.2 | Recorded Tier III control channel replay | `RFOUNDRY_T3_RECORDINGS` with recordings of an authorised system | engine reaches *camped*, with CRC and FEC error counts recorded | open (`make -C simulation replay` takes the manifest) |
+| 2.3 | Vendor CSBK survey (Cap+, LCP, Cap Max) in recordings | a passive classifier: FID, opcode, timing, slot use, never decoding content beyond headers | statistics per system; no transmit code | open |
 
 ## Phase 3: lab, receive only (needs the owner's go-ahead)
 
@@ -44,7 +45,7 @@ Later phases need the owner's go-ahead in writing (see [docs/RESEARCH-RULES.md](
 | 3.1 | Full backups of program flash (1 MB) and data flash (16 MB) | two independent reads with matching SHA-256; factory calibration page located; stored off the repository. Procedure: [hardware/BACKUP_RESTORE_GUIDE.md](hardware/BACKUP_RESTORE_GUIDE.md) (written, not run); offline checker `tools/verify-dm32-backup.py` (tested on synthetic files only) |
 | 3.2 | Restore path rehearsed on paper, then verified | the NRF-049 stock file on hand, its SHA-256 matching `aff6b4dc…`; recovery via update mode and the ROM path documented step by step |
 | 3.3 | RF section (A/B) determined | recorded in DEVICE_PROFILE.md with the evidence. Options: [hardware/RF_REVISION_IDENTIFICATION.md](hardware/RF_REVISION_IDENTIFICATION.md) |
-| 3.4 | First radio run of an unmodified, receive-only RadioFoundry build | Tier II receive works; the Tier III engine camps on a lab TSCC; **no RF output** measured on a spectrum analyser or SDR throughout |
+| 3.4 | First radio run of the lab RX-only image (`rx-only-lab`, research/09) | Tier II receive works; the Tier III engine camps on a lab TSCC; **no RF output** measured on a spectrum analyser or SDR throughout, during the 12 transmit attempts of research/09 §7; heap and stack high-water marks read |
 
 ## Phase 4 and later (not planned in detail)
 
@@ -58,7 +59,9 @@ legally and technically possible. Transmit stays out of scope until a separate w
 | Losing factory calibration | phase 3.1 before anything else; upstream's protected regions |
 | Wrong stock file on restore (generic 049 on an NRF radio) | DEVICE_PROFILE.md 2.4; SHA-256 check |
 | Capacity Plus / Max are proprietary | clean room, public sources and passive observation only; legal review before any release |
-| `CONFIG_DMR_TRUNK_TX=n` mistaken for a receive-only radio | research/03 §6; milestone 1.7 before any lab run |
+| `CONFIG_DMR_TRUNK_TX=n` mistaken for a receive-only radio | shown by test (research/09 §5); lab runs use only the `rx-only-lab` image |
+| The RX-only patch drifts from upstream on a pin move | `tools/overlay.sh` fails if the patch does not apply; `make test-rxonly` and `check-no-rf.sh` re-run on every pin move |
+| Software RX-only taken as RF-proven | research/09 §6-7 keep the two apart; 3.4 needs the measurement |
 | No data-flash restore tool for the DM-32UV | backups are the record; nothing writes the protected ranges |
 | Upstream moves fast (1377 commits) | pinned submodule; deliberate pin moves with the baseline re-run |
 | AMBE+2 licensing | never in the repository; codec taken from the owner's own radio or file |
