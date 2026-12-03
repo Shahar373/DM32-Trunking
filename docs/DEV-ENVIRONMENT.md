@@ -7,7 +7,7 @@ Windows builds are not supported: upstream's tools are POSIX shell, make and Pyt
 | Need | Linux / WSL2 | Container |
 |---|---|---|
 | Host tests, simulation (`make test`) | `build-essential zlib1g-dev python3 git` | `docker/Dockerfile` |
-| DM-32UV firmware compile check | upstream's image `ghcr.io/radiofoundry/rfoundry-csky-gcc14:20261011b` via Docker, or build the toolchain with `upstream/RadioFoundry/tools/build-csky-toolchain.sh` (about 45 min) | same image |
+| DM-32UV firmware compile check | `tools/fetch-csky-toolchain.sh`: the csky-elf GCC 14.2.0 layer of upstream's image `ghcr.io/radiofoundry/rfoundry-csky-gcc14:20261011b`, fetched and SHA-256-checked without Docker (Ubuntu 24.04 / glibc 2.39 binaries) | not needed |
 | Editor | VS Code + WSL extension, or Dev Containers | `.devcontainer/devcontainer.json` |
 
 ## 1. Windows with WSL2 (recommended)
@@ -82,16 +82,23 @@ tools/bootstrap.sh --firmware
 ```
 
 ```bash
+export PATH="$(tools/fetch-csky-toolchain.sh):$PATH"
+```
+
+```bash
 make upstream-fw-check
 ```
 
-This uses `csky-elf-gcc` from `PATH` if there is one, otherwise upstream's container
-(`upstream/RadioFoundry/tools/docker/csky-toolchain/run.sh`, which needs Docker). It builds the **unmodified** upstream
-`dm32` image with `CONFIG_DMR_TRUNK_TX=n` into `upstream/RadioFoundry/build/dm32/`. Upstream's `.gitignore` covers that
-directory, so the pin check stays clean. Without a codec file the image is FM and DMR signalling only, with no voice,
-and it is a compile check: **it is not flashed**.
+- `bootstrap --firmware` fetches **all five** nested submodules: upstream's `Makefile:59` refuses a board build
+  without them, although only FreeRTOS is linked into a DM-32UV image.
+- `fetch-csky-toolchain.sh` downloads the pinned toolchain layer anonymously from ghcr.io, checks its SHA-256 and
+  unpacks it to `~/.cache/dm32-trunking/csky-elf-14.2.0`. It prints the `bin` directory.
+- `make upstream-fw-check` (`tools/fw-baseline.sh`) builds the **unmodified** `dm32` image twice, default and
+  `CONFIG_DMR_TRUNK_TX=n`, and writes sizes, map, sections, stack check and SHA-256 to `build/fw-baseline/`
+  (ignored by Git). `make upstream-fw-repro` adds a rebuild from a fresh clone and compares the hashes.
+- The images have no codec and are **never flashed**. Results: [../research/02_FIRMWARE_BUILD_BASELINE.md](../research/02_FIRMWARE_BUILD_BASELINE.md).
 
-`make upstream-config` prints the trunking switches of that configuration without compiling.
+`make upstream-config` prints the trunking switches without compiling.
 
 ## 4. Cloning checks (Windows safety)
 
@@ -106,4 +113,6 @@ A clone with `core.autocrlf=true` (Git for Windows' default) produced CRLF in up
 ## 5. CI
 
 `.github/workflows/ci.yml` runs `make check test` on every push and pull request, in Ubuntu with the submodule checked
-out. The firmware compile job runs only by hand (`workflow_dispatch`), in upstream's csky container.
+out. The firmware job runs only by hand (`workflow_dispatch` with `firmware=true`): it fetches the toolchain, runs
+`tools/fw-baseline.sh --repro` and uploads `build/fw-baseline` as the artifact `fw-baseline-<commit>`. **It has not run
+yet**: this project's cloud session may not dispatch workflows (HTTP 403). Steps in research/02 section 6.

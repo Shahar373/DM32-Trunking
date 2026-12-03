@@ -34,8 +34,11 @@ The full rules are in [docs/RESEARCH-RULES.md](docs/RESEARCH-RULES.md), and the 
 ## Target radio
 
 Baofeng DM-32UV, stock firmware **`DM32.NRF.01.049`** (verified on the radio), RadioFoundry board `dm32`, HR_C7000
-SoC and FD6818 RF chip (expected). The RF section revision is still open. Details and open questions:
-[hardware/DEVICE_PROFILE.md](hardware/DEVICE_PROFILE.md).
+SoC and FD6818 RF chip (expected). The RF section revision is UNKNOWN. Details and open questions:
+[hardware/DEVICE_PROFILE.md](hardware/DEVICE_PROFILE.md). Backup procedure: [hardware/BACKUP_RESTORE_GUIDE.md](hardware/BACKUP_RESTORE_GUIDE.md).
+
+Research results so far: [research/](research/README.md) documents 02-06 (firmware build baseline, DMR core, ETSI Tier III
+traceability, vendor trunking gaps, resource budget).
 
 ## Layout
 

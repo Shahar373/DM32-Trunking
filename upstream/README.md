@@ -25,12 +25,13 @@ commit.
 | Path in upstream | Commit | Needed for |
 |---|---|---|
 | `third_party/FreeRTOS-Kernel` | `3a22924e0a9ddbbc8b0758881c33b3422a5cc20d` | every firmware image, the DM-32UV's included |
-| `third_party/tinyusb` | `1a0e4020ecbf439b75b6b6fd7e8f4127c873d070` | STM32F4 radios only |
+| `third_party/tinyusb` | `1a0e4020ecbf439b75b6b6fd7e8f4127c873d070` | STM32F4 radios (not linked into a DM-32UV image) |
 | `third_party/stm32f4xx-hal-driver` | `b6f0ed3829f3829eb358a2e7417d80bba1a42db7` | STM32F4 radios only |
 | `third_party/cmsis-device-f4` | `0fa0e489e053fa1ca7790bb40b4d76458f64c55d` | STM32F4 radios only |
 | `third_party/cmsis-core` | `b7487de1303e2eb77c402432e368691e9dcfb5f0` | STM32F4 radios only |
 
-The host tests need none of them. A DM-32UV (HR_C7000) image needs only FreeRTOS: `tools/bootstrap.sh --firmware`.
+The host tests need none of them. Only FreeRTOS is linked into a DM-32UV (HR_C7000) image, but upstream's Makefile
+refuses any board build until **all five** are checked out (`Makefile:59`): `tools/bootstrap.sh --firmware` fetches them.
 
 ## Moving the pin
 

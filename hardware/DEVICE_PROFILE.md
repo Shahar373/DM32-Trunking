@@ -15,7 +15,7 @@ Last updated: 2026-12-03.
 | RadioFoundry board | `dm32` | Expected | upstream `boards/dm32` covers every DM-32UV |
 | SoC | Hongruan HR_C7000 (Dahua DH4570), C-SKY CK803S core | Expected | upstream `docs/spec/hardware-dm32.md` 1 |
 | RF transceiver | FD6818 | Expected | upstream `hardware-dm32.md` 8 |
-| RF section revision | A (the "classic" set-up) | **Expected, unconfirmed: see 3** | the owner's expectation |
+| RF section revision | **UNKNOWN** (A = classic set-up, or B = newer section) | UNKNOWN | see [RF_REVISION_IDENTIFICATION.md](RF_REVISION_IDENTIFICATION.md) |
 | Program flash | 1 MB SPI NOR, XIP at 0x03000000 (GD25Q80 class) | Expected | `hardware-dm32.md` 2, 13 |
 | Data flash | 16 MB SPI NOR, JEDEC 0x4018 class (GD25Q128 or Boya) | Expected | `hardware-dm32.md` 10 |
 | Programming port | K1 two-pin jack, UART0, 115200 8N1. The USB-C socket on the battery only charges | Expected | upstream `docs/spec/dm32-stock-cps.md` 1 |
@@ -63,7 +63,7 @@ Upstream RadioFoundry knows this exact build (pinned commit `a8941a69`):
 
 The Baofeng bootloader region is never written by upstream tools. This project adds no tool that writes it.
 
-### 2.3 Backup (required before any future write; **not done yet**)
+### 2.3 Backup (required before any future write; **not done yet**; step by step in [BACKUP_RESTORE_GUIDE.md](BACKUP_RESTORE_GUIDE.md))
 
 Upstream's rule (`docs/testing/dm32-bringup.md` 0.1) is to back up **both** flashes before flashing anything:
 
@@ -85,7 +85,7 @@ Upstream's rule (`docs/testing/dm32-bringup.md` 0.1) is to back up **both** flas
   file is `DM32_NRF_049_20251017.bin`, not the generic `DM32.01.01.049.bin` that upstream's manuals name.** The
   reason is in section 3: an NRF radio may have the newer RF section, and upstream reports that the older builds leave
   that section's receiver dead.
-- Obtain the NRF file from Baofeng's official download and check SHA-256 `aff6b4dc…0f8f` before relying on it. Keep it
+- Obtain the NRF file from Baofeng's official download and check its SHA-256 before relying on it: `aff6b4dc09dcce45847173defba26e94157cc628af86826e21e5af227bdc52dd` (see the correction note in section 4). Keep it
   outside the repository.
 - Upstream says `serial_loader.py` is "untested on a radio". Its web flasher port was measured on one radio.
 
@@ -96,8 +96,8 @@ set-up B ships with `DM32.NRFB.01.050`, and on it "the older builds (046 to 049)
 detects A or B at boot.
 
 The build name on this radio is **NRF** 049, not the generic 01.01.049. Upstream does not say whether "NRF" marks a
-change of RF section, and does not list which section the NRF build drives. Revision A is therefore *the owner's
-expectation and not established*. Ways to settle it without writing to the radio, in order of preference:
+change of RF section, and does not list which section the NRF build drives. The revision is therefore **UNKNOWN** (the owner's earlier
+expectation of A is not evidence). Ways to settle it without writing to the radio, in order of preference:
 
 1. **Observation:** the radio receives and transmits normally on stock NRF 049 (FM and DMR, on a dummy load or a
    licensed test frequency). This shows the NRF build drives this radio's section. It does not show which section it
@@ -115,3 +115,4 @@ Until this is settled, every plan for this radio carries both A and B.
 | Date | Change |
 |---|---|
 | 2026-12-03 | Created. Firmware build verified on the radio. Chips and revision expected, not verified |
+| 2026-12-03 | **Correction:** section 2.4 gave the NRF-049 file's SHA-256 as `aff6b4dc…0f8f`. That was an error in this document: `…0f8f` is the end of a different file's hash (`DM32.01.L01.048.bin`, `fda860fe…700f8f`, upstream `tools/hrc7000_codec.py:140`). The correct value, the same in both upstream sources (`tools/hrc7000_codec.py:156` and `tools/rfoundry/rfoundry/codec_maps/dm32/dm32-nrf-049.json:9`), is `aff6b4dc09dcce45847173defba26e94157cc628af86826e21e5af227bdc52dd`. RF revision set to UNKNOWN |
