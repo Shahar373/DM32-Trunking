@@ -1,0 +1,31 @@
+{
+ "name": "LAB-1",
+ "authorisation": "STAND-IN (fixture): the lab's written authorisation reference",
+ "model": 1,
+ "net": 21,
+ "site": 3,
+ "site_par": "ab",
+ "radio_par": "a",
+ "cc": 5,
+ "plan": {
+  "base_tx_hz": 455000000,
+  "first_lcn": 1,
+  "sep_code": 3,
+  "tx_low": false,
+  "split_hz": 5000000
+ },
+ "control": [
+  1
+ ],
+ "payload": [
+  2,
+  3
+ ],
+ "talkgroups": [
+  9001001,
+  9001002,
+  9001003
+ ],
+ "own_id": 1,
+ "opts": 33
+}

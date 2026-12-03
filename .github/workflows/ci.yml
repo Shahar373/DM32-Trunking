@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       firmware:
-        description: "Also build the DM-32UV images (upstream baseline, DMR-minimal, lab RX-only) and the RX-only tests; never flashed"
+        description: "Also build the DM-32UV images (upstream baseline, DMR-minimal, lab RX-only, lab RX-only + System Manager) and the RX-only tests; never flashed"
         type: boolean
         default: false
 permissions:
@@ -56,6 +56,7 @@ jobs:
       - run: cat build/fw-variants/*/sha256.txt build/fw-variants/repro.txt >> "$GITHUB_STEP_SUMMARY"
       - run: tests/rxonly/run.sh   # the overlay needs the nested submodules fetched above
       - run: tests/simcore/run.sh  # the Tier III receive path through the radio core (research/12)
+      - run: tests/sysmgr/run.sh   # the on-radio System Manager overlay (research/27)
       - run: python3 -m unittest -v tests.tools.test_codec_check   # with the real lab image: a codec merge leaves it intact (research/20)
       - run: tools/make-install-package.sh   # the lab image must equal hardware/install-kit/MANIFEST.txt
       - run: cat build/install-package/*/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"

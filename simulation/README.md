@@ -9,6 +9,7 @@ Host-side models for trunking work, so that no radio and no RF are needed. Archi
 | `t3gen.c`: a synthetic Tier III site (TSCC, payload channel, a conventional negative case, ground truth), built with upstream's own PDU encoders; made-up IDs and frequencies; deterministic per seed | done |
 | `Makefile`: builds `t3gen`, writes a site to `build/sim/`, runs upstream's unmodified `t3ReplayTest` on it | done: `make sim` (17/17 checks, seeds 1-5) |
 | Replay of authorised recordings (phase 2.2): `RFOUNDRY_T3_RECORDINGS=<manifest> make -C simulation replay`; recordings stay outside the repository | ready, no recording yet |
+| `tools/dm32-t3-convert.py`: a decoder's CSV or text log (synthetic, or an authorised lab capture with its authorisation in the header) into such a site; a site back to CSV | done: fixtures and round trip tested; no real capture yet |
 | `t3gen` options: `loss=` `crc=` (‰), `gap=S:D`, `reg=1`, `private=` `emerg=` `absolute=` (%), `foreign=` `cmxfid=` (‰), `bcast=` `altmask=` (‰), `late=` `noclear=` (%); impairments on their own random stream | done |
 | `t3sim.c`: the engine on a site, with an event trace (`--trace`), compared with `calls.tsv` (recall, false follows, hunts, sends) | done |
 | `scenarios.txt` + `suite.sh`: 20 scenarios (7 for interoperability, research/26; traced to requirements in `requirements.tsv`) | done: all pass |
