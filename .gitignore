@@ -1,0 +1,104 @@
+# ---- Build output ----
+build/
+out/
+bin/
+obj/
+dist/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.d
+*.su
+*.lst
+*.map
+*.elf
+*.axf
+*.hex
+*.bin
+*.srec
+*.s19
+*.dfu
+*.uf2
+*.gcno
+*.gcda
+*.gcov
+coverage/
+compile_commands.json
+
+# ---- Never commit: vendor firmware, codec, codeplugs, radio dumps ----
+# The AMBE codec and stock firmware are proprietary; codeplugs and flash
+# dumps hold IDs, keys and calibration of a specific radio or network.
+codecs/
+stock/
+vendor-firmware/
+dumps/
+backups/
+*.rdt
+*.dfu.bak
+*.codeplug
+*.cps
+*.key
+*.keys
+*.pem
+secrets/
+.env
+.env.*
+!.env.example
+
+# ---- RF captures: large, and may hold third parties' traffic ----
+research/captures/**
+!research/captures/README.md
+*.cfile
+*.iq
+*.cs8
+*.cs16
+*.cf32
+*.sigmf-data
+*.sigmf-meta
+*.wav
+*.raw
+*.dsd
+*.pcap
+*.pcapng
+
+# ---- Paywalled or redistribution-restricted reference documents ----
+research/references/**
+!research/references/README.md
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# ---- Editors, IDEs, OS ----
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+*.code-workspace
+
+# ---- Debug and tooling ----
+*.log
+*.jdebug*
+*.jlink
+.gdb_history
+tags
+cscope.*
+.ccls-cache/
+.clangd/
+.cache/

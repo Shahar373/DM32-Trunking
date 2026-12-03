@@ -1,0 +1,10 @@
+# docker compose -f docker/compose.yaml run --rm dev make check test
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dm32-trunking-dev:local
+    working_dir: /work
+    volumes:
+      - ..:/work

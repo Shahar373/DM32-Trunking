@@ -1,0 +1,31 @@
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      firmware:
+        description: "Also compile the unmodified upstream DM-32UV image (receive only, never flashed)"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true   # upstream/RadioFoundry only; its nested submodules are not needed here
+      - run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+      - run: make env check test
+  firmware:
+    if: github.event_name == 'workflow_dispatch' && inputs.firmware
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: tools/bootstrap.sh --firmware
+      # upstream's pinned csky-elf GCC 14.2.0 image (upstream/RadioFoundry/platform/hrc7000/platform.toml)
+      - run: make upstream-fw-check
