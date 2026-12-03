@@ -131,14 +131,14 @@ On the radio, untranslated text shows in English.
 
 | | rx-only-lab (installed) | rx-only-sysmgr | Change |
 |---|---|---|---|
-| Program flash | 435,768 B (48.36 %) | 442,184 B (49.07 %) | +6,416 B |
+| Program flash | 435,768 B (48.36 %) | 442,168 B (49.07 %) | +6,400 B |
 | RAM (static) | 149,912 B (70.90 %) | 150,584 B (71.21 %) | +672 B |
 | Modem SRAM | 6 KB | 6 KB | 0 |
 | `ui` task stack, least free | 276 B | 276 B | 0 |
 | `start` task stack, least free | 328 B | 328 B | 0 |
 
-The research/25 estimate was 3-5 KB of flash and about 600 B of RAM; the build is a little over on flash and in line
-on RAM. Flash left before the codec slot: about 459 KB. The largest new stack frame is 80 B (the job-failure notice,
+The research/25 estimate was 3-5 KB of flash and about 600 B of RAM; the build is a little over that on flash and in line
+on RAM. Flash left before the codec slot: 458,952 B. The `rx-only-sysmgr` image (`cf172d6c…`, not installed) rebuilds byte-identical, 0 warnings, and `check-no-rf` passes on it. The largest new stack frame is 80 B (the job-failure notice,
 on the housekeeping task), and the deepest paths of the `ui` and `start` tasks are unchanged. The codec slot is not
 touched. Run-time figures (heap, watchdog, CPU) need the radio: **NOT RUN**.
 

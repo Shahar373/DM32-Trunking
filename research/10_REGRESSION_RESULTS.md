@@ -290,3 +290,25 @@ Nothing ran on the radio or on air.
 | `make sim-soak` (now with `bcast=50 late=10 noclear=10 altmask=5`) | **PASS**: 10,936 calls, **9,884 of 9,885** followed (threshold 0.98), 0 false. Before the new impairments: 9,885/9,885. One miss, recorded |
 | `make fw-variants-repro` | **PASS**: lab `.bin` `d66e63a6…` identical |
 | `tools/make-install-package.sh --check` | **PASS** |
+
+## Phase 8 (2026-12-03): System Manager on the radio, end-to-end path, converter (host only)
+
+Run in this container at `c8d793d` plus the Phase 8 docs, upstream pin `a8941a69`, clean. Logs `build/regress/`.
+Nothing ran on the radio or on air.
+
+| Check | Result |
+|---|---|
+| `make check` | **PASS** |
+| `make test` (Tier III), `test-tier2`, `test-all` | **PASS** (`test-all` 101 PASSED lines) |
+| `make test-tools`: 156 tests (new: `test_t3_convert.py` 12, `test_sysmgr_records.py` 5) | **PASS** |
+| `make test-rxonly` | **PASS** |
+| `make test-simcore`: end to end, 6 sites × lab / default (TSCC, grant, retune, voice, return) | **PASS**: 12 runs, 92-97 % voice decoded, 0 TX |
+| `make test-sysmgr`: t3mgrTest 81 checks, records check, uiFlowTest, 4 RX-only tests, i18n (pending), upstream suite on the overlay | **PASS** |
+| `make sim`: ETSI vectors, replay test, **22 scenarios** (new: `cmx-slot2-reg`, `cmx-open-mix`) | **PASS**; 0 false follows, 0 sends in every scenario |
+| `make sim-soak` (24 h, ASan/UBSan) | **PASS**: 9,884 / 9,885 followed, 0 false, 0 sends. The one miss had **no intact grant on air**; recall over the calls with one: 1.0000 (research/27 §1) |
+| `make fw-variants-repro` (full, minimal, rx-only-lab, **rx-only-sysmgr**) | **PASS**: every `.bin` and stripped ELF identical; lab `d66e63a6…` unchanged; sysmgr `cf172d6c…`; 0 warnings; `check-no-rf` PASS on both lab variants. The unstripped ELF and map differ between runs (build paths), as before |
+| `tools/make-install-package.sh --check` | **PASS**: the image matches `hardware/install-kit/MANIFEST.txt` |
+| Memory: rx-only-sysmgr vs rx-only-lab | flash +6,400 B (442,168 B, 49.07 %), RAM +672 B (150,584 B), stacks unchanged (`ui` 276 B, `start` 328 B free) |
+
+Not run: anything on the radio, the external RF re-verification (**NOT RUN**, deferred), Tier III or Capacity Max on
+air, endurance. The `rx-only-sysmgr` image was not flashed.
