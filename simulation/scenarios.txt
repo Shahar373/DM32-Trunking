@@ -13,3 +13,10 @@ foreign-fid    | 3 600 foreign=200                      |
 heavy-loss     | 4 600 loss=80 crc=80                   | --min-recall 0.90
 other-network  | 5 180                                  | --other-net
 combined       | 6 1800 loss=10 crc=20 private=20 emerg=10 absolute=10 foreign=50 gap=900:12 reg=1 | --min-recall 0.98
+# Interoperability scenarios (research/26: requirement IDs in simulation/requirements.tsv)
+bcast-announce | 3 600 bcast=300                       |
+altmask-10pct  | 3 600 altmask=100                     | --min-recall 0.95
+altmask-all    | 3 600 altmask=1000                    | --other-net
+late-entry     | 3 600 late=60                         |
+no-pclear      | 3 600 noclear=60                      |
+interop-mix    | 7 1800 reg=1 bcast=100 foreign=100 absolute=20 late=20 noclear=20 private=20 emerg=10 loss=10 crc=20 | --min-recall 0.98

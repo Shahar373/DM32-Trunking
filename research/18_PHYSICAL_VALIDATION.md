@@ -62,7 +62,7 @@ repeater talk-around timing, a colour-code mismatch, weak signals.
 | Capacity Max / Capacity Plus interoperability | NOT VERIFIED | no such system tested (research/13) |
 | Endurance (1 h, 8 h) | NOT RUN | a short run-time baseline passed (§6); the long runs are research/19 R2-R3 |
 | Return to stock after the install | NOT RUN | the way back is prepared (route A) but not exercised |
-| AMBE+2 audio | NOT RUN | codec image prepared and checked offline; install route research/23, needs its own approval |
+| AMBE+2 audio | **VERIFIED (owner: tool, firmware-reported, observation)** | §8: codec dm32-049 installed and running, clear audio |
 
 ## 5. Why the firmware's "TX 0 ms" is not the RF proof
 
@@ -118,3 +118,33 @@ plus the 24 slot sectors: consistent with research/23 §2 (on the synthetic CI f
 padding is random). The run also found that `Test-Dm32CodecRuntime.ps1` expected `codec=none` where the radio reports
 `codec=absent`: fixed with the review of research/23 §7. Next: the RF measurement (both bands) and the `-Expect none`
 baseline with the corrected scripts, then the codec approval.
+
+## 8. Codec image installed and running (owner, 2026-12-03)
+
+The codec-merged image (SHA-256 `658c180f…3377b1`, CODEC_MANIFEST.txt) was installed with `Install-Dm32CodecImage.ps1`
+under its own written approval (research/23). RX-only is unchanged: the application sectors are the lab image's.
+
+| Item | Result | Kind |
+|---|---|---|
+| Codec install | 131/131 sectors written, 23 s (route A, `--keep-below 0x77000`) | T |
+| `Test-Dm32Progmem.ps1 -Against codec` (whole 1 MB) | PASS: identical to `expected_codec_progmem.bin` (bootloader, application, padding, slot) | T |
+| Firmware boot | PASS | T + O |
+| `version codec=` | `dm32-049` (the slot carved from the NRF-049 stock file, as CODEC_MANIFEST's codec-id) | F |
+| `dmr.codec` | 1 | F |
+| DMR conventional receive | 5 calls, 198 voice bursts, 594 voice frames (= 198 × 3), 0 lost, 0 concealed, 0 CRC errors | F |
+| Audio | clear, excellent DMR audio from the radio's own speaker | O |
+| Audio task free stack | 3,700 B (5,820 B without the codec: the codec path used 2,120 B more) | F |
+| RTOS heap least free | 4,960 B (unchanged from §6) | F |
+| Watchdog: longest idle gap | 284 ms (275 ms without the codec) | F |
+| Crash records | 0 | F |
+| Transmit counters reported by the firmware | 0 | F |
+
+So: **DMR voice decoding with the owner's NRF-049 AMBE+2 codec on the DM-32UV running RadioFoundry: VERIFIED (owner)**,
+the first time this codec profile ran on a radio as far as this project knows (upstream had no NRF-049 run, research/20).
+
+Still open: the **external RF measurement of the codec-enabled image** (research/23 §6 step 3; RF_MONITOR_PLAN.md,
+both bands): the "0" transmit counters are the firmware's own and do not show what the air saw. Endurance with the
+codec (1 h, 8 h). Tier III and Capacity Max are untouched by this result and stay **NOT VERIFIED**.
+
+**Stable baseline.** This installed state is the project's working baseline: `hardware/install-kit/BASELINE.md` lists
+the three images and their hashes; `tests/tools/test_baseline.py` fails if a manifest drifts from it.

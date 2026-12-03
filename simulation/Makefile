@@ -57,7 +57,7 @@ SOAK_SECONDS ?= 86400
 soak: $(OUT)/t3gen
 	$(MAKE) OUT=$(OUT)/asan SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined" $(OUT)/asan/t3sim
 	@mkdir -p $(OUT)/soak
-	$(OUT)/t3gen $(OUT)/soak 11 $(SOAK_SECONDS) loss=10 crc=20 private=20 emerg=10 absolute=10 foreign=50 gap=43200:12 reg=1
+	$(OUT)/t3gen $(OUT)/soak 11 $(SOAK_SECONDS) loss=10 crc=20 private=20 emerg=10 absolute=10 foreign=50 gap=43200:12 reg=1 bcast=50 late=10 noclear=10 altmask=5
 	$(OUT)/asan/t3sim $(OUT)/soak/manifest.txt --min-recall 0.98 --trace $(OUT)/soak/trace.jsonl
 
 clean:

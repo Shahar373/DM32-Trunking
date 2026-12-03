@@ -72,3 +72,15 @@ the audio task's figure is the one to watch: its static allowance (4,096 B for t
 
 A falling `tasks.heap_min_free` over hours means a leak; a `min_free` under 64 B on any task means stop and report the
 task name. The `ui` (276 B) and `start` (328 B) margins are the ones to watch.
+
+## 4. With the codec (owner, 2026-12-03; research/18 §8)
+
+| Reading | Without codec | With codec | Note |
+|---|---|---|---|
+| Audio task free stack (of 6,144 B) | 5,820 B | **3,700 B** | the codec path used **2,120 B** more; the static allowance of 4,096 B for `@hrc_codec` (§1) was an estimate, the measured need is about half. Audio task high-water about 2,444 B: 40 % of its stack |
+| RTOS heap least free | 4,960 B | 4,960 B | the codec allocates nothing from the RTOS heap |
+| Watchdog max idle gap | 275 ms | 284 ms | +9 ms with voice decoding: the CPU has headroom (a proxy; there is no load counter on this core) |
+| Crash records | 0 | 0 | |
+
+The 4,096 B allowance stays in the static check (it is upstream's and conservative); a measured 2,120 B on C-SKY is
+now the figure for planning (research/25).

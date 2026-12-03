@@ -21,6 +21,13 @@
 //   emerg=P     P % of the group calls are emergency calls
 //   absolute=P  P % of calls are granted with an absolute channel: an MBC (LPCN 0xFFF + CG_AP) off the fixed plan
 //   foreign=N   N per mille of the TSCC's Aloha slots carry a manufacturer-FID CSBK (FID 0x10) instead
+//   bcast=N     N per mille of the TSCC's Aloha slots carry a C_BCAST of the types the engine decodes but does not act
+//               on (Ann-WD_TSCC, CallTimer_Parms, Local_Time, Gen_Site_Params; table 7.53): it must stay camped
+//   altmask=N   N per mille of the TSCC's CSBKs (Aloha and grants) carry a CRC with a non-ETSI mask (0x0000): a model of
+//               a system whose masks differ from TS 102 361-1 B.3.12 (research/13 CMX-R08). At 1000 the engine must
+//               find no system at all: run it with t3sim --other-net
+//   late=P      P % of the group calls lose their first two grants (the radio first hears the late-entry repeats)
+//   noclear=P   P % of the payload channel's calls end without a P_CLEAR: the radio must return on TV_Inactive
 // Same seed and options, same files.
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,7 +54,7 @@ static const uint32_t tgs[] = { 9001001u, 9001002u, 9001003u };	// made-up talkg
 #define NTG	(sizeof(tgs) / sizeof(tgs[0]))
 
 static struct {
-	unsigned loss, crc, reg, priv, emerg, absolute, foreign;
+	unsigned loss, crc, reg, priv, emerg, absolute, foreign, bcast, altmask, late, noclear;
 	uint32_t gap_start, gap_len;	// ms
 } opt;
 
@@ -119,10 +126,18 @@ static void pdu(FILE *f, uint32_t ms, uint8_t slot, const char *dt, uint8_t d[T3
 	burst(f, ms, dt, slot, CC, d);
 }
 
+#define ALT_MASK	0x0000u		// not an ETSI mask (TS 102 361-1 B.3.12): what a CSBK with "alternate" masks would show
+static unsigned altered;
+
 static void csbk(FILE *f, uint32_t ms, uint8_t slot, const t3_csbk_t *p, bool may_corrupt)
 {
 	uint8_t d[T3_CSBK_BYTES];
-	if (!t3_csbk_build(p, T3_CRC_MASK_CSBK, d)) {
+	uint16_t mask = T3_CRC_MASK_CSBK;
+	if (may_corrupt && opt.altmask != 0 && irnd(1000) < opt.altmask) {
+		mask = ALT_MASK;
+		altered++;
+	}
+	if (!t3_csbk_build(p, mask, d)) {
 		fprintf(stderr, "t3gen: cannot build opcode %u\n", p->op);
 		exit(2);
 	}
@@ -136,6 +151,8 @@ typedef struct {
 	uint8_t slot;
 	uint32_t dst, src;
 	bool group, emergency, expect;
+	bool late;		// its first two grants are not sent
+	bool noclear;		// no P_CLEAR at its end
 } call_t;
 
 #define CALLS_MAX 32768
@@ -164,7 +181,9 @@ static bool option(const char *a)
 	unsigned s, d;
 	if (sscanf(a, "loss=%u", &opt.loss) == 1 || sscanf(a, "crc=%u", &opt.crc) == 1 || sscanf(a, "reg=%u", &opt.reg) == 1 ||
 	    sscanf(a, "private=%u", &opt.priv) == 1 || sscanf(a, "emerg=%u", &opt.emerg) == 1 ||
-	    sscanf(a, "absolute=%u", &opt.absolute) == 1 || sscanf(a, "foreign=%u", &opt.foreign) == 1) {
+	    sscanf(a, "absolute=%u", &opt.absolute) == 1 || sscanf(a, "foreign=%u", &opt.foreign) == 1 ||
+	    sscanf(a, "bcast=%u", &opt.bcast) == 1 || sscanf(a, "altmask=%u", &opt.altmask) == 1 ||
+	    sscanf(a, "late=%u", &opt.late) == 1 || sscanf(a, "noclear=%u", &opt.noclear) == 1) {
 		return true;
 	}
 	if (sscanf(a, "gap=%u:%u", &s, &d) == 2) {
@@ -223,6 +242,9 @@ int main(int argc, char **argv)
 		}
 		c->hz = c->lcn == T3_LPCN_ABSOLUTE ? ABS_RX_HZ : c->lcn == PAYLOAD_LCN ? pay.rx_hz : other.rx_hz;
 		t = c->end + 2000u + rnd(3000);
+		// own random stream: switching these on does not change the calls above
+		c->late = c->group && opt.late != 0 && irnd(100) < opt.late;
+		c->noclear = opt.noclear != 0 && irnd(100) < opt.noclear;
 	}
 
 	// The control channel: slot 1 every 60 ms. A call is granted at its start and again every 1020 ms while it lasts
@@ -248,7 +270,8 @@ int main(int argc, char **argv)
 				first++;	// calls are in time order and do not overlap: only the next few can be on
 			}
 			for (int i = first; i < ncalls && calls[i].start <= t; i++) {
-				if (t >= calls[i].start && t < calls[i].end && (t - calls[i].start) % 1020u == 0) {
+				if (t >= calls[i].start && t < calls[i].end && (t - calls[i].start) % 1020u == 0 &&
+				    !(calls[i].late && t < calls[i].start + 2040u)) {
 					g = &calls[i];
 				}
 			}
@@ -273,6 +296,19 @@ int main(int argc, char **argv)
 					}
 					mbc_next = g;
 				} else if (!silent) {
+					csbk(f, t, 1, &p, true);
+				}
+			} else if (opt.bcast != 0 && irnd(1000) < opt.bcast) {
+				// A broadcast of this system the engine decodes and does not act on (doc research/24)
+				static const uint8_t types[] = { T3_ANN_WD_TSCC, T3_ANN_CALL_TIMERS, T3_ANN_LOCAL_TIME, T3_ANN_GEN_SITE };
+				p.op = T3_OP_C_BCAST;
+				p.u.bcast.type = types[irnd(sizeof(types))];
+				p.u.bcast.parms1 = (uint16_t)irnd(1u << 14);
+				p.u.bcast.reg = opt.reg != 0;
+				p.u.bcast.backoff = BACKOFF;
+				p.u.bcast.syscode = syscode;
+				p.u.bcast.parms2 = p.u.bcast.type == T3_ANN_WD_TSCC ? TSCC_LCN : irnd(1u << 24);
+				if (!silent) {
 					csbk(f, t, 1, &p, true);
 				}
 			} else if (opt.foreign != 0 && irnd(1000) < opt.foreign) {
@@ -306,7 +342,7 @@ int main(int argc, char **argv)
 	for (int i = 0; i < ncalls; i++) {
 		call_t *c = &calls[i];
 		bool heard = false;
-		for (uint32_t t = c->start; t < c->end; t += 1020u) {
+		for (uint32_t t = c->start + (c->late ? 2040u : 0u); t < c->end; t += 1020u) {
 			bool blocked = opt.gap_len != 0 && t >= opt.gap_start && t < opt.gap_start + opt.gap_len + 2000u;
 			heard |= !blocked;
 		}
@@ -324,6 +360,9 @@ int main(int argc, char **argv)
 		uint32_t t = c->start + 120u, n = 0;
 		for (; t < c->end; t += 60, n++) {
 			burst(f, t, n % 6 == 0 ? "VOICE_A" : "VOICE", c->slot, CC, NULL);
+		}
+		if (c->noclear) {
+			continue;	// the payload channel just goes quiet: TV_Inactive must bring the radio back
 		}
 		t3_csbk_t p = { .lb = true, .op = T3_OP_P_CLEAR };
 		p.u.clear.lpcn = T3_LPCN_NULL;
@@ -386,7 +425,7 @@ int main(int argc, char **argv)
 		nexp += c->expect;
 	}
 	fclose(f);
-	printf("t3gen: %d calls (%d to follow) over %u s, syscode 0x%04x, TSCC %u Hz, %u records dropped, %u corrupted -> %s\n",
-	       ncalls, nexp, span / 1000u, syscode, tscc.rx_hz, dropped, corrupted, dir);
+	printf("t3gen: %d calls (%d to follow) over %u s, syscode 0x%04x, TSCC %u Hz, %u records dropped, %u corrupted, "
+	       "%u other-mask -> %s\n", ncalls, nexp, span / 1000u, syscode, tscc.rx_hz, dropped, corrupted, altered, dir);
 	return 0;
 }
