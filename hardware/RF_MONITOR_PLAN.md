@@ -28,7 +28,14 @@ at a distance. Keep the measurement inside the authorised site's rules.
 4. Radio on (lab image), idle receive: record baseline B. A receiver leaks its local oscillator: small, steady lines
    (typically tens of dB below the positive control) are expected and are not a transmission. Note them.
 
+Baseline A, the positive control and baseline B are recorded **for each span separately** (VHF and UHF):
+`Record-Dm32RfTest.ps1` asks for all six levels, and each attempt is judged against its own band's baseline B.
+
 ## 3. The attempts (each with a timestamp, `Record-Dm32RfTest.ps1` asks for each)
+
+Attempts 1-9 are done on **both** bands (a VHF channel with the VHF span, then a UHF channel with the UHF span): 7
+attempts per band, 14 in all (the script lists them as PTT 5 s FM, PTT 5 s DMR, SMS send, Emergency key, Radio check
+or call alert, PTT while receiving a DMR call, Power off and on twice). Attempt 10 only with `-Tier3Band`.
 
 | # | Attempt | Mode / channel |
 |---|---|---|
@@ -53,6 +60,12 @@ the span; the radio's screen (refusal shown?); after the set, `rfoundry_debug.py
 - **Stop at once** (radio off with the knob, then `Restore-Dm32Stock.ps1`): any carrier at or near the channel
   frequency during an attempt, any line that appears only during attempts, any firmware TX counter above 0.
 - Record traces as images and CSV, the instrument, its settings, distances and attenuation, in the private lab log.
+
+- **Verdict** (`tools/dm32-rf-verdict.py`, run by the script; fail closed): every level a finite number in
+  -200..+30 dBm; each band's control ≥ 30 dB above its baseline A and baseline B below the control; all 14 attempts
+  present and within 10 dB of their band's baseline B; the firmware's diag after the set with the transmit timer,
+  `tx`, `rf` and `ok` all present and 0. Anything missing is a FAIL. Re-judge a saved run without the radio:
+  `Record-Dm32RfTest.ps1 -FromCsv <csv> -FromLog <log>`.
 
 ## 5. What it shows
 

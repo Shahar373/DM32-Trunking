@@ -98,3 +98,23 @@ presses, not a link fault; `uo 0` and the clean debug-link traffic agree. **Stat
 confirmed**: `Test-Dm32CodecRuntime.ps1 -PttUe` reads `ue`, asks for three PTT presses and reads it again (+3 expected).
 
 Endurance (1 h, 8 h): still NOT RUN. External RF measurement: still NOT RUN.
+
+## 7. Codec install, offline on the owner's Windows PC (owner, 2026-12-03, commit `7bb9443`)
+
+Kind T (owner-reported, run on the owner's PC with the owner's files). **Nothing was written to the radio.**
+
+| Step | Result |
+|---|---|
+| `Test-Dm32Tools.ps1` | PASS |
+| Codec-merged image SHA-256 against CODEC_MANIFEST.txt | PASS |
+| `Test-Dm32CodecReady.ps1`: every technical check | PASS; the only missing item is `FLASH-APPROVAL-CODEC.txt` (expected) |
+| Rehearsals a-f (install, interrupted install + rerun, refusal over stock, RX-only recovery, return to stock, reinstall) | all six PASS |
+| Expected program flash after the codec install, and after the RX-only recovery | generated |
+| Sectors the codec install would write | 131, all at or above 0x77000 |
+| Bootloader and application sectors | unchanged in every rehearsal |
+
+131 = 107 sectors of stock leftovers made 0xFF (0x77000..0xE1FFF; the rest of the padding already 0xFF in this flash)
+plus the 24 slot sectors: consistent with research/23 §2 (on the synthetic CI flash the count differs because its
+padding is random). The run also found that `Test-Dm32CodecRuntime.ps1` expected `codec=none` where the radio reports
+`codec=absent`: fixed with the review of research/23 §7. Next: the RF measurement (both bands) and the `-Expect none`
+baseline with the corrected scripts, then the codec approval.

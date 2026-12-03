@@ -11,6 +11,7 @@ codec-code-len: 83456
 codec-tables-sha256: 10684c33e3cc8238376e455fd96b1c15a863a864420dbbaa4589803c4eb0b0e1
 codec-tables-len: 12152
 codec-profile: dm32-nrf-049 (upstream tools/rfoundry/rfoundry/codec_maps/dm32/dm32-nrf-049.json, stock tag 49)
+codec-id: dm32-049 (what version codec= and diag "codec 049" report with this slot: upstream platform/hrc7000/vocoder.c profile())
 keep-below: 0x77000 (the codec install may write only 0x77000..0x100000; the application sectors stay as installed)
 # The RX-only recovery image: the lab image padded with 0xFF to the end of the application area (0xF4000 bytes). Made
 # by dm32-codec-prep.py from the MANIFEST.txt image; writing it erases the codec slot and the padding, and leaves the

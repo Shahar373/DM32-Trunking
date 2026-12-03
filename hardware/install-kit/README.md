@@ -135,6 +135,8 @@ rf-before: C:\dm32\logs\<the Record-Dm32RfTest log>
 runtime-before: C:\dm32\logs\<the Test-Dm32CodecRuntime -Expect none log>
 ```
 
-`rf-before` must end in `RESULT: all N attempts PASS against an instrument`. Stop rules: as above; after the codec
+`rf-before` must be a log of the current `Record-Dm32RfTest.ps1` with `RESULT: all 14 attempts PASS against an instrument
+(VHF and UHF; ...; firmware TX counters 0)` (an older one-band log is refused); `runtime-before` a log with
+`RESULT: all checks PASS (-Expect none, codec=absent; ...` (research/23 §7). Stop rules: as above; after the codec
 install, any failure of research/23 §6 → radio off, `Restore-Dm32RxOnly.ps1`, `Test-Dm32Progmem.ps1 -Against recovery`
 (or `Restore-Dm32Stock.ps1` and `-Against backup`).

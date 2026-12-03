@@ -77,10 +77,14 @@ function Test-Dm32CodecApproval($p, [string]$Sha) {
 	$kv = Read-Dm32ApprovalKv $p.CodecApproval
 	$rf = $kv['rf-before']
 	if (-not (Test-Path $rf)) { return "rf-before: no file $rf" }
-	if (-not (Select-String -Quiet -Pattern 'RESULT: all \d+ attempts PASS against an instrument' $rf)) {
-		return "rf-before: $rf does not end in an all-PASS RF measurement (Record-Dm32RfTest.ps1)"
+	if (-not (Select-String -Quiet -Pattern '^RESULT: all \d+ attempts PASS against an instrument \(VHF and UHF; positive control VHF [\d.]+ dB, UHF [\d.]+ dB; firmware TX counters 0\)' $rf)) {
+		return "rf-before: $rf is not an all-PASS RF measurement of both bands with their positive controls and the firmware TX counters (Record-Dm32RfTest.ps1, this version)"
 	}
-	if (-not (Test-Path $kv['runtime-before'])) { return "runtime-before: no file $($kv['runtime-before'])" }
+	$rt = $kv['runtime-before']
+	if (-not (Test-Path $rt)) { return "runtime-before: no file $rt" }
+	if (-not (Select-String -Quiet -Pattern '^RESULT: all checks PASS \(-Expect none, codec=absent;' $rt)) {
+		return "runtime-before: $rt is not a PASS baseline of Test-Dm32CodecRuntime.ps1 -Expect none (codec=absent)"
+	}
 	return ''
 }
 

@@ -17,7 +17,7 @@ These are in `hardware/install-kit/CODEC_MANIFEST.txt` (hashes and sizes only; t
 ## 2. The two routes compared
 
 What the radio holds now (`Test-Dm32Progmem -Against installed`, research/18): the backup with the lab image at
-0xC000..0x77000; above 0x77000 the stock application's leftover bytes up to 0xE7xxx, then 0xFF.
+0xC000..0x77000; above 0x77000 the stock application's leftover bytes up to 0xE14EB (the stock image is 873,708 B), then 0xFF. Over this flash the codec install writes 131 sectors: 107 of leftovers made 0xFF and the 24 slot sectors (the owner's rehearsal, research/18 §7).
 
 | | A. Whole merged image through `write_image` (chosen) | B. The slot alone (0xE8000..0x100000) |
 |---|---|---|
@@ -80,15 +80,20 @@ rf-before: C:\dm32\logs\<time>-rf-test.log
 runtime-before: C:\dm32\logs\<time>-codec-runtime-none.log
 ```
 
-`rf-before` must be a `Record-Dm32RfTest.ps1` log ending in "RESULT: all N attempts PASS against an instrument" (the
-external RF measurement of the installed lab image, gate G4.2); `runtime-before` the baseline of
-`Test-Dm32CodecRuntime.ps1 -Expect none`.
+`rf-before` must be a log of the current `Record-Dm32RfTest.ps1` with the line "RESULT: all 14 attempts PASS against an
+instrument (VHF and UHF; positive control VHF … dB, UHF … dB; firmware TX counters 0)": the external RF measurement of
+the installed lab image (gate G4.2) with each band's own baselines and positive control, every attempt on both bands,
+and the firmware's TX counters after the set, judged fail-closed by `tools/dm32-rf-verdict.py` (§7). An older one-band
+log is refused. `runtime-before` must be a PASS log of `Test-Dm32CodecRuntime.ps1 -Expect none` ("RESULT: all checks
+PASS (-Expect none, codec=absent; …").
 
 ## 6. After the install (the radio OFF first)
 
 1. `Test-Dm32Progmem.ps1 -Against codec`: identical, whole 1 MB.
 2. Power on with the RF monitor running. `Test-Dm32CodecRuntime.ps1 -Expect codec -PttUe` during a conventional DMR
-   call: `codec=` names the profile, `dmr.codec=1`; voice heard; `call.tx_calls 0`, diag `tx 0ms`, `t3.sent 0`;
+   call: `codec=dm32-049` (CODEC_MANIFEST's `codec-id`), `dmr.codec=1`, diag `codec 049`, a call received and voice
+   frames counted; voice heard; every transmit indicator 0 (diag `tx 0ms`, `tx0 rf0`, `ok0`; `call.tx_calls`,
+   `voice.tx_frames`, `t3.sent`);
    every task ≥ 64 B, audio task ≥ 512 B, heap least free ≥ 2,048 B, watchdog gap ≤ 1,000 ms, `crash.valid 0`, `uo 0`;
    `ue` explained by the PTT presses.
 3. `Record-Dm32RfTest.ps1` again, all attempts (with the codec present, DMR PTT is no longer refused for "no codec"
@@ -96,3 +101,25 @@ external RF measurement of the installed lab image, gate G4.2); `runtime-before`
 4. `Measure-Dm32Runtime.ps1 -Repeat 6 -IntervalSeconds 600` with DMR voice (1 h), then 8 h.
 
 Stop at any FAIL: radio off; `Restore-Dm32RxOnly.ps1` (or `Restore-Dm32Stock.ps1`).
+
+## 7. Corrections after the owner's Windows run (2026-12-03, commit `7bb9443`)
+
+The owner's Windows run passed every offline step (research/18 §7). It showed one defect, and the review that followed
+found more. All are fixed in the scripts and in two Python verdict tools with tests:
+
+| Defect | Fix |
+|---|---|
+| `Test-Dm32CodecRuntime -Expect none` wanted `codec=none`; the lab image reports **`codec=absent`**. Upstream (debuglink.md 3.1): `absent` = the board has a vocoder and the slot check failed (no codec); `none` = built without DMR | no codec: only `absent` passes (`none` fails: not the lab image). Codec: only the exact `codec-id` `dm32-049` passes; `absent`, `none`, `present`, `dm32-unknown`, another tag or a missing value fail. diag `codec none` / `codec 049` (the board's own slot tag) must agree |
+| a missing reading could pass (`-not $codecId`, `t3.sent` absent) | `tools/dm32-codec-runtime.py`: 22 required readings, each FAIL when missing; a missing command output FAILs |
+| transmit indicators: only the radio timer and `call.tx_calls` | also diag `tx<N> rf<N>` (DMR bursts sent, RF TX interrupts) and `ok<N>` (TX done), `voice.tx_frames`, `call.tx_alias_lcs`, `call.tx_gps_lcs`, `t3.tx_built`, `t3.sent`, `t3.ra_tries`, `t3.last_tx_age_ms`; with the codec a received call is required (the audio test) |
+| the `ue` check only printed the change | PASS only for +1..+6 over three presses, every transmit indicator 0 after them |
+| RF: one baseline A, one positive control, one baseline B for both spans (the plan wants each span) | per band: baseline A, positive control (≥ 30 dB above A), baseline B (below the control) |
+| RF: SMS, emergency, radio check, talk-back, power cycle on one band only | every attempt on VHF and on UHF: 14 |
+| RF: `-Infinity` was accepted and passed; `NaN` and blanks were not checked by the verdict | levels must be finite, -200..+30 dBm, in the script and again in `tools/dm32-rf-verdict.py`; a missing level, set-up row, attempt or band FAILs |
+| RF: the firmware's diag after the set was logged, never judged | radio timer, `tx`, `rf`, `ok` must be present and 0 |
+| the codec approval accepted any "all N attempts PASS" line and any runtime file | it needs the complete two-band RF line above and the PASS `-Expect none` baseline line |
+
+Both scripts gained an offline mode (`-FromLog`; `-FromCsv -FromLog`) that re-judges a saved run without a radio.
+Tests: `tests/tools/test_codec_runtime.py`, `test_rf_verdict.py` on fixtures in the device's output format (the
+firmware's own format strings with the owner-reported values, `codec=absent` included; not a verbatim capture), and
+`tests/windows/Invoke-PsKitTests.ps1`, run under Windows PowerShell 5.1 by the CI job `windows-ps`.

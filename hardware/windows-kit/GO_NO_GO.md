@@ -98,8 +98,8 @@ The next actions are in [NEXT_STEPS.md](NEXT_STEPS.md).
 |---|---|---|---|
 | G5.1 | Codec-merged image | SHA-256 `658c180f…3377b1` (CODEC_MANIFEST.txt), `dm32-codec-check.py` PASS | any other hash, any FAIL |
 | G5.2 | The radio holds the lab image | `Test-Dm32Progmem.ps1 -Against installed` identical | differs: restore first |
-| G5.3 | RF before (G4.2) | `Record-Dm32RfTest.ps1`: all attempts PASS against an instrument | not run, or any FAIL |
-| G5.4 | Run-time baseline | `Test-Dm32CodecRuntime.ps1 -Expect none -PttUe` PASS; `ue` rises by the PTT presses | FAIL, or `ue` unexplained |
+| G5.3 | RF before (G4.2) | `Record-Dm32RfTest.ps1` (current version): `all 14 attempts PASS ... (VHF and UHF; ...; firmware TX counters 0)` | not run, one band only, or any FAIL |
+| G5.4 | Run-time baseline | `Test-Dm32CodecRuntime.ps1 -Expect none -PttUe`: `RESULT: all checks PASS (-Expect none, codec=absent; ...` (ue +1..+6 over three presses) | FAIL, a missing reading, or `ue` unexplained |
 | G5.5 | Offline prep | `Test-Dm32CodecReady.ps1`: READY (rehearsals a-f PASS, expected files written) | anything else |
 | G5.6 | Codec approval | `FLASH-APPROVAL-CODEC.txt` (install-kit README), naming G5.3's and G5.4's logs | missing, old, other SHA-256 |
 | G5.7 | Way back | `rx-only-recovery.bin` and `app_from_dump.bin` present (G5.5 checks them) | missing |

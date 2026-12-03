@@ -23,6 +23,23 @@ jobs:
       - run: make test-tools   # the offline tools (backup verifier, install prep, stubtool front end, Tier III lab/watch, codec check), synthetic files only
       - run: make sim          # ETSI vectors, upstream's replay test, the scenario suite (research/11, 12)
       - run: make sim-soak     # 24 simulated hours, every impairment, ASan + UBSan (research/12)
+  windows-ps:
+    # The Windows kits under Windows PowerShell 5.1 (the lab PC's shell): parsed by PowerShell itself, the guards, and
+    # the runtime and RF verdicts end to end in their offline modes. No serial port, no radio.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - shell: powershell
+        run: py -3 --version; $PSVersionTable.PSVersion
+      - shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\Invoke-PsKitTests.ps1
+      - shell: powershell
+        run: py -3 -m unittest -v tests.tools.test_codec_runtime tests.tools.test_rf_verdict tests.tools.test_ps_kit
   firmware:
     if: github.event_name == 'workflow_dispatch' && inputs.firmware
     runs-on: ubuntu-24.04

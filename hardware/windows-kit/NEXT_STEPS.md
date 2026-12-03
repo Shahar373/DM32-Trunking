@@ -1,4 +1,4 @@
-# Next steps (updated 2026-12-03, phase 6)
+# Next steps (updated 2026-12-03, phase 6, after the Windows offline run)
 
 Where things stand (owner-reported, logs private): the tools, both backups, their offline checks, the stock file and
 the restore dry run all PASS (GO_NO_GO.md status table). **Nothing has been written to the radio.** The next work is
@@ -11,8 +11,10 @@ The run-time baseline passed (research/18 §6). Each step in its own session, lo
 Steps 1-5 write nothing; step 7 writes and needs the codec approval (GO_NO_GO.md G5).
 
 1. `git -C C:\dm32\DM32-Trunking pull`, then `cd C:\dm32\DM32-Trunking\hardware\windows-kit; .\Test-Dm32Tools.ps1`.
-2. RF before (G4.2 / G5.3): `.\Record-Dm32RfTest.ps1 -Port COM4` (RF_MONITOR_PLAN.md set-up). Every attempt PASS.
-3. Baseline and `ue`: `.\Test-Dm32CodecRuntime.ps1 -Port COM4 -Expect none -PttUe` (press PTT three times when asked).
+2. RF before (G4.2 / G5.3): `.\Record-Dm32RfTest.ps1 -Port COM4` (RF_MONITOR_PLAN.md set-up): baselines and positive
+   control for VHF and for UHF, 14 attempts. RESULT line with `(VHF and UHF; ...)`.
+3. Baseline and `ue`: `.\Test-Dm32CodecRuntime.ps1 -Port COM4 -Expect none -PttUe` (press PTT three times when asked):
+   `codec=absent` passes now (research/23 §7). An earlier log can be re-judged without the radio: `-FromLog <log>`.
 4. Copy the merged image: `Copy-Item <your merge output> C:\dm32\fw\rfoundry_dm32_rx-only-lab_codec.bin`, then
    `(Get-FileHash C:\dm32\fw\rfoundry_dm32_rx-only-lab_codec.bin -Algorithm SHA256).Hash` = CODEC_MANIFEST's.
 5. `cd ..\install-kit; .\Test-Dm32CodecReady.ps1`: READY except the approval.
