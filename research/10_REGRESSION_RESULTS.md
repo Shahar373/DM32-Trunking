@@ -250,3 +250,9 @@ Run in this container at commit `d73409b`; upstream pin `a8941a69`, clean.
 
 The codec install, the RX-only recovery and the PowerShell scripts did NOT run on the radio or under PowerShell
 (no PowerShell in this container; the scripts are checked statically by `test_ps_kit.py` only).
+
+CI on `d73409b` failed in `make test-tools` (4 tests), which passed here: (1) `test_ps_kit` read the `.ps1` files with
+CRLF line ends (CI checks them out as `.gitattributes` says) and looked for LF; (2) without a built lab image the codec
+tests use a stand-in whose board name was not a C string, so upstream's `image_board_check` rightly refused it as
+another radio's. Both were test defects, not tool defects; fixed, and `make test-tools` rerun here both with the real
+lab image (106 OK) and without it (106 OK, 2 skipped, as on CI).

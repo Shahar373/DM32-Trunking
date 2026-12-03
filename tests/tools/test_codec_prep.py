@@ -45,8 +45,9 @@ def lab_image():
     if os.path.exists(LAB):
         with open(LAB, "rb") as f:
             return f.read()
-    r = random.Random(3)          # a stand-in: RadioFoundry's start word, then random bytes
-    return bytes.fromhex("80c02070") + b"RadioFoundry DM-32UV" + bytes(r.randrange(256) for _ in range(300_000))
+    r = random.Random(3)          # a stand-in: RadioFoundry's start word, its board name as a C string (upstream's
+    # image_board_check looks for "DM-32UV\0"), then random bytes
+    return bytes.fromhex("80c02070") + b"RadioFoundry\0DM-32UV\0" + bytes(r.randrange(256) for _ in range(300_000))
 
 
 def make_world():

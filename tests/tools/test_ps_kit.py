@@ -16,7 +16,7 @@ SCRIPTS = sorted(f for k in KITS for f in glob.glob(os.path.join(k, "*.ps1")))
 
 def read(f):
     with open(f, "rb") as h:
-        return h.read().decode("ascii")
+        return h.read().decode("ascii").replace("\r\n", "\n")     # *.ps1 are checked out CRLF (.gitattributes)
 
 
 def strip_code(src):
