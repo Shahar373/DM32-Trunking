@@ -25,5 +25,11 @@ for f in subprocess.check_output(["git", "ls-files", "*.md"], text=True).split()
             print(f"{f}: broken link {t}", file=sys.stderr); bad = 1
 sys.exit(bad)
 PY
+# The Windows lab kit only reads: outside its guard (Dm32Kit.ps1) no script line that is not a comment may name a write,
+# erase, firmware load or a debug-link command that changes the radio (hardware/windows-kit/README.md)
+bad=$(git ls-files 'hardware/windows-kit/*.ps1' | grep -v 'Dm32Kit\.ps1$' | xargs -r grep -n -E -i \
+	-e "'--(write|erase|flash|boot|rfoundry-enter|attach|yes)" -e "'(claim|clear|detour)'" -e "serial_loader[^#]*--stock'[^#]*$" \
+	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[ -z "$bad" ] || { echo "a lab-kit script names a write (the kit must only read):" >&2; echo "$bad" >&2; fail=1; }
 [ $fail -eq 0 ] && echo "repo: ok"
 exit $fail

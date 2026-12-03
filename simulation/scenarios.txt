@@ -1,0 +1,15 @@
+# Simulation scenarios for simulation/suite.sh: name | t3gen seed seconds options | t3sim options
+# Every one runs the unmodified engine as a listen-only radio and checks it against the site's ground truth.
+clean          | 1 180                                  |
+clean-long     | 2 600                                  |
+loss-2pct      | 3 600 loss=20                          | --min-recall 0.98
+crc-5pct       | 3 600 crc=50                           |
+tscc-gap-12s   | 3 600 gap=200:12                       |
+reg-required   | 3 600 reg=1                            |
+private        | 3 600 private=40                       |
+emergency      | 3 600 emerg=30                         |
+absolute-mbc   | 3 600 absolute=30                      |
+foreign-fid    | 3 600 foreign=200                      |
+heavy-loss     | 4 600 loss=80 crc=80                   | --min-recall 0.90
+other-network  | 5 180                                  | --other-net
+combined       | 6 1800 loss=10 crc=20 private=20 emerg=10 absolute=10 foreign=50 gap=900:12 reg=1 | --min-recall 0.98

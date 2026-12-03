@@ -94,7 +94,7 @@ tool may be run in this session.
 **2c. Chip identity (owner go-ahead).** Radio off, cable in:
 
 ```powershell
-py C:\dm32\RadioFoundry\stub\stubtool.py COM5 --board dm32 --slow-cable --probe
+py C:\dm32\RadioFoundry\stub\stubtool.py COM5 --slow-cable --probe
 ```
 
 Switch the radio on when asked. The boot ROM loads the stub into RAM, and the tool prints the JEDEC IDs of both
@@ -113,14 +113,22 @@ mkdir C:\dm32\backup\read1
 ```
 
 ```powershell
-py C:\dm32\RadioFoundry\stub\stubtool.py COM5 --board dm32 --slow-cable --progmem C:\dm32\backup\read1\progmem.bin --q128 C:\dm32\backup\read1\q128.bin
+py C:\dm32\RadioFoundry\stub\stubtool.py COM5 --slow-cable --progmem C:\dm32\backup\read1\progmem.bin --q128 C:\dm32\backup\read1\q128.bin
 ```
 
-- Switch the radio on when asked. The screen stays blank and the LED blinks yellow while it reads.
+- Or run `hardware\windows-kit\Backup-Dm32.ps1 -Port COM5 -Read 1`, which runs exactly this command, refuses any write
+  flag, never overwrites a backup, and logs the SHA-256 of each file.
+- Switch the radio on when asked. The screen stays blank while it reads. Without `--board` the LED does not blink
+  (`stub/USER-GUIDE.md`).
 - Upstream's timing: the program flash takes about 1 minute, the data flash a few minutes (`stub/USER-GUIDE.md`).
 - Done means three green flashes and a SHA-256 printed for each file. Switch off, then on: the radio starts normally.
-- `--board dm32` makes the tool check the pins and refuse any write. Upstream marks the stub as `tested = true` on this
-  board (`boards/dm32/board.toml [flash.stub]`).
+- **`--board` is left out on purpose.** Upstream: "`--board` names the radio … so the tool sets up the right pins and
+  checks them before it writes anything. Without it a backup still works, but writing is refused"
+  (`stub/USER-GUIDE.md:25-26`). (An earlier version of this guide said the opposite; corrected 2026-12-03.) Add
+  `--board dm32` only to see the LED show progress.
+- Upstream marks the boot-ROM stub route `tested = true` on this board (`boards/dm32/board.toml:87`), but
+  `stub/README.md:187-189` and `hardware-dm32.md:1777-1778` say the power-on load of the universal stub "has not yet
+  run". Two identical reads (below) are what show that it worked here.
 
 **Second, independent read.** Power-cycle, then run the same command into `C:\dm32\backup\read2\`. Two reads that match
 rule out a transfer error. Optional third check without moving data: `--verify-progmem FILE` and `--verify-q128 FILE`
@@ -146,7 +154,7 @@ Keep `cal_page.bin` with the full dumps. Optional independent read of the page a
 (0x005000 here as an example):
 
 ```powershell
-py C:\dm32\RadioFoundry\stub\stubtool.py COM5 --board dm32 --slow-cable --q128 C:\dm32\backup\cal_read.bin --q128-range 0x5000:0x6000
+py C:\dm32\RadioFoundry\stub\stubtool.py COM5 --slow-cable --q128 C:\dm32\backup\cal_read.bin --q128-range 0x5000:0x6000
 ```
 
 ## 5. Verify the backups (offline)
@@ -175,10 +183,10 @@ the calibration. `.gitignore` and `tools/check-repo.sh` block `*.bin`.
 |---|---|---|
 | Stock file | download `DM32_NRF_049_20251017.bin` from Baofeng's official site; `Get-FileHash` must give `aff6b4dc09dcce45847173defba26e94157cc628af86826e21e5af227bdc52dd` | to do |
 | Wrong file risk | do **not** plan a restore with the generic `DM32.01.01.049.bin` that upstream's manuals name: on an unknown RF section it may leave the receiver dead (`hardware-dm32.md` 8.10) | rule |
-| Restore plan check | `py tools\serial_loader.py --stock C:\dm32\stock\DM32_NRF_049_20251017.bin --dry-run`: checks the file and prints the plan, touches nothing | to do once the file is on hand |
+| Restore plan check | `py tools\serial_loader.py --stock C:\dm32\stock\DM32_NRF_049_20251017.bin --dry-run`: checks the file's **structure** (header, size, blank start) and prints the plan, touches nothing. It does **not** check the SHA-256 or which build it is (`serial_loader.py:148-180`): the generic 049 file would pass. `windows-kit\Test-Dm32RestorePlan.ps1` adds the SHA-256 check and the comparison with the dump | to do once the file is on hand |
 | Program flash restore routes (future, written decision first) | (1) Baofeng's own updater; (2) `serial_loader.py --stock`, which upstream calls untested on a radio; (3) upstream's web installer **Restore** with a whole program-memory dump, which never touches the bootloader | documented, not run |
 | Recovery if the application does not boot | update mode (PTT + SK1) still works. The boot ROM path (13.3) is independent of the Baofeng bootloader | documented |
-| Data flash | no restore tool for the DM-32UV. Upstream's installers never write the protected ranges (`board.toml [[flash.protect]]`). The backup is the record | known limit |
+| Data flash | no restore tool for the DM-32UV (details: `windows-kit/DATA_FLASH_RESTORE_LIMITS.md`). Upstream's installers never write the protected ranges (`board.toml [[flash.protect]]`). The backup is the record | known limit |
 
 The update loader erases the whole application area, codec slot included, before it writes (`hardware-dm32.md` 13.2).
 A program-flash restore therefore always writes the full stock image.

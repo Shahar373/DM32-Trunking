@@ -86,14 +86,13 @@ grant was ever sent. Aligning call times to frames fixed it. That is a fault in 
 - No vendor firmware, codec or device backup is part of the simulation. Voice content is not modelled: voice bursts
   carry only their type, slot and colour code.
 
-## 5. Next steps (not done in this phase)
+## 5. Next steps
 
-| Step | Purpose |
-|---|---|
-| Scenario options in `t3gen`: registration required, C_BCAST (channel frequencies, adjacent sites, Vote Now), C_MOVE, MBC grants with CG_AP, CRC errors, gaps longer than T_Nosig, a second TSCC | cover the engine's other receive paths with ground truth |
-| An event trace (JSON lines of engine state and actions per record), compared with `calls.tsv` | per-call accuracy, not only counts |
-| The same sites through the radio core (`radio_sm` + simulated modem, as `tests/rxonly` does) | the whole receive path, including the UI's view, with `RFOUNDRY_LAB_NO_RF=1` |
-| Replay of an authorised lab recording | ROADMAP 2.2. The step that can move doc 04 rows to VERIFIED |
+Done in the next phase ([research/12](12_TIER3_VALIDATION.md)): scenario options in `t3gen` (registration, CRC errors,
+loss, TSCC gaps, private and emergency calls, MBC grants with CG_AP, foreign FIDs), `t3sim` with an event trace against
+`calls.tsv`, a 24 h soak, independent ETSI vectors, and the same sites through the radio core (`tests/simcore`). Still
+open: C_BCAST (adjacent sites, Vote Now), C_MOVE and a second TSCC in `t3gen`, and the replay of an authorised lab
+recording (ROADMAP 2.2), the step that can move doc 04 rows to VERIFIED.
 
 ## 6. Status
 

@@ -1,0 +1,541 @@
+# Independent DMR Tier III vectors from the ETSI text (simulation/vectors/etsi_vectors.py).
+# Generated; do not edit. kind hex key=value ...
+csbk 990000000000000000000ff6 op=25 crcmask=a5a5 tsccas=0 sitesync=0 version=0 offset=0 active=0 mask=0 svc=0 nrand=0 reg=0 backoff=0 syscode=0 ms=0
+csbk 99007fffffffffffffff5496 op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=7 offset=1 active=1 mask=31 svc=3 nrand=15 reg=1 backoff=15 syscode=65535 ms=16777215
+csbk 99002900c64a8f0000004056 op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=2 offset=0 active=1 mask=0 svc=0 nrand=6 reg=0 backoff=6 syscode=19087 ms=0
+csbk 99003a6abc9dffd656e4ea99 op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=6 offset=1 active=0 mask=13 svc=1 nrand=5 reg=1 backoff=12 syscode=40447 ms=14046948
+csbk 99002708afcecc9a9e05d03f op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=1 offset=1 active=1 mask=1 svc=0 nrand=5 reg=0 backoff=15 syscode=52940 ms=10132997
+csbk 99006ca7e6e70c0e64b8a0bd op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=3 offset=0 active=0 mask=20 svc=3 nrand=15 reg=0 backoff=6 syscode=59148 ms=943288
+csbk 99004e5047a81bb99b865731 op=25 crcmask=a5a5 tsccas=1 sitesync=0 version=3 offset=1 active=0 mask=10 svc=0 nrand=2 reg=0 backoff=7 syscode=43035 ms=12163974
+csbk 99005c8cc498b2818157a2e9 op=25 crcmask=a5a5 tsccas=1 sitesync=0 version=7 offset=0 active=0 mask=17 svc=2 nrand=6 reg=0 backoff=4 syscode=39090 ms=8487255
+csbk 99000c5ce53a0e8dd82fb696 op=25 crcmask=a5a5 tsccas=0 sitesync=0 version=3 offset=0 active=0 mask=11 svc=2 nrand=7 reg=0 backoff=5 syscode=14862 ms=9295919
+csbk 990029c59b400941f4614423 op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=2 offset=0 active=1 mask=24 svc=2 nrand=12 reg=1 backoff=11 syscode=16393 ms=4322401
+csbk 99007d0d3bc0e609a3df935f op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=7 offset=0 active=1 mask=1 svc=2 nrand=9 reg=1 backoff=11 syscode=49382 ms=631775
+csbk 9900654ff433dbe38af0bce5 op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=1 offset=0 active=1 mask=9 svc=3 nrand=15 reg=1 backoff=4 syscode=13275 ms=14912240
+csbk 990037bcd3ed60c5e0dba07e op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=5 offset=1 active=1 mask=23 svc=2 nrand=6 reg=1 backoff=3 syscode=60768 ms=12968155
+csbk 99002d8c6401d68f6a29e1db op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=3 offset=0 active=1 mask=17 svc=2 nrand=3 reg=0 backoff=4 syscode=470 ms=9398825
+csbk 99006b71739fd2cbbd324dc3 op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=2 offset=1 active=1 mask=14 svc=0 nrand=11 reg=1 backoff=3 syscode=40914 ms=13352242
+csbk 99000999f92e68c0adef62f6 op=25 crcmask=a5a5 tsccas=0 sitesync=0 version=2 offset=0 active=1 mask=19 svc=0 nrand=15 reg=1 backoff=9 syscode=11880 ms=12627439
+csbk 99000e7d6d22238945d5c258 op=25 crcmask=a5a5 tsccas=0 sitesync=0 version=3 offset=1 active=0 mask=15 svc=2 nrand=11 reg=0 backoff=13 syscode=8739 ms=8996309
+csbk 99002a2e412e5afd6745677f op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=2 offset=1 active=0 mask=5 svc=3 nrand=2 reg=0 backoff=1 syscode=11866 ms=16607045
+csbk 99007cbe55f3c1d109a9854f op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=7 offset=0 active=0 mask=23 svc=3 nrand=2 reg=1 backoff=5 syscode=62401 ms=13699497
+csbk 990012be967093f53efb0ed4 op=25 crcmask=a5a5 tsccas=0 sitesync=0 version=4 offset=1 active=0 mask=23 svc=3 nrand=4 reg=1 backoff=6 syscode=28819 ms=16072443
+csbk 990060a00f940cfcebc4a14f op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=0 offset=0 active=0 mask=20 svc=0 nrand=0 reg=0 backoff=15 syscode=37900 ms=16575428
+csbk 990035857f7d033f820710fc op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=5 offset=0 active=1 mask=16 svc=2 nrand=11 reg=1 backoff=15 syscode=32003 ms=4162055
+csbk 99006f795e2b6760e751b038 op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=3 offset=1 active=1 mask=15 svc=0 nrand=10 reg=1 backoff=14 syscode=11111 ms=6350673
+csbk 990073aa319277d72ef430c5 op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=4 offset=1 active=1 mask=21 svc=1 nrand=1 reg=1 backoff=1 syscode=37495 ms=14102260
+csbk 99006c8aa9261974ff4bb1fd op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=3 offset=0 active=0 mask=17 svc=1 nrand=5 reg=0 backoff=9 syscode=9753 ms=7667531
+csbk 990052471ef1d135317478e9 op=25 crcmask=a5a5 tsccas=1 sitesync=0 version=4 offset=1 active=0 mask=8 svc=3 nrand=8 reg=1 backoff=14 syscode=61905 ms=3486068
+csbk 990044a32f875b7d62a43792 op=25 crcmask=a5a5 tsccas=1 sitesync=0 version=1 offset=0 active=0 mask=20 svc=1 nrand=9 reg=0 backoff=15 syscode=34651 ms=8217252
+csbk 9900205d142d987e2acb40b7 op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=0 offset=0 active=0 mask=11 svc=2 nrand=8 reg=1 backoff=4 syscode=11672 ms=8268491
+csbk 99003a8a0d1a181cc3754905 op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=6 offset=1 active=0 mask=17 svc=1 nrand=0 reg=0 backoff=13 syscode=6680 ms=1885045
+csbk 9900475978753c0915944b9b op=25 crcmask=a5a5 tsccas=1 sitesync=0 version=1 offset=1 active=1 mask=11 svc=0 nrand=11 reg=1 backoff=8 syscode=30012 ms=595348
+csbk 99007c2bba1ad542058d6c95 op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=7 offset=0 active=0 mask=5 svc=1 nrand=13 reg=1 backoff=10 syscode=6869 ms=4326797
+csbk 990018b3aaf80267a9321e5b op=25 crcmask=a5a5 tsccas=0 sitesync=0 version=6 offset=0 active=0 mask=22 svc=1 nrand=13 reg=0 backoff=10 syscode=63490 ms=6793522
+csbk 9900028a2a53e3d5dde2bf48 op=25 crcmask=a5a5 tsccas=0 sitesync=0 version=0 offset=1 active=0 mask=17 svc=1 nrand=1 reg=0 backoff=10 syscode=21475 ms=14015970
+csbk 99001434afaaba6120a06ba8 op=25 crcmask=a5a5 tsccas=0 sitesync=0 version=5 offset=0 active=0 mask=6 svc=2 nrand=5 reg=0 backoff=15 syscode=43706 ms=6365344
+csbk 99005d34450669aa74970912 op=25 crcmask=a5a5 tsccas=1 sitesync=0 version=7 offset=0 active=1 mask=6 svc=2 nrand=2 reg=0 backoff=5 syscode=1641 ms=11170967
+csbk 99006a7c00ec9211edb86a86 op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=2 offset=1 active=0 mask=15 svc=2 nrand=0 reg=0 backoff=0 syscode=60562 ms=1174968
+csbk 990056bfcf7a4d6122f42881 op=25 crcmask=a5a5 tsccas=1 sitesync=0 version=5 offset=1 active=0 mask=23 svc=3 nrand=14 reg=0 backoff=15 syscode=31309 ms=6365940
+csbk 9900770a914bb1961f9750d0 op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=5 offset=1 active=1 mask=1 svc=1 nrand=4 reg=1 backoff=1 syscode=19377 ms=9838487
+csbk 99004a6b059c206b18b66fdc op=25 crcmask=a5a5 tsccas=1 sitesync=0 version=2 offset=1 active=0 mask=13 svc=1 nrand=8 reg=0 backoff=5 syscode=39968 ms=7018678
+csbk 99006d2c897bdd293d9c3d22 op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=3 offset=0 active=1 mask=5 svc=2 nrand=4 reg=0 backoff=9 syscode=31709 ms=2702748
+csbk 9900783038ffb8c7f0f39b04 op=25 crcmask=a5a5 tsccas=1 sitesync=1 version=6 offset=0 active=0 mask=6 svc=0 nrand=1 reg=1 backoff=8 syscode=65464 ms=13103347
+csbk 990019668f73f7a29b5fe994 op=25 crcmask=a5a5 tsccas=0 sitesync=0 version=6 offset=0 active=1 mask=12 svc=3 nrand=4 reg=0 backoff=15 syscode=29687 ms=10656607
+csbk 990036b0c0559806e436c8df op=25 crcmask=a5a5 tsccas=0 sitesync=1 version=5 offset=1 active=0 mask=22 svc=0 nrand=6 reg=0 backoff=0 syscode=21912 ms=451638
+csbk b0000010000001000001421b op=48 crcmask=a5a5 lpcn=1 slot=0 bit29=0 emerg=0 bit31=0 dst=1 src=1
+csbk b000ffebfffcdfffffff9a35 op=48 crcmask=a5a5 lpcn=4094 slot=1 bit29=0 emerg=1 bit31=1 dst=16776415 src=16777215
+csbk b0009bfae3dafa0676264e30 op=48 crcmask=a5a5 lpcn=2495 slot=1 bit29=0 emerg=1 bit31=0 dst=14932730 src=423462
+csbk b0008deaf7f76fc80951a0e4 op=48 crcmask=a5a5 lpcn=2270 slot=1 bit29=0 emerg=1 bit31=0 dst=16250735 src=13109585
+csbk b00047424295cfc166e72177 op=48 crcmask=a5a5 lpcn=1140 slot=0 bit29=0 emerg=1 bit31=0 dst=4363727 src=12674791
+csbk b0002c80af9bf264e6139145 op=48 crcmask=a5a5 lpcn=712 slot=0 bit29=0 emerg=0 bit31=0 dst=11508722 src=6612499
+csbk b00007795eab7f142bb8b81b op=48 crcmask=a5a5 lpcn=119 slot=1 bit29=0 emerg=0 bit31=1 dst=6204287 src=1321912
+csbk b00047931a9c3a39d9bbf163 op=48 crcmask=a5a5 lpcn=1145 slot=0 bit29=0 emerg=1 bit31=1 dst=1743930 src=3791291
+csbk b000d74b7bbba90833c669d8 op=48 crcmask=a5a5 lpcn=3444 slot=1 bit29=0 emerg=1 bit31=1 dst=8108969 src=537542
+csbk b00091f3b82b8f909f980a27 op=48 crcmask=a5a5 lpcn=2335 slot=0 bit29=0 emerg=1 bit31=1 dst=12069775 src=9478040
+csbk b000bf715e7fa1a168f29e92 op=48 crcmask=a5a5 lpcn=3063 slot=0 bit29=0 emerg=0 bit31=1 dst=6193057 src=10578162
+csbk b000478bfca647e14eba3fb7 op=48 crcmask=a5a5 lpcn=1144 slot=1 bit29=0 emerg=1 bit31=1 dst=16557639 src=14765754
+csbk b000d601f8834c8058e02d8a op=48 crcmask=a5a5 lpcn=3424 slot=0 bit29=0 emerg=0 bit31=1 dst=16286540 src=8411360
+csbk b0009ba87fcf8cbe5123db68 op=48 crcmask=a5a5 lpcn=2490 slot=1 bit29=0 emerg=0 bit31=0 dst=8376204 src=12472611
+csbk b000689ae354445b112ec90b op=48 crcmask=a5a5 lpcn=1673 slot=1 bit29=0 emerg=1 bit31=0 dst=14898244 src=5968174
+csbk b0005b09992fd9fe5d98178c op=48 crcmask=a5a5 lpcn=1456 slot=1 bit29=0 emerg=0 bit31=1 dst=10039257 src=16670104
+csbk b0004e73485afe08369f5aca op=48 crcmask=a5a5 lpcn=1255 slot=0 bit29=0 emerg=1 bit31=1 dst=4741886 src=538271
+csbk b0001f412799b0e7e73c4b3b op=48 crcmask=a5a5 lpcn=500 slot=0 bit29=0 emerg=0 bit31=1 dst=2595248 src=15198012
+csbk b0008d3b99273873086a2fa3 op=48 crcmask=a5a5 lpcn=2259 slot=1 bit29=0 emerg=1 bit31=1 dst=10037048 src=7538794
+csbk b00088e91f3d9afdac1ad5cd op=48 crcmask=a5a5 lpcn=2190 slot=1 bit29=0 emerg=0 bit31=1 dst=2047386 src=16624666
+csbk b000e21246414d3e0dd2f3e7 op=48 crcmask=a5a5 lpcn=3617 slot=0 bit29=0 emerg=1 bit31=0 dst=4604237 src=4066770
+csbk b000ea32eb7894bcdafccf60 op=48 crcmask=a5a5 lpcn=3747 slot=0 bit29=0 emerg=1 bit31=0 dst=15431828 src=12376828
+csbk b10000100000010000012d5e op=49 crcmask=a5a5 lpcn=1 slot=0 bit29=0 emerg=0 bit31=0 dst=1 src=1
+csbk b100ffeffffcdfffffff34b6 op=49 crcmask=a5a5 lpcn=4094 slot=1 bit29=1 emerg=1 bit31=1 dst=16776415 src=16777215
+csbk b1002510712bc41efce5467a op=49 crcmask=a5a5 lpcn=593 slot=0 bit29=0 emerg=0 bit31=0 dst=7416772 src=2030821
+csbk b100742bcf89c3d225f9b33e op=49 crcmask=a5a5 lpcn=1858 slot=1 bit29=0 emerg=1 bit31=1 dst=13601219 src=13772281
+csbk b100db4828ac4a5e37ef9885 op=49 crcmask=a5a5 lpcn=3508 slot=1 bit29=0 emerg=0 bit31=0 dst=2665546 src=6174703
+csbk b100fd71b433a299c3eefa39 op=49 crcmask=a5a5 lpcn=4055 slot=0 bit29=0 emerg=0 bit31=1 dst=11809698 src=10077166
+csbk b1008017c7c9ca75e1d51217 op=49 crcmask=a5a5 lpcn=2049 slot=0 bit29=1 emerg=1 bit31=1 dst=13093322 src=7725525
+csbk b1004f8e8d710d0ed232a0b4 op=49 crcmask=a5a5 lpcn=1272 slot=1 bit29=1 emerg=1 bit31=0 dst=9269517 src=971314
+csbk b1007492562faa0f7fb1aef9 op=49 crcmask=a5a5 lpcn=1865 slot=0 bit29=0 emerg=1 bit31=0 dst=5648298 src=1015729
+csbk b100de401616e24d7bd34ed1 op=49 crcmask=a5a5 lpcn=3556 slot=0 bit29=0 emerg=0 bit31=0 dst=1447650 src=5077971
+csbk b10054e9543f62f66a6c3837 op=49 crcmask=a5a5 lpcn=1358 slot=1 bit29=0 emerg=0 bit31=1 dst=5521250 src=16149100
+csbk b1000f8f6b6016505b5c2ac8 op=49 crcmask=a5a5 lpcn=248 slot=1 bit29=1 emerg=1 bit31=1 dst=7036950 src=5266268
+csbk b1009d4620aea8aabbd05a8e op=49 crcmask=a5a5 lpcn=2516 slot=0 bit29=1 emerg=1 bit31=0 dst=2141864 src=11189200
+csbk b100b3307dfaa02ac8cf381d op=49 crcmask=a5a5 lpcn=2867 slot=0 bit29=0 emerg=0 bit31=0 dst=8256160 src=2803919
+csbk b100892f30e46921ddcaa18f op=49 crcmask=a5a5 lpcn=2194 slot=1 bit29=1 emerg=1 bit31=1 dst=3204201 src=2219466
+csbk b100319cc693a52d9d1d7750 op=49 crcmask=a5a5 lpcn=793 slot=1 bit29=1 emerg=0 bit31=0 dst=13013925 src=2989341
+csbk b100499de6f6b701bb96e7af op=49 crcmask=a5a5 lpcn=1177 slot=1 bit29=1 emerg=0 bit31=1 dst=15136439 src=113558
+csbk b1008b9f8e35e3b61ae708d7 op=49 crcmask=a5a5 lpcn=2233 slot=1 bit29=1 emerg=1 bit31=1 dst=9319907 src=11934439
+csbk b100c4f659af581dc48a9a42 op=49 crcmask=a5a5 lpcn=3151 slot=0 bit29=1 emerg=1 bit31=0 dst=5877592 src=1950858
+csbk b100e0c4632a7357aa548e8b op=49 crcmask=a5a5 lpcn=3596 slot=0 bit29=1 emerg=0 bit31=0 dst=6498931 src=5745236
+csbk b1005b0c123168810fabc0af op=49 crcmask=a5a5 lpcn=1456 slot=1 bit29=1 emerg=0 bit31=0 dst=1192296 src=8458155
+csbk b10035cccb1b994b7b738178 op=49 crcmask=a5a5 lpcn=860 slot=1 bit29=1 emerg=0 bit31=0 dst=13310873 src=4946803
+csbk b20000100000010000019c91 op=50 crcmask=a5a5 lpcn=1 slot=0 bit29=0 emerg=0 bit31=0 dst=1 src=1
+csbk b200ffeffffcdfffffff8579 op=50 crcmask=a5a5 lpcn=4094 slot=1 bit29=1 emerg=1 bit31=1 dst=16776415 src=16777215
+csbk b200e77654ee1e41c9fcccb4 op=50 crcmask=a5a5 lpcn=3703 slot=0 bit29=1 emerg=1 bit31=0 dst=5565982 src=4311548
+csbk b20094b4623e65eecb71dc34 op=50 crcmask=a5a5 lpcn=2379 slot=0 bit29=1 emerg=0 bit31=0 dst=6438501 src=15649649
+csbk b200f874425ff3230dad8308 op=50 crcmask=a5a5 lpcn=3975 slot=0 bit29=1 emerg=0 bit31=0 dst=4349939 src=2297261
+csbk b2004194329855bc916a0585 op=50 crcmask=a5a5 lpcn=1049 slot=0 bit29=1 emerg=0 bit31=0 dst=3315797 src=12357994
+csbk b2005ecc050dbd1c5e48c426 op=50 crcmask=a5a5 lpcn=1516 slot=1 bit29=1 emerg=0 bit31=0 dst=331197 src=1859144
+csbk b200f2fa09261f5c81ebde5b op=50 crcmask=a5a5 lpcn=3887 slot=1 bit29=0 emerg=1 bit31=0 dst=599583 src=6062571
+csbk b2003d2ed4d1c30f88e0d549 op=50 crcmask=a5a5 lpcn=978 slot=1 bit29=1 emerg=1 bit31=0 dst=13947331 src=1018080
+csbk b20039358b5761cce159034b op=50 crcmask=a5a5 lpcn=915 slot=0 bit29=1 emerg=0 bit31=1 dst=9131873 src=13427033
+csbk b20038687df8c0c8685067ee op=50 crcmask=a5a5 lpcn=902 slot=1 bit29=0 emerg=0 bit31=0 dst=8255680 src=13133904
+csbk b2009cd2009f0af367828fdd op=50 crcmask=a5a5 lpcn=2509 slot=0 bit29=0 emerg=1 bit31=0 dst=40714 src=15951746
+csbk b2003786a65090d265ce3eaa op=50 crcmask=a5a5 lpcn=888 slot=0 bit29=1 emerg=1 bit31=0 dst=10899600 src=13788622
+csbk b2006ae2d6cbf2c084d98673 op=50 crcmask=a5a5 lpcn=1710 slot=0 bit29=0 emerg=1 bit31=0 dst=14076914 src=12616921
+csbk b20019dc7feffd0be2fb1a33 op=50 crcmask=a5a5 lpcn=413 slot=1 bit29=1 emerg=0 bit31=0 dst=8384509 src=779003
+csbk b20058acbe808bcd7639747e op=50 crcmask=a5a5 lpcn=1418 slot=1 bit29=1 emerg=0 bit31=0 dst=12484747 src=13465145
+csbk b200cca94a5d44c9b6400164 op=50 crcmask=a5a5 lpcn=3274 slot=1 bit29=0 emerg=0 bit31=1 dst=4873540 src=13219392
+csbk b200d584fa357195b534d13b op=50 crcmask=a5a5 lpcn=3416 slot=0 bit29=1 emerg=0 bit31=0 dst=16397681 src=9811252
+csbk b200b3233d4ed197ea94a876 op=50 crcmask=a5a5 lpcn=2866 slot=0 bit29=0 emerg=1 bit31=1 dst=4017873 src=9955988
+csbk b20038346961e20c125f7bad op=50 crcmask=a5a5 lpcn=899 slot=0 bit29=1 emerg=0 bit31=0 dst=6906338 src=791135
+csbk b2003b17ce30a5c7e7120f4c op=50 crcmask=a5a5 lpcn=945 slot=0 bit29=1 emerg=1 bit31=1 dst=13512869 src=13100818
+csbk b20018cf29c5193b6f2b2c71 op=50 crcmask=a5a5 lpcn=396 slot=1 bit29=1 emerg=1 bit31=1 dst=2737433 src=3895083
+csbk b3000010000001000001f3d4 op=51 crcmask=a5a5 lpcn=1 slot=0 bit29=0 emerg=0 bit31=0 dst=1 src=1
+csbk b300ffeffffcdfffffffea3c op=51 crcmask=a5a5 lpcn=4094 slot=1 bit29=1 emerg=1 bit31=1 dst=16776415 src=16777215
+csbk b300dac5ae65bc61335ea854 op=51 crcmask=a5a5 lpcn=3500 slot=0 bit29=1 emerg=0 bit31=1 dst=11429308 src=6370142
+csbk b3007c874a074917c7259ae6 op=51 crcmask=a5a5 lpcn=1992 slot=0 bit29=1 emerg=1 bit31=1 dst=4851529 src=1558309
+csbk b3008c91eaf32b9fc8e6c91d op=51 crcmask=a5a5 lpcn=2249 slot=0 bit29=0 emerg=0 bit31=1 dst=15397675 src=10471654
+csbk b30005cf5e5e3641dc206910 op=51 crcmask=a5a5 lpcn=92 slot=1 bit29=1 emerg=1 bit31=1 dst=6184502 src=4316192
+csbk b30095d24ca1180904211288 op=51 crcmask=a5a5 lpcn=2397 slot=0 bit29=0 emerg=1 bit31=0 dst=5021976 src=590881
+csbk b3001bfb68c6f21fa189b268 op=51 crcmask=a5a5 lpcn=447 slot=1 bit29=0 emerg=1 bit31=1 dst=6866674 src=2072969
+csbk b3005e67c008582a5ec93526 op=51 crcmask=a5a5 lpcn=1510 slot=0 bit29=1 emerg=1 bit31=1 dst=12585048 src=2776777
+csbk b30001c91dfa21ba34829550 op=51 crcmask=a5a5 lpcn=28 slot=1 bit29=0 emerg=0 bit31=1 dst=1964577 src=12203138
+csbk b30015a3bccbe153ad59b08b op=51 crcmask=a5a5 lpcn=346 slot=0 bit29=0 emerg=1 bit31=1 dst=12372961 src=5483865
+csbk b300d627c3afebae5e69b0bc op=51 crcmask=a5a5 lpcn=3426 slot=0 bit29=1 emerg=1 bit31=1 dst=12824555 src=11427433
+csbk b3002aa4b05772deddf5c8e4 op=51 crcmask=a5a5 lpcn=682 slot=0 bit29=1 emerg=0 bit31=0 dst=11556722 src=14605813
+csbk b300628cca154b68f8f70150 op=51 crcmask=a5a5 lpcn=1576 slot=1 bit29=1 emerg=0 bit31=0 dst=13243723 src=6879479
+csbk b30035fad9749248c51cadbf op=51 crcmask=a5a5 lpcn=863 slot=1 bit29=0 emerg=1 bit31=0 dst=14251154 src=4769052
+csbk b3002bddce93cec343f7fb6c op=51 crcmask=a5a5 lpcn=701 slot=1 bit29=1 emerg=0 bit31=1 dst=13538254 src=12796919
+csbk b300d4579a206c4e10d5a094 op=51 crcmask=a5a5 lpcn=3397 slot=0 bit29=1 emerg=1 bit31=1 dst=10100844 src=5116117
+csbk b300f4b3a72a714da4cf3f7b op=51 crcmask=a5a5 lpcn=3915 slot=0 bit29=0 emerg=1 bit31=1 dst=10955377 src=5088463
+csbk b300e2166bff595551c85b56 op=51 crcmask=a5a5 lpcn=3617 slot=0 bit29=1 emerg=1 bit31=0 dst=7077721 src=5591496
+csbk b300c2ea18791e01d5a0bea9 op=51 crcmask=a5a5 lpcn=3118 slot=1 bit29=0 emerg=1 bit31=0 dst=1603870 src=120224
+csbk b3003b5c5180f47d9ba753a8 op=51 crcmask=a5a5 lpcn=949 slot=1 bit29=1 emerg=0 bit31=0 dst=5341428 src=8231847
+csbk b3006167c8a6f1dc9ca6e73a op=51 crcmask=a5a5 lpcn=1558 slot=0 bit29=1 emerg=1 bit31=1 dst=13149937 src=14458022
+csbk b4000010000001000001ef2e op=52 crcmask=a5a5 lpcn=1 slot=0 bit29=0 emerg=0 bit31=0 dst=1 src=1
+csbk b400ffeffffcdffffffff6c6 op=52 crcmask=a5a5 lpcn=4094 slot=1 bit29=1 emerg=1 bit31=1 dst=16776415 src=16777215
+csbk b4009e029dbce8cc320e7573 op=52 crcmask=a5a5 lpcn=2528 slot=0 bit29=0 emerg=1 bit31=0 dst=10337512 src=13382158
+csbk b400d5ed8e7f57f35fbfc82f op=52 crcmask=a5a5 lpcn=3422 slot=1 bit29=1 emerg=0 bit31=1 dst=9338711 src=15949759
+csbk b40050d5a1197fbeea2a4cf7 op=52 crcmask=a5a5 lpcn=1293 slot=0 bit29=1 emerg=0 bit31=1 dst=10557823 src=12511786
+csbk b4006e3df2be80445f63bb95 op=52 crcmask=a5a5 lpcn=1763 slot=1 bit29=1 emerg=0 bit31=1 dst=15908480 src=4480867
+csbk b4006c9f29ba75836c9e91d4 op=52 crcmask=a5a5 lpcn=1737 slot=1 bit29=1 emerg=1 bit31=1 dst=2734709 src=8613022
+csbk b400d7bab59bc5976939d85f op=52 crcmask=a5a5 lpcn=3451 slot=1 bit29=0 emerg=1 bit31=0 dst=11901893 src=9922873
+csbk b4009ddd1a2ababf2b4a294f op=52 crcmask=a5a5 lpcn=2525 slot=1 bit29=1 emerg=0 bit31=1 dst=1714874 src=12528458
+csbk b40054bfec2e9ddf6069058a op=52 crcmask=a5a5 lpcn=1355 slot=1 bit29=1 emerg=1 bit31=1 dst=15478429 src=14639209
+csbk b400cd9fa48b0e523b60fb05 op=52 crcmask=a5a5 lpcn=3289 slot=1 bit29=1 emerg=1 bit31=1 dst=10783502 src=5389152
+csbk b4003855616ef8888148d02a op=52 crcmask=a5a5 lpcn=901 slot=0 bit29=1 emerg=0 bit31=1 dst=6385400 src=8945992
+csbk b400723ad9097ae23f822f6d op=52 crcmask=a5a5 lpcn=1827 slot=1 bit29=0 emerg=1 bit31=0 dst=14223738 src=14827394
+csbk b4009d4bce6a2c40f8b806d9 op=52 crcmask=a5a5 lpcn=2516 slot=1 bit29=0 emerg=1 bit31=1 dst=13527596 src=4257976
+csbk b400e45c320a6f26857c7926 op=52 crcmask=a5a5 lpcn=3653 slot=1 bit29=1 emerg=0 bit31=0 dst=3279471 src=2524540
+csbk b40018a4d68a4e7e8681eb14 op=52 crcmask=a5a5 lpcn=394 slot=0 bit29=1 emerg=0 bit31=0 dst=14060110 src=8291969
+csbk b400948459da86e722c21417 op=52 crcmask=a5a5 lpcn=2376 slot=0 bit29=1 emerg=0 bit31=0 dst=5888646 src=15147714
+csbk b4007dc9320f3303acdd68e2 op=52 crcmask=a5a5 lpcn=2012 slot=1 bit29=0 emerg=0 bit31=1 dst=3280691 src=240861
+csbk b400b510c8be22f858ae6b5b op=52 crcmask=a5a5 lpcn=2897 slot=0 bit29=0 emerg=0 bit31=0 dst=13155874 src=16275630
+csbk b400245c4bc97bf4eb4e46f5 op=52 crcmask=a5a5 lpcn=581 slot=1 bit29=1 emerg=0 bit31=0 dst=4966779 src=16051022
+csbk b400db6d73acb08c1f585af3 op=52 crcmask=a5a5 lpcn=3510 slot=1 bit29=1 emerg=0 bit31=1 dst=7580848 src=9183064
+csbk b400c3d976088b1530ffadc7 op=52 crcmask=a5a5 lpcn=3133 slot=1 bit29=0 emerg=0 bit31=1 dst=7735435 src=1388799
+csbk b5000010000001000001806b op=53 crcmask=a5a5 lpcn=1 slot=0 bit29=0 emerg=0 bit31=0 dst=1 src=1
+csbk b500ffebfffcdfffffff5845 op=53 crcmask=a5a5 lpcn=4094 slot=1 bit29=0 emerg=1 bit31=1 dst=16776415 src=16777215
+csbk b500b309751e05522b0983d0 op=53 crcmask=a5a5 lpcn=2864 slot=1 bit29=0 emerg=0 bit31=1 dst=7675397 src=5384969
+csbk b5007e910482d454196a2f72 op=53 crcmask=a5a5 lpcn=2025 slot=0 bit29=0 emerg=0 bit31=1 dst=295636 src=5511530
+csbk b5003fd90c756717a1e00c66 op=53 crcmask=a5a5 lpcn=1021 slot=1 bit29=0 emerg=0 bit31=1 dst=816487 src=1548768
+csbk b50065106862c8bfebcb6c3b op=53 crcmask=a5a5 lpcn=1617 slot=0 bit29=0 emerg=0 bit31=0 dst=6841032 src=12577739
+csbk b500b5e2ba222719a064e132 op=53 crcmask=a5a5 lpcn=2910 slot=0 bit29=0 emerg=1 bit31=0 dst=12198439 src=1679460
+csbk b50033e859185341124cc240 op=53 crcmask=a5a5 lpcn=830 slot=1 bit29=0 emerg=0 bit31=0 dst=5838931 src=4264524
+csbk b5007768690f0b4cf909ba86 op=53 crcmask=a5a5 lpcn=1910 slot=1 bit29=0 emerg=0 bit31=0 dst=6885131 src=5044489
+csbk b5001b2325fb1f15c5b881e2 op=53 crcmask=a5a5 lpcn=434 slot=0 bit29=0 emerg=1 bit31=1 dst=2489119 src=1426872
+csbk b50041c2bd59fdc7a6a2590d op=53 crcmask=a5a5 lpcn=1052 slot=0 bit29=0 emerg=1 bit31=0 dst=12409341 src=13084322
+csbk b500307ab0b09dbbaec8a2c6 op=53 crcmask=a5a5 lpcn=775 slot=1 bit29=0 emerg=1 bit31=0 dst=11579549 src=12299976
+csbk b500baa0399d718c1b47c365 op=53 crcmask=a5a5 lpcn=2986 slot=0 bit29=0 emerg=0 bit31=0 dst=3775857 src=9182023
+csbk b5000dc81b85bef129e61c87 op=53 crcmask=a5a5 lpcn=220 slot=1 bit29=0 emerg=0 bit31=0 dst=1803710 src=15804902
+csbk b500cc49b0298c143d28bd2d op=53 crcmask=a5a5 lpcn=3268 slot=1 bit29=0 emerg=0 bit31=1 dst=11544972 src=1326376
+csbk b500bb5bf7a3e2d96dbf3941 op=53 crcmask=a5a5 lpcn=2997 slot=1 bit29=0 emerg=1 bit31=1 dst=16229346 src=14249407
+csbk b500e01b854119cdeac14b92 op=53 crcmask=a5a5 lpcn=3585 slot=1 bit29=0 emerg=1 bit31=1 dst=8732953 src=13494977
+csbk b5003c62362ac033e82ceac4 op=53 crcmask=a5a5 lpcn=966 slot=0 bit29=0 emerg=1 bit31=0 dst=3549888 src=3401772
+csbk b5005673616059043d5a1757 op=53 crcmask=a5a5 lpcn=1383 slot=0 bit29=0 emerg=1 bit31=1 dst=6381657 src=277850
+csbk b50041811e989d0d3ab65d95 op=53 crcmask=a5a5 lpcn=1048 slot=0 bit29=0 emerg=0 bit31=1 dst=2005149 src=866998
+csbk b500c1c081ccda5eba9de4b4 op=53 crcmask=a5a5 lpcn=3100 slot=0 bit29=0 emerg=0 bit31=0 dst=8506586 src=6208157
+csbk b500053a1c6a27e42811ea20 op=53 crcmask=a5a5 lpcn=83 slot=1 bit29=0 emerg=1 bit31=0 dst=1862183 src=14952465
+csbk b600001000000100000131a4 op=54 crcmask=a5a5 lpcn=1 slot=0 bit29=0 emerg=0 bit31=0 dst=1 src=1
+csbk b600ffebfffcdfffffffe98a op=54 crcmask=a5a5 lpcn=4094 slot=1 bit29=0 emerg=1 bit31=1 dst=16776415 src=16777215
+csbk b600b4b815530b0a5368785a op=54 crcmask=a5a5 lpcn=2891 slot=1 bit29=0 emerg=0 bit31=0 dst=1397515 src=676712
+csbk b6003aba44ba2664af5e53f6 op=54 crcmask=a5a5 lpcn=939 slot=1 bit29=0 emerg=1 bit31=0 dst=4504102 src=6598494
+csbk b60032faeb9cb7cb442773aa op=54 crcmask=a5a5 lpcn=815 slot=1 bit29=0 emerg=1 bit31=0 dst=15441079 src=13321255
+csbk b600d01a7b50086fbb1972e0 op=54 crcmask=a5a5 lpcn=3329 slot=1 bit29=0 emerg=1 bit31=0 dst=8081416 src=7322393
+csbk b60030cbf86668702e8f129c op=54 crcmask=a5a5 lpcn=780 slot=1 bit29=0 emerg=1 bit31=1 dst=16279144 src=7351951
+csbk b600ea8b785d4820193d2ec3 op=54 crcmask=a5a5 lpcn=3752 slot=1 bit29=0 emerg=1 bit31=1 dst=7888200 src=2103613
+csbk b600c0da022ded4a0716f7d5 op=54 crcmask=a5a5 lpcn=3085 slot=1 bit29=0 emerg=1 bit31=0 dst=142829 src=4851478
+csbk b60060c091c996d74111b6c8 op=54 crcmask=a5a5 lpcn=1548 slot=0 bit29=0 emerg=0 bit31=0 dst=9554326 src=14106897
+csbk b6004ecb2ca6f5c76bf504be op=54 crcmask=a5a5 lpcn=1260 slot=1 bit29=0 emerg=1 bit31=1 dst=2926325 src=13069301
+csbk b60064daadec2f1f3c679fb8 op=54 crcmask=a5a5 lpcn=1613 slot=1 bit29=0 emerg=1 bit31=0 dst=11398191 src=2047079
+csbk b600d4e2e1c77983e3c0f493 op=54 crcmask=a5a5 lpcn=3406 slot=0 bit29=0 emerg=1 bit31=0 dst=14796665 src=8643520
+csbk b600e80284b0921046af190e op=54 crcmask=a5a5 lpcn=3712 slot=0 bit29=0 emerg=1 bit31=0 dst=8695954 src=1066671
+csbk b6009f31bbf009e92383a080 op=54 crcmask=a5a5 lpcn=2547 slot=0 bit29=0 emerg=0 bit31=1 dst=12316681 src=15278979
+csbk b600f9a06987460b94594538 op=54 crcmask=a5a5 lpcn=3994 slot=0 bit29=0 emerg=0 bit31=0 dst=6915910 src=758873
+csbk b6005080368ec0287ed5638f op=54 crcmask=a5a5 lpcn=1288 slot=0 bit29=0 emerg=0 bit31=0 dst=3575488 src=2653909
+csbk b60093796b54b2667b442eb8 op=54 crcmask=a5a5 lpcn=2359 slot=1 bit29=0 emerg=0 bit31=1 dst=7034034 src=6716228
+csbk b6000e598f7e4a38febee0e5 op=54 crcmask=a5a5 lpcn=229 slot=1 bit29=0 emerg=0 bit31=1 dst=9403978 src=3735230
+csbk b600edc935cdc7bb17b6d4ff op=54 crcmask=a5a5 lpcn=3804 slot=1 bit29=0 emerg=0 bit31=1 dst=3526087 src=12261302
+csbk b60080d8507b647a87fcee93 op=54 crcmask=a5a5 lpcn=2061 slot=1 bit29=0 emerg=0 bit31=0 dst=5274468 src=8030204
+csbk b6000641b95cdb76c92a5d0b op=54 crcmask=a5a5 lpcn=100 slot=0 bit29=0 emerg=0 bit31=1 dst=12147931 src=7784746
+csbk b70000100000010000015ee1 op=55 crcmask=a5a5 lpcn=1 slot=0 bit29=0 emerg=0 bit31=0 dst=1 src=1
+csbk b700ffeffffcdfffffff4709 op=55 crcmask=a5a5 lpcn=4094 slot=1 bit29=1 emerg=1 bit31=1 dst=16776415 src=16777215
+csbk b7006c6914df77762a97266b op=55 crcmask=a5a5 lpcn=1734 slot=1 bit29=0 emerg=0 bit31=1 dst=1367927 src=7744151
+csbk b700c7adb5bec9bdba24dc25 op=55 crcmask=a5a5 lpcn=3194 slot=1 bit29=1 emerg=0 bit31=1 dst=11910857 src=12433956
+csbk b70053a2c20523d86a1209e0 op=55 crcmask=a5a5 lpcn=1338 slot=0 bit29=0 emerg=1 bit31=0 dst=12715299 src=14182930
+csbk b7001265efbfc29b37ae6c7e op=55 crcmask=a5a5 lpcn=294 slot=0 bit29=1 emerg=0 bit31=1 dst=15712194 src=10172334
+csbk b7001cdf7c42ae5c24c3b391 op=55 crcmask=a5a5 lpcn=461 slot=1 bit29=1 emerg=1 bit31=1 dst=8143534 src=6038723
+csbk b7009cfca833a735d74a5d18 op=55 crcmask=a5a5 lpcn=2511 slot=1 bit29=1 emerg=0 bit31=0 dst=11023271 src=3528522
+csbk b700b1d16e1c707782e6a5bb op=55 crcmask=a5a5 lpcn=2845 slot=0 bit29=0 emerg=0 bit31=1 dst=7216240 src=7832294
+csbk b7001ed03cc9f9d52bb0cdf6 op=55 crcmask=a5a5 lpcn=493 slot=0 bit29=0 emerg=0 bit31=0 dst=3983865 src=13970352
+csbk b700d53e7cb5629147c97eca op=55 crcmask=a5a5 lpcn=3411 slot=1 bit29=1 emerg=1 bit31=0 dst=8172898 src=9521097
+csbk b7003c251b38663f474f227f op=55 crcmask=a5a5 lpcn=962 slot=0 bit29=1 emerg=0 bit31=1 dst=1783910 src=4147023
+csbk b700c2ca2bd314fb3f7198d1 op=55 crcmask=a5a5 lpcn=3116 slot=1 bit29=0 emerg=1 bit31=0 dst=2872084 src=16465777
+csbk b700809fd7e4725cc6ce3ad8 op=55 crcmask=a5a5 lpcn=2057 slot=1 bit29=1 emerg=1 bit31=1 dst=14148722 src=6080206
+csbk b700fd9f33b7baf500cc2313 op=55 crcmask=a5a5 lpcn=4057 slot=1 bit29=1 emerg=1 bit31=1 dst=3389370 src=16056524
+csbk b70019a30b853fe9f8eab4b1 op=55 crcmask=a5a5 lpcn=410 slot=0 bit29=0 emerg=1 bit31=1 dst=755007 src=15333610
+csbk b700325a9b4bda1cd53775f1 op=55 crcmask=a5a5 lpcn=805 slot=1 bit29=0 emerg=1 bit31=0 dst=10177498 src=1889591
+csbk b7000a1ce79032bd118ea3bb op=55 crcmask=a5a5 lpcn=161 slot=1 bit29=1 emerg=0 bit31=0 dst=15175730 src=12390798
+csbk b700b2cea97d80461c815fdd op=55 crcmask=a5a5 lpcn=2860 slot=1 bit29=1 emerg=1 bit31=0 dst=11107712 src=4594817
+csbk b700fc7cb286b45d96810edd op=55 crcmask=a5a5 lpcn=4039 slot=1 bit29=1 emerg=0 bit31=0 dst=11699892 src=6133377
+csbk b700f7cab8472a54bc5bed86 op=55 crcmask=a5a5 lpcn=3964 slot=1 bit29=0 emerg=1 bit31=0 dst=12076842 src=5553243
+csbk b7007df3f402e9971cbb1779 op=55 crcmask=a5a5 lpcn=2015 slot=0 bit29=0 emerg=1 bit31=1 dst=15991529 src=9903291
+csbk b80000100000010000010850 op=56 crcmask=a5a5 lpcn=1 slot=0 bit29=0 emerg=0 bit31=0 dst=1 src=1
+csbk b800ffeffffcdfffffff11b8 op=56 crcmask=a5a5 lpcn=4094 slot=1 bit29=1 emerg=1 bit31=1 dst=16776415 src=16777215
+csbk b800259eb3a6d6868551be16 op=56 crcmask=a5a5 lpcn=601 slot=1 bit29=1 emerg=1 bit31=0 dst=11773654 src=8815953
+csbk b8006a8056fd6b5fb0c1ef88 op=56 crcmask=a5a5 lpcn=1704 slot=0 bit29=0 emerg=0 bit31=0 dst=5700971 src=6271169
+csbk b800c62e00735ca93fa484cf op=56 crcmask=a5a5 lpcn=3170 slot=1 bit29=1 emerg=1 bit31=0 dst=29532 src=11091876
+csbk b80021abdf3406606049614f op=56 crcmask=a5a5 lpcn=538 slot=1 bit29=0 emerg=1 bit31=1 dst=14627846 src=6316105
+csbk b800563553b97bb24708d3ab op=56 crcmask=a5a5 lpcn=1379 slot=0 bit29=1 emerg=0 bit31=1 dst=5486971 src=11683592
+csbk b8001fad0eb3181cdd100bae op=56 crcmask=a5a5 lpcn=506 slot=1 bit29=1 emerg=0 bit31=1 dst=963352 src=1891600
+csbk b800ddf94e68c730c7215085 op=56 crcmask=a5a5 lpcn=3551 slot=1 bit29=0 emerg=0 bit31=1 dst=5138631 src=3196705
+csbk b80098afb8398d70e52e8c96 op=56 crcmask=a5a5 lpcn=2442 slot=1 bit29=1 emerg=1 bit31=1 dst=12073357 src=7398702
+csbk b8005637ed37b809369cfb1c op=56 crcmask=a5a5 lpcn=1379 slot=0 bit29=1 emerg=1 bit31=1 dst=15546296 src=603804
+csbk b8008a16461eb34da5ca2062 op=56 crcmask=a5a5 lpcn=2209 slot=0 bit29=1 emerg=1 bit31=0 dst=4595379 src=5088714
+csbk b800e9599b20640bfd9de03c op=56 crcmask=a5a5 lpcn=3733 slot=1 bit29=0 emerg=0 bit31=1 dst=10166372 src=785821
+csbk b80009f361bd636439f65720 op=56 crcmask=a5a5 lpcn=159 slot=0 bit29=0 emerg=1 bit31=1 dst=6405475 src=6568438
+csbk b800b114a2cb194b2bdb4324 op=56 crcmask=a5a5 lpcn=2833 slot=0 bit29=1 emerg=0 bit31=0 dst=10668825 src=4926427
+csbk b8001eea2f9784dc29cc0361 op=56 crcmask=a5a5 lpcn=494 slot=1 bit29=0 emerg=1 bit31=0 dst=3118980 src=14428620
+csbk b800ca3a2cccb8fa5b7fe294 op=56 crcmask=a5a5 lpcn=3235 slot=1 bit29=0 emerg=1 bit31=0 dst=2935992 src=16407423
+csbk b8009c4608d989cb8cccd855 op=56 crcmask=a5a5 lpcn=2500 slot=0 bit29=1 emerg=1 bit31=0 dst=579977 src=13339852
+csbk b800a7e951b51cda5ed663f6 op=56 crcmask=a5a5 lpcn=2686 slot=1 bit29=0 emerg=0 bit31=1 dst=5354780 src=14311126
+csbk b8008c2d1544a21d76d90e18 op=56 crcmask=a5a5 lpcn=2242 slot=1 bit29=1 emerg=0 bit31=1 dst=1393826 src=1930969
+csbk b80047cebcb378703905ec5e op=56 crcmask=a5a5 lpcn=1148 slot=1 bit29=1 emerg=1 bit31=0 dst=12366712 src=7354629
+csbk b80011934304917842d9ba57 op=56 crcmask=a5a5 lpcn=281 slot=0 bit29=0 emerg=1 bit31=1 dst=4392081 src=7881433
+csbk 3000fff3cedd47d1c6644e55 op=48 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=1 bit31=1 dst=13557063 src=13747812
+cgap b002023715913acca4c25566 op=48 cc=2 chan=2268 txmhz=345 txkhz=629 rxmhz=613 rxkhz=1218
+csbk 3000fff9c27a71d21ff7b50d op=48 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=0 bit31=1 dst=12745329 src=13770743
+cgap b00a0292353a67489c9dbfa3 op=48 cc=10 chan=2632 txmhz=851 txkhz=5326 rxmhz=580 rxkhz=7325
+csbk 3000fff18195f90108d8f7f3 op=48 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=0 bit31=1 dst=8492537 src=67800
+cgap b00500695dc6aa8428b494f7 op=48 cc=5 chan=421 txmhz=476 txkhz=3413 rxmhz=33 rxkhz=2228
+csbk 3000fff28441a94f75debfc0 op=48 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=1 bit31=0 dst=8667561 src=5207518
+cgap b001026c27ec7d69f447e7e5 op=48 cc=1 chan=2480 txmhz=638 txkhz=6394 rxmhz=847 rxkhz=5191
+csbk 3100fff6d6ff2479c16bbd0d op=49 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=1 emerg=1 bit31=0 dst=14090020 src=7979371
+cgap b10001992194aa581a6dd2ad op=49 cc=0 chan=1636 txmhz=537 txkhz=2388 rxmhz=704 rxkhz=6765
+csbk 3100fff5529ccb42b2bcc3c0 op=49 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=1 emerg=0 bit31=1 dst=5414091 src=4371132
+cgap b10300bf5cfb4151d600ea45 op=49 cc=3 chan=765 txmhz=463 txkhz=5762 rxmhz=654 rxkhz=5632
+csbk 3100fff87e4a90b81facdbe2 op=49 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=0 bit31=0 dst=8276624 src=12066732
+cgap b10600800f895f71675c20e2 op=49 cc=6 chan=512 txmhz=248 txkhz=4798 rxmhz=907 rxkhz=1884
+csbk 3100ffff0b45d337c0ab3617 op=49 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=1 emerg=1 bit31=1 dst=738771 src=3653803
+cgap b101022ee4ce9d638fadc2a4 op=49 cc=1 chan=2235 txmhz=588 txkhz=7482 rxmhz=796 rxkhz=4013
+csbk 3200fff6a251b95ffd8bdc9a op=50 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=1 emerg=1 bit31=0 dst=10637753 src=6290827
+cgap b20c0152f04d278adc9d2965 op=50 cc=12 chan=1355 txmhz=772 txkhz=6735 rxmhz=86 rxkhz=7325
+csbk 3200fff5353b39efd2e5e5f8 op=50 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=1 emerg=0 bit31=1 dst=3488569 src=15717093
+cgap b20d001f5c012921a214063b op=50 cc=13 chan=125 txmhz=448 txkhz=594 rxmhz=269 rxkhz=532
+csbk 3200fff8567608a88eb57d5f op=50 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=0 bit31=0 dst=5666312 src=11046581
+cgap b20b038c9d58c35bf1060c0f op=50 cc=11 chan=3634 txmhz=469 txkhz=4486 rxmhz=735 rxkhz=4358
+csbk 3200fffbf2b731aa21a46513 op=50 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=1 bit31=1 dst=15906609 src=11149732
+cgap b20202995fd1e069016170d7 op=50 cc=2 chan=2661 txmhz=509 txkhz=960 rxmhz=840 rxkhz=353
+csbk 3300fff9ba730e7b99d92564 op=51 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=0 bit31=1 dst=12219150 src=8100313
+cgap b30c03dc6943d5400cf57283 op=51 cc=12 chan=3953 txmhz=660 txkhz=1962 rxmhz=512 rxkhz=3317
+csbk 3300fffda4a043dc5588d14e op=51 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=1 emerg=0 bit31=1 dst=10788931 src=14439816
+cgap b301019634bf2bfb824d2a43 op=51 cc=1 chan=1624 txmhz=843 txkhz=7767 rxmhz=988 rxkhz=589
+csbk 3300fffe9d866a553f1a8d7b op=51 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=1 emerg=1 bit31=0 dst=10323562 src=5586714
+cgap b30403a388d4dfd6df293285 op=51 cc=4 chan=3726 txmhz=141 txkhz=2495 rxmhz=694 rxkhz=7977
+csbk 3300fff0686bd9034bb641a0 op=51 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=0 bit31=0 dst=6843353 src=215990
+cgap b30a00520e5abb69e7a067b7 op=51 cc=10 chan=328 txmhz=229 txkhz=5494 rxmhz=847 rxkhz=1952
+csbk 3400fffb3521cdfacd6599d1 op=52 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=1 bit31=1 dst=3482061 src=16436581
+cgap b40b01a318946bcd160617b2 op=52 cc=11 chan=1676 txmhz=393 txkhz=2263 rxmhz=616 rxkhz=5638
+csbk 3400fff9ea6986dd5e73c75a op=52 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=0 bit31=1 dst=15362438 src=14507635
+cgap b40d03f1430a3cd9e118d0e0 op=52 cc=13 chan=4037 txmhz=48 txkhz=5241 rxmhz=719 rxkhz=280
+csbk 3400fff98e00cfc05a22358a op=52 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=0 bit31=1 dst=9306319 src=12605986
+cgap b40302cb1c2ddb1da4b34d38 op=52 cc=3 chan=2860 txmhz=450 txkhz=7094 rxmhz=237 rxkhz=1203
+csbk 3400fff55970c2a109269827 op=52 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=1 emerg=0 bit31=1 dst=5861570 src=10553638
+cgap b404020bb0796107103f636c op=52 cc=4 chan=2094 txmhz=775 txkhz=4802 rxmhz=56 rxkhz=4159
+csbk 3500fff0ca68bd2dfd07bb10 op=53 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=0 bit31=0 dst=13265085 src=3013895
+cgap b5080098b29d26fa1beed2c1 op=53 cc=8 chan=610 txmhz=809 txkhz=6733 rxmhz=976 rxkhz=7150
+csbk 3500fff0c2525945657fee1e op=53 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=0 bit31=0 dst=12735065 src=4547967
+cgap b50d002774c13bce465bc481 op=53 cc=13 chan=157 txmhz=844 txkhz=631 rxmhz=626 rxkhz=1627
+csbk 3500fff11eb0d4ff73fa33df op=53 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=0 bit31=1 dst=2011348 src=16741370
+cgap b50001245c1639d353822717 op=53 cc=0 chan=1169 txmhz=449 txkhz=3187 rxmhz=666 rxkhz=4994
+csbk 3500fff99673ec8bf99de18a op=53 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=0 bit31=1 dst=9860076 src=9173405
+cgap b506019593574160764187a5 op=53 cc=6 chan=1622 txmhz=309 txkhz=3714 rxmhz=771 rxkhz=5697
+csbk 3600fff180a3f89574d32e95 op=54 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=0 bit31=1 dst=8430584 src=9794771
+cgap b60801f746d8ebc6b4e42ee0 op=54 cc=8 chan=2013 txmhz=109 txkhz=4567 rxmhz=565 rxkhz=5348
+csbk 3600fff1642b532b1a3cb682 op=54 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=0 bit31=1 dst=6564691 src=2824764
+cgap b602021a18008d3ba13f67c4 op=54 cc=2 chan=2152 txmhz=384 txkhz=282 rxmhz=477 rxkhz=319
+csbk 3600fff3bdb338b029456eed op=54 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=1 bit31=1 dst=12432184 src=11544901
+cgap b6030173496119b942edad77 op=54 cc=3 chan=1485 txmhz=150 txkhz=563 rxmhz=458 rxkhz=749
+csbk 3600fffb9e40e1dd01c01b00 op=54 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=1 bit31=1 dst=10371297 src=14483904
+cgap b6000281b6e7a46ddbc09a68 op=54 cc=0 chan=2566 txmhz=878 txkhz=3912 rxmhz=878 rxkhz=7104
+csbk 3700fff1982e91182a4dc9d5 op=55 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=0 bit31=1 dst=9973393 src=1583693
+cgap b70300279177a6e00296e9c9 op=55 cc=3 chan=158 txmhz=279 txkhz=3917 rxmhz=768 rxkhz=662
+csbk 3700fff923a343e100013911 op=55 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=0 bit31=1 dst=2335555 src=14745601
+cgap b70f037d15802541d5b99203 op=55 cc=15 chan=3572 txmhz=344 txkhz=74 rxmhz=526 rxkhz=5561
+csbk 3700fff3384545222e50d2f3 op=55 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=1 bit31=1 dst=3687749 src=2240080
+cgap b70b004ac7ccfae4202d366f op=55 cc=11 chan=299 txmhz=124 txkhz=6645 rxmhz=801 rxkhz=45
+csbk 3700fffbb818c9470b4b19ee op=55 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=0 emerg=1 bit31=1 dst=12064969 src=4655947
+cgap b707023dcb0e2e33644ab29b op=55 cc=7 chan=2295 txmhz=176 txkhz=7260 rxmhz=411 rxkhz=1098
+csbk 3800fff6d9e3a98c34aa1b34 op=56 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=1 emerg=1 bit31=0 dst=14279593 src=9188522
+cgap b80c03b04e7731be69ced578 op=56 cc=12 chan=3777 txmhz=231 txkhz=3683 rxmhz=499 rxkhz=2510
+csbk 3800fffe1bf433383037ccbc op=56 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=1 emerg=1 bit31=0 dst=1831987 src=3682359
+cgap b800028fc8f0fa7962d48947 op=56 cc=0 chan=2623 txmhz=143 txkhz=500 rxmhz=971 rxkhz=724
+csbk 3800fffe81b92e1047e81212 op=56 crcmask=aaaa lb=0 lpcn=4095 slot=1 bit29=1 emerg=1 bit31=0 dst=8501550 src=1066984
+cgap b809037db8fe1d5e2bf3fc47 op=56 cc=9 chan=3574 txmhz=911 txkhz=7226 rxmhz=753 rxkhz=3059
+csbk 3800fff1bd05501d20a5b02b op=56 crcmask=aaaa lb=0 lpcn=4095 slot=0 bit29=0 emerg=0 bit31=1 dst=12387664 src=1908901
+cgap b80c034e5204c09803031bc4 op=56 cc=12 chan=3385 txmhz=288 txkhz=2433 rxmhz=192 rxkhz=771
+cgap b10101e85c93e83887d069db op=49 cc=1 chan=1953 txmhz=457 txkhz=2000 rxmhz=452 rxkhz=2000
+cgap b10f03ffbe7f9ffcff3f6f34 op=49 cc=15 chan=4094 txmhz=999 txkhz=7999 rxmhz=999 rxkhz=7999
+csbk a80007ff2376f50c52faf44b op=40 crcmask=a5a5 type=0 p1=16377 reg=0 backoff=3 syscode=30453 p2=807674
+csbk a8000e2ab803845f04ec43ed op=40 crcmask=a5a5 type=1 p1=12629 reg=1 backoff=8 syscode=900 p2=6227180
+csbk a8001085bf9be040eda4dcdf op=40 crcmask=a5a5 type=2 p1=1069 reg=1 backoff=15 syscode=39904 p2=4255140
+csbk a80019586d186a3c7ae50c27 op=40 crcmask=a5a5 type=3 p1=2755 reg=0 backoff=13 syscode=6250 p2=3963621
+csbk a80023255b9c90d98436cba0 op=40 crcmask=a5a5 type=4 p1=6442 reg=1 backoff=11 syscode=40080 p2=14255158
+csbk a8002d945f9e6ad89b71b63e op=40 crcmask=a5a5 type=5 p1=11426 reg=1 backoff=15 syscode=40554 p2=14195569
+csbk a8003551d8f3914839126097 op=40 crcmask=a5a5 type=6 p1=10894 reg=1 backoff=8 syscode=62353 p2=4733202
+csbk a8003c3f02e9a3c4ddb45eae op=40 crcmask=a5a5 type=7 p1=8696 reg=0 backoff=2 syscode=59811 p2=12901812
+csbk a8001776d6811f2086422323 op=40 crcmask=a5a5 type=2 p1=15286 reg=1 backoff=6 syscode=33055 p2=2131522
+csbk a800a97aecb0c0819f3aeb00 op=40 crcmask=a5a5 type=21 p1=3031 reg=0 backoff=12 syscode=45248 p2=8494906
+csbk a800598c79f3fb1805079eaf op=40 crcmask=a5a5 type=11 p1=3171 reg=1 backoff=9 syscode=62459 p2=1574151
+csbk a800ef9d54ca5a602a0bcfc5 op=40 crcmask=a5a5 type=29 p1=15594 reg=1 backoff=4 syscode=51802 p2=6302219
+csbk a800cf87fc8c0e524607dbdb op=40 crcmask=a5a5 type=25 p1=15423 reg=1 backoff=12 syscode=35854 p2=5391879
+csbk a80050053c4e8f101a9d715d op=40 crcmask=a5a5 type=10 p1=41 reg=1 backoff=12 syscode=20111 p2=1055389
+csbk a8001d67555f0bf04ed637cd op=40 crcmask=a5a5 type=3 p1=11066 reg=1 backoff=5 syscode=24331 p2=15748822
+csbk a800ffeefc0feffab3a997a0 op=40 crcmask=a5a5 type=31 p1=16247 reg=1 backoff=12 syscode=4079 p2=16429993
+csbk a8004791d0961f0e30774815 op=40 crcmask=a5a5 type=8 p1=15502 reg=1 backoff=0 syscode=38431 p2=929911
+csbk a8007e500fcc32a53240c8ec op=40 crcmask=a5a5 type=15 p1=12928 reg=0 backoff=15 syscode=52274 p2=10826304
+csbk a800849292c828406fc1ca8d op=40 crcmask=a5a5 type=16 p1=9364 reg=1 backoff=2 syscode=51240 p2=4222913
+csbk a8004ebeccd1785a8889815c op=40 crcmask=a5a5 type=9 p1=13814 reg=0 backoff=12 syscode=53624 p2=5933193
+csbk ae000000fffed4fffecaff8f op=46 crcmask=a5a5 lpcn=0 gi=0 dst=16776916 src=16776906
+csbk ae00ffe1ffffffffffff1d85 op=46 crcmask=a5a5 lpcn=4094 gi=1 dst=16777215 src=16777215
+csbk ae002470ffc501cf430dffe3 op=46 crcmask=a5a5 lpcn=583 gi=0 dst=16762113 src=13583117
+csbk ae009d911b94a7b50e6b2a19 op=46 crcmask=a5a5 lpcn=2521 gi=1 dst=1807527 src=11865707
+csbk ae002821ee7bd0c70a3205ee op=46 crcmask=a5a5 lpcn=642 gi=1 dst=15629264 src=13044274
+csbk ae001ae1f1714a98e4c113a2 op=46 crcmask=a5a5 lpcn=430 gi=1 dst=15823178 src=10020033
+csbk ae0025209a376d6d9b4f047f op=46 crcmask=a5a5 lpcn=594 gi=0 dst=10106733 src=7183183
+csbk ae005b1028839fb3b2eaf1ba op=46 crcmask=a5a5 lpcn=1457 gi=0 dst=2655135 src=11776746
+csbk ae00eed078bb6c39e37b5c07 op=46 crcmask=a5a5 lpcn=3821 gi=0 dst=7912300 src=3793787
+csbk ae0094b0abba15cd9cfd69d1 op=46 crcmask=a5a5 lpcn=2379 gi=0 dst=11254293 src=13475069
+csbk ae00bc410a7f78d1aebe62fb op=46 crcmask=a5a5 lpcn=3012 gi=1 dst=687992 src=13741758
+csbk ae00ab81d0ef775920d988bd op=46 crcmask=a5a5 lpcn=2744 gi=1 dst=13692791 src=5841113
+csbk ae00fe00000d33b181d94076 op=46 crcmask=a5a5 lpcn=4064 gi=0 dst=3379 src=11633113
+csbk ae004d30323e7644cd3e3330 op=46 crcmask=a5a5 lpcn=1235 gi=0 dst=3292790 src=4508990
+csbk ae0087e0ae8d22ea08cab2b5 op=46 crcmask=a5a5 lpcn=2174 gi=0 dst=11439394 src=15337674
+csbk ae0088b1a770fb1698e74f2c op=46 crcmask=a5a5 lpcn=2187 gi=1 dst=10973435 src=1480935
+csbk ae00358123305f81d3fd8712 op=46 crcmask=a5a5 lpcn=856 gi=1 dst=2306143 src=8508413
+csbk ae0050c1a7bce81ded9e3379 op=46 crcmask=a5a5 lpcn=1292 gi=1 dst=10992872 src=1961374
+csbk ae00e5111f1c69c90c0eef9c op=46 crcmask=a5a5 lpcn=3665 gi=1 dst=2038889 src=13175822
+csbk ae009e418bb3d1819980b376 op=46 crcmask=a5a5 lpcn=2532 gi=1 dst=9155537 src=8493440
+csbk ae00a1d1bcb5fc90a8fb1961 op=46 crcmask=a5a5 lpcn=2589 gi=1 dst=12367356 src=9480443
+csbk ae0068d1c16630c3a9890f3a op=46 crcmask=a5a5 lpcn=1677 gi=1 dst=12674608 src=12822921
+csbk b9000000000001000000404f op=57 crcmask=a5a5 mask=0 reg=0 backoff=0 pcn=1 ms=0
+csbk b90000601f0ffeffffffd0e4 op=57 crcmask=a5a5 mask=24 reg=1 backoff=15 pcn=4094 ms=16777215
+csbk b90000480306c627394baa16 op=57 crcmask=a5a5 mask=18 reg=0 backoff=3 pcn=1734 ms=2570571
+csbk b900005413019bc3d2ed9b7e op=57 crcmask=a5a5 mask=21 reg=1 backoff=3 pcn=411 ms=12833517
+csbk b90000440d017aeb593216eb op=57 crcmask=a5a5 mask=17 reg=0 backoff=13 pcn=378 ms=15423794
+csbk b90000240a0676b6a3d078af op=57 crcmask=a5a5 mask=9 reg=0 backoff=10 pcn=1654 ms=11969488
+csbk b900005408013bc52957d324 op=57 crcmask=a5a5 mask=21 reg=0 backoff=8 pcn=315 ms=12921175
+csbk b900001c14056b26bbb34a7d op=57 crcmask=a5a5 mask=7 reg=1 backoff=4 pcn=1387 ms=2538419
+csbk b90000200e030ae8686e58ac op=57 crcmask=a5a5 mask=8 reg=0 backoff=14 pcn=778 ms=15231086
+csbk b90000300e0df49b602cfd1f op=57 crcmask=a5a5 mask=12 reg=0 backoff=14 pcn=3572 ms=10182700
+csbk b900005c06095e11cd710616 op=57 crcmask=a5a5 mask=23 reg=0 backoff=6 pcn=2398 ms=1166705
+csbk b9000018170009088e662ec9 op=57 crcmask=a5a5 mask=6 reg=1 backoff=7 pcn=9 ms=560742
+csbk b900005c0b0c0ba1cd704ca2 op=57 crcmask=a5a5 mask=23 reg=0 backoff=11 pcn=3083 ms=10603888
+csbk b9000010110646483b0a160d op=57 crcmask=a5a5 mask=4 reg=1 backoff=1 pcn=1606 ms=4733706
+csbk b9000028120c6d66a496aa15 op=57 crcmask=a5a5 mask=10 reg=1 backoff=2 pcn=3181 ms=6726806
+csbk b90000001e0697d302eaf029 op=57 crcmask=a5a5 mask=0 reg=1 backoff=14 pcn=1687 ms=13828842
+csbk b90000181f0cbea89a38c14c op=57 crcmask=a5a5 mask=6 reg=1 backoff=15 pcn=3262 ms=11049528
+csbk b9000050040c983b59b8b51a op=57 crcmask=a5a5 mask=20 reg=0 backoff=4 pcn=3224 ms=3889592
+csbk b900001c1b0630a1d5b93d2d op=57 crcmask=a5a5 mask=7 reg=1 backoff=11 pcn=1584 ms=10606009
+csbk b90000000e0b16f29cbcd07a op=57 crcmask=a5a5 mask=0 reg=0 backoff=14 pcn=2838 ms=15899836
+csbk b9000034130889f99464d378 op=57 crcmask=a5a5 mask=13 reg=1 backoff=3 pcn=2185 ms=16356452
+csbk b90000480e0b22d6a3f7ce21 op=57 crcmask=a5a5 mask=18 reg=0 backoff=14 pcn=2850 ms=14066679
+slc 2000000 crc8=2c slco=2 model=0 netsite=0 reg=0 csc=0
+slc 2ffffff crc8=23 slco=2 model=3 netsite=4095 reg=1 csc=511
+slc 2671ce5 crc8=e1 slco=2 model=1 netsite=2503 reg=0 csc=229
+slc 2883864 crc8=1c slco=2 model=2 netsite=526 reg=0 csc=100
+slc 3d44182 crc8=77 slco=3 model=3 netsite=1296 reg=0 csc=386
+slc 2bb44e9 crc8=b4 slco=2 model=2 netsite=3793 reg=0 csc=233
+slc 2fadc4b crc8=77 slco=2 model=3 netsite=3767 reg=0 csc=75
+slc 282ec3a crc8=e8 slco=2 model=2 netsite=187 reg=0 csc=58
+slc 3f398e6 crc8=1e slco=3 model=3 netsite=3302 reg=0 csc=230
+slc 2c3c01b crc8=b0 slco=2 model=3 netsite=240 reg=0 csc=27
+slc 2102719 crc8=04 slco=2 model=0 netsite=1033 reg=1 csc=281
+slc 20ce5ce crc8=b0 slco=2 model=0 netsite=825 reg=0 csc=462
+slc 322f3ea crc8=1c slco=3 model=0 netsite=2236 reg=1 csc=490
+slc 2e2f005 crc8=3b slco=2 model=3 netsite=2236 reg=0 csc=5
+slc 2f587ee crc8=d9 slco=2 model=3 netsite=3425 reg=1 csc=494
+slc 2114d4d crc8=b3 slco=2 model=0 netsite=1107 reg=0 csc=333
+slc 3c1cd72 crc8=81 slco=3 model=3 netsite=115 reg=0 csc=370
+slc 284bd2d crc8=e9 slco=2 model=2 netsite=303 reg=0 csc=301
+slc 2760058 crc8=b9 slco=2 model=1 netsite=3456 reg=0 csc=88
+slc 2a959b4 crc8=ea slco=2 model=2 netsite=2646 reg=0 csc=436
+slc 3838bc2 crc8=ed slco=3 model=2 netsite=226 reg=1 csc=450
+slc 238fb6b crc8=09 slco=2 model=0 netsite=3646 reg=1 csc=363
+slc 24a980a crc8=52 slco=2 model=1 netsite=678 reg=0 csc=10
+slc 2861aad crc8=c5 slco=2 model=2 netsite=390 reg=1 csc=173
+slc 375d13b crc8=93 slco=3 model=1 netsite=3444 reg=0 csc=315
+slc 268669c crc8=ee slco=2 model=1 netsite=2585 reg=1 csc=156
+slc 2b6b8be crc8=6f slco=2 model=2 netsite=3502 reg=0 csc=190
+slc 2419024 crc8=dc slco=2 model=1 netsite=100 reg=0 csc=36
+slc 3251bb3 crc8=69 slco=3 model=0 netsite=2374 reg=1 csc=435
+slc 283bde3 crc8=9b slco=2 model=2 netsite=239 reg=0 csc=483
+slc 27def6a crc8=4b slco=2 model=1 netsite=3963 reg=1 csc=362
+slc 2183dfb crc8=20 slco=2 model=0 netsite=1551 reg=0 csc=507
+slc 3e120f0 crc8=ef slco=3 model=3 netsite=2120 reg=0 csc=240
+slc 2ece111 crc8=39 slco=2 model=3 netsite=2872 reg=0 csc=273
+slc 2d95184 crc8=b5 slco=2 model=3 netsite=1620 reg=0 csc=388
+slc 21d6c0a crc8=20 slco=2 model=0 netsite=1883 reg=0 csc=10
+slc 3427ca1 crc8=5a slco=3 model=1 netsite=159 reg=0 csc=161
+slc 280a822 crc8=79 slco=2 model=2 netsite=42 reg=0 csc=34
+slc 21efe0c crc8=44 slco=2 model=0 netsite=1983 reg=1 csc=12
+slc 2404257 crc8=79 slco=2 model=1 netsite=16 reg=1 csc=87
+syscode 0000 model=0 net=0 site=0 par=0
+syscode 3fff model=0 net=511 site=7 par=3
+syscode 2e03 model=0 net=368 site=0 par=3
+syscode 148e model=0 net=164 site=3 par=2
+syscode 1583 model=0 net=172 site=0 par=3
+syscode 2cbb model=0 net=357 site=6 par=3
+syscode 2c9f model=0 net=356 site=7 par=3
+syscode 1ee6 model=0 net=247 site=1 par=2
+syscode 03b2 model=0 net=29 site=4 par=2
+syscode 3ab7 model=0 net=469 site=5 par=3
+syscode 4000 model=1 net=0 site=0 par=0
+syscode 7fff model=1 net=127 site=31 par=3
+syscode 5a0a model=1 net=52 site=2 par=2
+syscode 684b model=1 net=80 site=18 par=3
+syscode 606d model=1 net=64 site=27 par=1
+syscode 4907 model=1 net=18 site=1 par=3
+syscode 4ae2 model=1 net=21 site=24 par=2
+syscode 700e model=1 net=96 site=3 par=2
+syscode 7c30 model=1 net=120 site=12 par=0
+syscode 4fcb model=1 net=31 site=18 par=3
+syscode 8000 model=2 net=0 site=0 par=0
+syscode bfff model=2 net=15 site=255 par=3
+syscode 8457 model=2 net=1 site=21 par=3
+syscode a117 model=2 net=8 site=69 par=3
+syscode abb6 model=2 net=10 site=237 par=2
+syscode b51a model=2 net=13 site=70 par=2
+syscode bf16 model=2 net=15 site=197 par=2
+syscode a516 model=2 net=9 site=69 par=2
+syscode b0ab model=2 net=12 site=42 par=3
+syscode a66f model=2 net=9 site=155 par=3
+syscode c000 model=3 net=0 site=0 par=0
+syscode ffff model=3 net=3 site=1023 par=3
+syscode caba model=3 net=0 site=686 par=2
+syscode fcc9 model=3 net=3 site=818 par=1
+syscode d594 model=3 net=1 site=357 par=0
+syscode fce6 model=3 net=3 site=825 par=2
+syscode deca model=3 net=1 site=946 par=2
+syscode f674 model=3 net=3 site=413 par=0
+syscode d546 model=3 net=1 site=337 par=2
+syscode c047 model=3 net=0 site=17 par=3
+bad b6009bc161ffe0ba549a873f crcmask=a5a5 flipped=40
+bad b1002de2b593fb3113fe3abb crcmask=a5a5 flipped=73
+bad 970095e0a2a7a7d240a4f0b2 crcmask=a5a5 flipped=2
+bad b2000b13a670b57dd8b4a6dc crcmask=a5a5 flipped=22
+bad b60021b259daafc9c3b3da70 crcmask=a5a5 flipped=21
+bad b500941107725b621ce69bd0 crcmask=a5a5 flipped=6
+bad b200d1e2e70588186b2bd241 crcmask=a5a5 flipped=58
+bad b702b33912e4dcaddf69cdc2 crcmask=a5a5 flipped=14
+bad b0008132d5ad3363cd2eafbb crcmask=a5a5 flipped=67
+bad b80022e2d1b0c3e5654dc075 crcmask=a5a5 flipped=32
+bad b400b691691030444c7359d4 crcmask=a5a5 flipped=91
+bad b300a628b24c04253d3cb03d crcmask=a5a5 flipped=82
+bad b400e7c82e4626a7b9cf5a9a crcmask=a5a5 flipped=18
+bad b00060225d5118a4cf5fcc02 crcmask=a5a5 flipped=22
+bad b0005cd868a9f4722a9d9e08 crcmask=a5a5 flipped=36
+bad b4004ec36835f921dbd2de39 crcmask=a5a5 flipped=74
+bad b900d763b41a1abea121f0dc crcmask=a5a5 flipped=7
+bad b0009d39c87733681739172c crcmask=a5a5 flipped=72
+bad b800bbc9c9aa343ffcd5c7a5 crcmask=a5a5 flipped=17
+bad a3002d3873664b5d0301335d crcmask=a5a5 flipped=3
+bad b8000533a830d00fd0db0825 crcmask=a5a5 flipped=28
+bad b2005831c46393cb1b79d0f8 crcmask=a5a5 flipped=48
+bad b400de62e9e412a627193fe7 crcmask=a5a5 flipped=62
+bad b30039cab95770649bbfc3d2 crcmask=a5a5 flipped=5
+bad b400cae2122ec5a8e2a24af0 crcmask=a5a5 flipped=31
+bad b50013f09c8a251d5dde6f21 crcmask=a5a5 flipped=57
+bad b10034b1d652a16a4c0be36a crcmask=a5a5 flipped=48
+bad b300de9ad1108b7c1512a534 crcmask=a5a5 flipped=52
+bad b70088706021b8358126b1b3 crcmask=a5a5 flipped=75
+bad b5009550daa34780ba7c1f2f crcmask=a5a5 flipped=88
+bad b00032f172a8883bb70e7cd8 crcmask=a5a5 flipped=61
+bad b600ba73ea996f97fb93f675 crcmask=a5a5 flipped=7
+bad b500d438c276d2b8188b481c crcmask=a5a5 flipped=50
+bad b5003412d5a8076818851f0e crcmask=a5a5 flipped=50
+bad b500864a22013fff4ef7992d crcmask=a5a5 flipped=45
+bad b000ef6bac12b0b8e5d5f6fd crcmask=a5a5 flipped=69
+bad 91003059b54d96b0ebe63dd1 crcmask=a5a5 flipped=2
+bad b100a9f0fc1c947fddfcf161 crcmask=a5a5 flipped=48
+bad b0000c2376f12204f5c6a090 crcmask=a5a5 flipped=35
+bad b500d1789c43a73a26bb53a1 crcmask=a5a5 flipped=25
+bad b8006af260d32ccb20640896 crcmask=a5a5 flipped=95
+bad a1007900f60953822d46c2f1 crcmask=a5a5 flipped=3
+bad b60090581b4cbca4e61c3d5e crcmask=a5a5 flipped=41
+bad b608c14ac4b8e4a389ef91fe crcmask=a5a5 flipped=12
+bad b7002e6917a3c247f556de74 crcmask=a5a5 flipped=47
+bad b400bf91ef13ce6d29778d3c crcmask=a5a5 flipped=24
+bad b700d3f2decde596b612e778 crcmask=a5a5 flipped=51
+bad b3001da9b1a337913ec7f06f crcmask=a5a5 flipped=83
+bad b70018bb61456c10be1d1046 crcmask=a5a5 flipped=66
+bad b3002cb3e5022c4d0dea0de7 crcmask=a5a5 flipped=26
+bad b500cb59379ea7e1dff02743 crcmask=a5a5 flipped=40
+bad b81075abb1c635c943089e40 crcmask=a5a5 flipped=11
+bad b700f942765ce6e114e57b96 crcmask=a5a5 flipped=48
+bad b700fa10d0da535063c6b287 crcmask=a5a5 flipped=32
+bad b100639a26a78d874cb201ea crcmask=a5a5 flipped=50
+bad b500cdca2e304742734d3bc2 crcmask=a5a5 flipped=67
+bad b0000bb995c5fe12ab8c7b54 crcmask=a5a5 flipped=18
+bad b508d22ba71a071340b2e7c9 crcmask=a5a5 flipped=12
+bad b30095b14d9119fd3e6dc4e4 crcmask=a5a5 flipped=6
+bad b200b6c8e1cb583ee39117c3 crcmask=a5a5 flipped=54
+bad b100fc20fa2d3ba29cd886f5 crcmask=aaaa flipped=mask
+bad b100cb40a9e85d6902e03e42 crcmask=aaaa flipped=mask
+bad b100f39041ec9d7a8b386ab4 crcmask=aaaa flipped=mask
+bad b10049904eed13f08c36d467 crcmask=aaaa flipped=mask
+bad b100122085b436fc55483588 crcmask=aaaa flipped=mask
+bad b100127039f2a24083a926c3 crcmask=aaaa flipped=mask
+bad b1006460dafa6f17163b7313 crcmask=aaaa flipped=mask
+bad b100bcf03562270e9bec4dc1 crcmask=aaaa flipped=mask
+bad b100cbc0cf7d1c76d2591630 crcmask=aaaa flipped=mask
+bad b1005130c9edd41eb15668b1 crcmask=aaaa flipped=mask
+badslc 155dc61 crc8=96
+badslc a831209 crc8=69
+badslc 78f6bb1 crc8=53
+badslc be0fa85 crc8=50
+badslc 4c3580f crc8=f1
+badslc 53c1c18 crc8=f6
+badslc 4f055f0 crc8=a6
+badslc 408c17e crc8=0c
+badslc 4c2cee7 crc8=81
+badslc 50397a2 crc8=16

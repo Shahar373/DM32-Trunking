@@ -12,6 +12,8 @@
 | [09_TRUE_RX_ONLY.md](09_TRUE_RX_ONLY.md) | the lab image that cannot transmit: design, path audit, tests, what RF must still show |
 | [10_REGRESSION_RESULTS.md](10_REGRESSION_RESULTS.md) | test-all, Tier II, Tier III, RX-only, builds, reproducibility |
 | [11_SIMULATION_ARCHITECTURE.md](11_SIMULATION_ARCHITECTURE.md) | host simulation of the Tier III engine on synthetic sites |
+| [12_TIER3_VALIDATION.md](12_TIER3_VALIDATION.md) | test levels; independent ETSI vectors; scenarios, soak and the radio-core path against ground truth |
+| [13_CAPACITY_MAX_INTEROP_REQUIREMENTS.md](13_CAPACITY_MAX_INTEROP_REQUIREMENTS.md) | Capacity Max interoperability requirements, engine coverage, gaps (all NOT VERIFIED) |
 
 | Folder | Holds | In Git |
 |---|---|---|

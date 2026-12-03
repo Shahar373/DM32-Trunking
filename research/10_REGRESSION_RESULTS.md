@@ -91,3 +91,22 @@ Toolchain: `csky-elf-gcc` 14.2.0, binary SHA-256 `bc2d15a1…5892`. The rx-only 
 | ~~CI host job with `test-tier2` and `sim`~~ | ran on GitHub after the push (commit `252089c`): `make env check test`, `test-tier2` and `sim` all pass ([run](https://github.com/Shahar373/DM32-Trunking/actions/runs/47160937598)) |
 | Windows / WSL2 / Docker image | not available in this container |
 | Replay of real Tier III recordings | none authorised yet |
+
+## 6. Tier III Validation & Hardware Readiness phase (second run, 2026-12-03)
+
+The whole set run again after the phase's changes (`simulation/`, `tests/simcore`, the Windows kit; upstream and the
+overlay patch unchanged), same container, same pin `a8941a69`, pin clean before and after. Nothing flashed, no radio.
+
+| # | Run | Command | Result |
+|---|---|---|---|
+| 1 | Pin and repository hygiene (with the new lab-kit read-only check) | `make check` | **PASS** |
+| 2 | DMR Tier III host tests | `make test` | **PASS** (t3MsTest 34,398 checks, t3SiteTest 11, …; 0 failures) |
+| 3 | DMR Tier II regression | `make test-tier2` | **PASS** 24/24 |
+| 4 | Lab RX-only transmit attempts, 4 builds | `make test-rxonly` | **PASS** (lab: no TX in any of 12 scenarios; control keys as before); upstream suite on the overlay PASS |
+| 5 | Receive path through the radio core, lab + default builds, 6 sites | `make test-simcore` | **PASS** 12/12 runs, 0 false follows, 0 TX (doc 12 §4) |
+| 6 | ETSI vectors, upstream replay, scenario suite | `make sim` | **PASS**: 539 vectors 0 disagreements; replay 17/17; 13/13 scenarios (doc 12 §2-3) |
+| 7 | 24 h soak, ASan + UBSan | `make sim-soak` | **PASS**: 9,885/9,885, 0 false, 0 sends, no sanitizer finding |
+| 8 | Firmware full / minimal / lab, rebuilt from a fresh copy | `make fw-variants-repro` | **PASS**: `.bin` identical to the previous phase and between the two builds (full `8e43ead2…`, minimal `d684363c…`, lab `d66e63a6…`); stripped ELF identical; full ELF and map differ by debug-info paths only, as before |
+| 9 | No keying code in the lab image (both builds) | `tools/check-no-rf.sh` via row 8 | **PASS** |
+| 10 | Upstream's whole host suite | `make test-all` | **PASS**: exit 0, 233 test binary runs |
+| 11 | Windows lab kit (PowerShell) | — | **NOT RUN**: no PowerShell in the container. Static check only (row 1: no write in any script); first run on the lab PC |

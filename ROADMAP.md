@@ -34,14 +34,16 @@ Later phases need the owner's go-ahead in writing (see [docs/RESEARCH-RULES.md](
 
 | # | Milestone | Tests | Success criteria | Status |
 |---|---|---|---|---|
-| 2.1 | Simulation harness in our tree | builds upstream's `core/dmr/trunk` against our own test drivers, without editing upstream | runs in CI. Upstream's `t3SiteTest` and `t3ReplayTest` results reproduced | **started** ([research/11](research/11_SIMULATION_ARCHITECTURE.md)): `simulation/t3gen` synthetic sites pass upstream's `t3ReplayTest` (17/17, 5 seeds); runs in CI (passed on GitHub 2026-12-03) |
+| 2.1 | Simulation harness in our tree | builds upstream's `core/dmr/trunk` against our own test drivers, without editing upstream | runs in CI. Upstream's `t3SiteTest` and `t3ReplayTest` results reproduced | **done** ([research/11](research/11_SIMULATION_ARCHITECTURE.md), [research/12](research/12_TIER3_VALIDATION.md)): independent ETSI vectors (539, 0 disagreements); 13 scenarios with ground truth and event trace (loss, CRC errors, TSCC gap, registration, private, emergency, absolute grants, foreign FID, other network), all pass; 24 h soak under ASan/UBSan (9,885/9,885 calls, 0 false, 0 sends); the receive path through the radio core in the lab and default builds (6 sites, 0 TX). Host only: not a measurement on air |
 | 2.2 | Recorded Tier III control channel replay | `RFOUNDRY_T3_RECORDINGS` with recordings of an authorised system | engine reaches *camped*, with CRC and FEC error counts recorded | open (`make -C simulation replay` takes the manifest) |
 | 2.3 | Vendor CSBK survey (Cap+, LCP, Cap Max) in recordings | a passive classifier: FID, opcode, timing, slot use, never decoding content beyond headers | statistics per system; no transmit code | open |
+| 2.4 | Capacity Max interoperability requirements | a matrix of requirements from public sources, mapped to the engine and the host tests, with the experiment each needs | no requirement marked verified without that experiment | **done as a plan** ([research/13](research/13_CAPACITY_MAX_INTEROP_REQUIREMENTS.md)): 10 listen-only and 8 transmit requirements, all **NOT VERIFIED**; channel-plan form, CRC masks and vendor PDUs need an authorised recording |
 
 ## Phase 3: lab, receive only (needs the owner's go-ahead)
 
 | # | Milestone | Success criteria |
 |---|---|---|
+| 3.0 | Lab kit ready (no radio) | [hardware/windows-kit](hardware/windows-kit/README.md): port identification, tool checks, read-only backup wrapper, SHA-256 and calibration checks, restore-plan dry run, run-time measurement, [Go/No-Go](hardware/windows-kit/GO_NO_GO.md), data-flash and codec limits. **Written, not run** (no PowerShell in the project container) |
 | 3.1 | Full backups of program flash (1 MB) and data flash (16 MB) | two independent reads with matching SHA-256; factory calibration page located; stored off the repository. Procedure: [hardware/BACKUP_RESTORE_GUIDE.md](hardware/BACKUP_RESTORE_GUIDE.md) (written, not run); offline checker `tools/verify-dm32-backup.py` (tested on synthetic files only) |
 | 3.2 | Restore path rehearsed on paper, then verified | the NRF-049 stock file on hand, its SHA-256 matching `aff6b4dc…`; recovery via update mode and the ROM path documented step by step |
 | 3.3 | RF section (A/B) determined | recorded in DEVICE_PROFILE.md with the evidence. Options: [hardware/RF_REVISION_IDENTIFICATION.md](hardware/RF_REVISION_IDENTIFICATION.md) |
@@ -62,6 +64,8 @@ legally and technically possible. Transmit stays out of scope until a separate w
 | `CONFIG_DMR_TRUNK_TX=n` mistaken for a receive-only radio | shown by test (research/09 §5); lab runs use only the `rx-only-lab` image |
 | The RX-only patch drifts from upstream on a pin move | `tools/overlay.sh` fails if the patch does not apply; `make test-rxonly` and `check-no-rf.sh` re-run on every pin move |
 | Software RX-only taken as RF-proven | research/09 §6-7 keep the two apart; 3.4 needs the measurement |
-| No data-flash restore tool for the DM-32UV | backups are the record; nothing writes the protected ranges |
+| No data-flash restore tool for the DM-32UV | backups are the record; the firmware cannot write below 0x700000; the area above changes for good ([windows-kit/DATA_FLASH_RESTORE_LIMITS.md](hardware/windows-kit/DATA_FLASH_RESTORE_LIMITS.md)) |
+| NRF-049 codec never run on a radio upstream | first flash without the codec ([windows-kit/NRF049_CODEC_COMPATIBILITY.md](hardware/windows-kit/NRF049_CODEC_COMPATIBILITY.md)) |
+| Capacity Max uses CRC masks or a channel plan the engine does not expect | research/13 R04, R08: read them from an authorised recording before any claim |
 | Upstream moves fast (1377 commits) | pinned submodule; deliberate pin moves with the baseline re-run |
 | AMBE+2 licensing | never in the repository; codec taken from the owner's own radio or file |

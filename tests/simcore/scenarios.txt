@@ -1,0 +1,8 @@
+# The Tier III sites tests/simcore/run.sh puts through the radio core: name | t3gen arguments | simCoreTest arguments
+# (a subset of simulation/scenarios.txt: the core path is slower than t3sim, 5 ms steps)
+clean        | 1 180 |
+loss-crc     | 3 300 loss=20 crc=50 | --min-recall 0.98
+absolute-mbc | 4 300 absolute=30 |
+private-emrg | 5 300 private=40 emerg=30 |
+tscc-gap     | 7 300 gap=120:12 |
+combined     | 6 600 loss=10 crc=20 private=20 emerg=10 absolute=10 foreign=50 gap=300:12 reg=1 | --min-recall 0.98

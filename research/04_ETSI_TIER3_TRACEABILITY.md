@@ -118,6 +118,11 @@ Covered in detail in [03_DMR_CORE_ARCHITECTURE.md](03_DMR_CORE_ARCHITECTURE.md) 
 
 ## 5. What would move items to VERIFIED
 
+Since 2026-12-03 the PDU rows also pass **independent** ETSI vectors (built from the standard's field tables, no
+RadioFoundry code; research/12 §2), and the receive-side procedures pass scenario, soak and radio-core tests on
+synthetic sites with ground truth (research/12 §3-4). Those are host results on synthetic data, so no row moves to
+VERIFIED on them; Capacity Max is mapped separately in research/13 (all NOT VERIFIED).
+
 1. A legally received, recorded Tier III TSCC and payload channel from real infrastructure (licensed lab or an
    authorised system), replayed through `t3ReplayTest`/`t3SiteTest`: covers hunt, broadcasts, grants and late entry,
    with nothing transmitted.

@@ -5,7 +5,7 @@ UP := upstream/RadioFoundry
 # A receive-only Tier III build: upstream's switch for a listen-only trunking receiver
 RX_ONLY := CONFIG_DMR_TRUNK_TX=n
 
-.PHONY: help bootstrap env check test test-all test-tier2 test-rxonly sim upstream-config upstream-fw-check upstream-fw-repro fw-variants fw-variants-repro fw-sweep toolchain docker-build docker-test docker-shell
+.PHONY: help bootstrap env check test test-all test-tier2 test-rxonly test-simcore sim sim-soak upstream-config upstream-fw-check upstream-fw-repro fw-variants fw-variants-repro fw-sweep toolchain docker-build docker-test docker-shell
 
 help:
 	@echo "make bootstrap         fetch the pinned RadioFoundry submodule"
@@ -15,7 +15,9 @@ help:
 	@echo "make test-all          upstream's whole host test suite (minutes)"
 	@echo "make test-tier2        the DMR Tier II regression set, one test at a time (research/10)"
 	@echo "make test-rxonly       the lab RX-only image's transmit-attempt tests, patched tree (research/09)"
-	@echo "make sim               a synthetic Tier III site through upstream's replay test (research/11)"
+	@echo "make test-simcore      the Tier III receive path through the radio core, lab and default builds (research/12)"
+	@echo "make sim               ETSI vectors, upstream's replay test and the scenario suite (research/11, 12)"
+	@echo "make sim-soak          24 simulated hours with every impairment, under ASan and UBSan (research/12)"
 	@echo "make upstream-config   the DM-32UV feature switches of a receive-only trunking build"
 	@echo "make toolchain         fetch upstream's pinned csky-elf GCC 14.2.0 (prints the dir to add to PATH)"
 	@echo "make upstream-fw-check build the unmodified DM-32UV image, default and receive-only, with reports (never flashed)"
@@ -39,8 +41,12 @@ test-tier2:
 	tools/tier2-regression.sh
 test-rxonly:
 	tests/rxonly/run.sh
+test-simcore:
+	tests/simcore/run.sh
 sim:
 	$(MAKE) -C simulation
+sim-soak:
+	$(MAKE) -C simulation soak
 upstream-config:
 	@$(MAKE) --no-print-directory -C $(UP) BOARD=dm32 $(RX_ONLY) print-config | grep -E '^(DMR|DMR_TRUNK[A-Z_]*)='
 
