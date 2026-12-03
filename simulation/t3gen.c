@@ -91,11 +91,15 @@ static bool lost(void)
 	return false;
 }
 
+static bool on_air;	// the last PDU written reached the recording intact (not lost, corrupted or masked otherwise)
+
 static void burst(FILE *f, uint32_t ms, const char *dt, uint8_t slot, uint8_t cc, const uint8_t *d)
 {
+	on_air = false;
 	if (lost()) {
 		return;
 	}
+	on_air = true;
 	char t[40];
 	stamp(t, sizeof(t), ms);
 	fprintf(f, "{\"k\": \"b\", \"dt\": \"%s\", \"slot\": %u, \"cc\": %u", dt, slot, cc);
@@ -124,6 +128,9 @@ static void pdu(FILE *f, uint32_t ms, uint8_t slot, const char *dt, uint8_t d[T3
 	if (may_corrupt && opt.crc != 0 && irnd(1000) < opt.crc) {
 		d[2 + irnd(8)] ^= (uint8_t)(1u << irnd(8));	// one bit of the fields: the CRC no longer matches
 		corrupted++;
+		burst(f, ms, dt, slot, CC, d);
+		on_air = false;
+		return;
 	}
 	burst(f, ms, dt, slot, CC, d);
 }
@@ -144,6 +151,7 @@ static void csbk(FILE *f, uint32_t ms, uint8_t slot, const t3_csbk_t *p, bool ma
 		exit(2);
 	}
 	pdu(f, ms, slot, "CSBK", d, may_corrupt);
+	on_air = on_air && mask == T3_CRC_MASK_CSBK;
 }
 
 typedef struct {
@@ -155,6 +163,7 @@ typedef struct {
 	bool group, emergency, expect;
 	bool late;		// its first two grants are not sent
 	bool noclear;		// no P_CLEAR at its end
+	uint16_t grants;	// grants that reached the recording intact (calls.tsv column "grants")
 } call_t;
 
 #define CALLS_MAX 32768
@@ -254,7 +263,8 @@ int main(int argc, char **argv)
 	// (late entry); otherwise an Aloha. An absolute grant is an MBC: its header in one frame, CG_AP in the next.
 	// The short LC every 240 ms, the common slot counter one step per 60 ms frame (9 bits)
 	FILE *f = open_out(dir, "tscc.jsonl");
-	const call_t *mbc_next = NULL;
+	call_t *mbc_next = NULL;
+	bool mbc_hdr_ok = false;
 	int first = 0;
 	for (uint32_t t = 0, frame = 0; t < span; t += 60, frame++) {
 		bool silent = in_gap(t);
@@ -265,10 +275,11 @@ int main(int argc, char **argv)
 			t3_cdef_build(&cd, mbc_next->group ? T3_OP_TV_GRANT : T3_OP_PV_GRANT, d);
 			if (!silent) {
 				pdu(f, t, 1, "MBC_C", d, false);
+				mbc_next->grants += mbc_hdr_ok && on_air;
 			}
 			mbc_next = NULL;
 		} else {
-			const call_t *g = NULL;
+			call_t *g = NULL;
 			while (first < ncalls && calls[first].end <= t) {
 				first++;	// calls are in time order and do not overlap: only the next few can be on
 			}
@@ -294,12 +305,15 @@ int main(int argc, char **argv)
 						fprintf(stderr, "t3gen: cannot build the MBC header\n");
 						return 2;
 					}
+					mbc_hdr_ok = false;
 					if (!silent) {
 						pdu(f, t, 1, "MBC_H", d, false);
+						mbc_hdr_ok = on_air;
 					}
 					mbc_next = g;
 				} else if (!silent) {
 					csbk(f, t, 1, &p, true);
+					g->grants += on_air;
 				}
 			} else if (opt.bcast != 0 && irnd(1000) < opt.bcast) {
 				// A broadcast of this system the engine decodes and does not act on (doc research/24)
@@ -429,16 +443,18 @@ int main(int argc, char **argv)
 	fclose(f);
 
 	f = open_out(dir, "calls.tsv");	// the ground truth (simulation/t3rec.h t3truth_load)
-	fprintf(f, "start_ms\tend_ms\thz\tlcn\tslot\tdst\tsrc\tgroup\temergency\texpect\n");
-	int nexp = 0;
+	fprintf(f, "start_ms\tend_ms\thz\tlcn\tslot\tdst\tsrc\tgroup\temergency\texpect\tgrants\n");
+	int nexp = 0, nogrant = 0;
 	for (int i = 0; i < ncalls; i++) {
 		const call_t *c = &calls[i];
-		fprintf(f, "%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n", c->start, c->end, c->hz, c->lcn, c->slot, c->dst, c->src,
-			c->group, c->emergency, c->expect);
+		fprintf(f, "%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n", c->start, c->end, c->hz, c->lcn, c->slot, c->dst,
+			c->src, c->group, c->emergency, c->expect, c->grants);
 		nexp += c->expect;
+		nogrant += c->expect && c->grants == 0;
 	}
 	fclose(f);
 	printf("t3gen: %d calls (%d to follow) over %u s, syscode 0x%04x, TSCC %u Hz, %u records dropped, %u corrupted, "
-	       "%u other-mask -> %s\n", ncalls, nexp, span / 1000u, syscode, tscc.rx_hz, dropped, corrupted, altered, dir);
+	       "%u other-mask, %d to follow with no intact grant -> %s\n", ncalls, nexp, span / 1000u, syscode, tscc.rx_hz,
+	       dropped, corrupted, altered, nogrant, dir);
 	return 0;
 }

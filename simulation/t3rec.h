@@ -51,6 +51,7 @@ typedef struct {
 	uint32_t dst, src;
 	bool group, emergency;
 	bool expect;		// a listen-only radio in monitor mode, own ID 1, should follow it
+	int grants;		// grants that reached the recording intact; -1: not known (no "grants" column)
 } t3truth_t;
 
 static inline void t3rec_path(char *out, const char *dir, const char *rel)
@@ -257,7 +258,7 @@ static inline void t3recs_sort(t3recs_t *v)
 	qsort(v->r, v->n, sizeof(*v->r), t3rec_cmp);
 }
 
-// calls.tsv: start_ms end_ms hz lcn slot dst src group emergency expect
+// calls.tsv: start_ms end_ms hz lcn slot dst src group emergency expect [grants]
 static inline int t3truth_load(const char *path, t3truth_t *out, int max)
 {
 	FILE *f = fopen(path, "r");
@@ -267,13 +268,15 @@ static inline int t3truth_load(const char *path, t3truth_t *out, int max)
 	char line[512];
 	int n = 0;
 	while (fgets(line, sizeof(line), f) && n < max) {
-		unsigned long v[10];
-		if (sscanf(line, "%lu %lu %lu %lu %lu %lu %lu %lu %lu %lu", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
-			   &v[7], &v[8], &v[9]) != 10) {
+		unsigned long v[11];
+		int k = sscanf(line, "%lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5],
+			       &v[6], &v[7], &v[8], &v[9], &v[10]);
+		if (k < 10) {
 			continue;	// the header
 		}
 		out[n++] = (t3truth_t){ (uint32_t)v[0], (uint32_t)v[1], (uint32_t)v[2], (uint16_t)v[3], (uint8_t)v[4],
-					(uint32_t)v[5], (uint32_t)v[6], v[7] != 0, v[8] != 0, v[9] != 0 };
+					(uint32_t)v[5], (uint32_t)v[6], v[7] != 0, v[8] != 0, v[9] != 0,
+					k == 11 ? (int)v[10] : -1 };
 	}
 	fclose(f);
 	return n;

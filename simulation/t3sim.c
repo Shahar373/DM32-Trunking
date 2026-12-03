@@ -228,7 +228,7 @@ int main(int argc, char **argv)
 	}
 
 	// Compare with the ground truth
-	int nexp = 0, hit = 0, wrong = 0, dup = 0;
+	int nexp = 0, hit = 0, wrong = 0, dup = 0, unreach = 0, unreach_hit = 0;
 	uint32_t lat_max = 0;
 	double lat_sum = 0;
 	for (int k = 0; k < nfollows; k++) {
@@ -257,12 +257,20 @@ int main(int argc, char **argv)
 	for (int k = 0; k < ntruth; k++) {
 		nexp += truth[k].expect;
 		hit += truth[k].expect && truth_hit[k];
+		// A call none of whose grants reached the recording intact (lost, corrupted, another CRC mask): no radio can
+		// follow it from the control channel. Counted apart, never hidden (research/27 section 1)
+		bool none = truth[k].expect && truth[k].grants == 0;
+		unreach += none;
+		unreach_hit += none && truth_hit[k];
 		if (truth[k].expect && !truth_hit[k] && missed_shown++ < 5) {
-			printf("  missed: %u-%u ms dst %u %s %u Hz slot %u\n", truth[k].start, truth[k].end, truth[k].dst,
-			       truth[k].group ? "group" : "individual", truth[k].hz, truth[k].slot);
+			printf("  missed: %u-%u ms dst %u %s %u Hz slot %u%s\n", truth[k].start, truth[k].end, truth[k].dst,
+			       truth[k].group ? "group" : "individual", truth[k].hz, truth[k].slot,
+			       none ? " (no grant of it reached the recording intact)" : "");
 		}
 	}
 	double recall = nexp ? (double)hit / nexp : 1.0;
+	int nreach = nexp - unreach, hreach = hit - unreach_hit;
+	double recall_reach = nreach ? (double)hreach / nreach : 1.0;
 	uint32_t span = recs.r[recs.n - 1].t - t0;
 	bool ok = true;
 	printf("t3sim: %zu records (%zu unreadable), %u s; camped after %u ms, camped or following %.1f %%\n", recs.n, recs.bad,
@@ -273,6 +281,8 @@ int main(int argc, char **argv)
 	if (ntruth > 0) {
 		printf("t3sim: truth: %d calls, %d to follow; followed %d (recall %.3f), %d false, %d repeated; latency mean %.0f "
 		       "max %u ms\n", ntruth, nexp, hit, recall, wrong, dup, hit ? lat_sum / hit : 0.0, lat_max);
+		printf("t3sim: truth: %d of them with no intact grant on air (%d followed anyway); of the %d with one, followed "
+		       "%d (recall %.4f)\n", unreach, unreach_hit, nreach, hreach, recall_reach);
 	}
 	printf("t3sim: transitions: hunt>camped %u, camped>follow %u, follow>camped %u, camped>hunt %u, follow>hunt %u\n",
 	       transitions[T3_HUNT][T3_CAMPED], transitions[T3_CAMPED][T3_FOLLOW], transitions[T3_FOLLOW][T3_CAMPED],
@@ -286,12 +296,14 @@ int main(int argc, char **argv)
 		CHECK((int)ms.st.hunts <= max_hunts, "%u hunts, at most %d", ms.st.hunts, max_hunts);
 		if (ntruth > 0) {
 			CHECK(recall >= min_recall, "recall %.3f below %.3f", recall, min_recall);
+			CHECK(recall_reach >= min_recall, "recall over calls with an intact grant %.4f below %.3f", recall_reach,
+			      min_recall);
 			CHECK(wrong <= max_false, "%d false follows, at most %d", wrong, max_false);
 		}
 	}
 	if (trace) {
-		fprintf(trace, "{\"ev\": \"summary\", \"records\": %zu, \"follows\": %d, \"expected\": %d, \"hit\": %d, \"false\": %d, "
-			"\"hunts\": %u, \"crc_bad\": %u, \"sends\": %u, \"pass\": %s}\n", recs.n, nfollows, nexp, hit, wrong,
+		fprintf(trace, "{\"ev\": \"summary\", \"records\": %zu, \"follows\": %d, \"expected\": %d, \"hit\": %d, \"no_grant\": %d, \"false\": %d, "
+			"\"hunts\": %u, \"crc_bad\": %u, \"sends\": %u, \"pass\": %s}\n", recs.n, nfollows, nexp, hit, unreach, wrong,
 			ms.st.hunts, ms.st.crc_bad, sends, ok ? "true" : "false");
 		fclose(trace);
 	}

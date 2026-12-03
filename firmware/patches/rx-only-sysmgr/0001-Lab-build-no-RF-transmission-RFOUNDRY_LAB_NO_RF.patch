@@ -1,0 +1,150 @@
+From 4aee72f3820ab2d7b0ecc75fbf9819a6c4ed8eb9 Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Thu, 3 Dec 2026 16:53:54 +0000
+Subject: [PATCH] Lab build: no RF transmission (RFOUNDRY_LAB_NO_RF)
+
+DM32-Trunking patch, not upstream. With RFOUNDRY_LAB_NO_RF=1 the radio core refuses
+every keying (tx_check, tx_held, key_tx), and the dm32 board refuses tx(), keeps both PA
+selects low and DAC B at 0 in pa_select/pa_key/burst_on, and the debug link's FD6818 and
+SoC register writes are refused. The dm32 board.mk of this overlay sets it to 1. Default 0:
+nothing changes for other builds.
+---
+ boards/dm32/board.mk      |  2 ++
+ boards/dm32/radio_dm32.c  | 20 ++++++++++++++++++++
+ core/config.h             |  6 ++++++
+ core/radio/radio_sm.c     |  8 ++++++--
+ platform/hrc7000/system.c |  4 ++--
+ 5 files changed, 36 insertions(+), 4 deletions(-)
+
+diff --git a/boards/dm32/board.mk b/boards/dm32/board.mk
+index 07ca4121..fb070bc9 100644
+--- a/boards/dm32/board.mk
++++ b/boards/dm32/board.mk
+@@ -13,3 +13,5 @@ BOARD_DIRS := boards/dm32 drivers/rf/rfbus drivers/rf/fd6818 drivers/rf/subaudio
+ # The 240x320 panel at full resolution in 16 colors (display_dm32.c). The frame buffer holds only the safe area inside
+ # the bezel's insets, so config.mk sizes it (GFX_FB_BYTES) once the insets are known. 320 panel rows
+ MCU_DEFS   += -DGFX_INDEXED=1 -DGFX_FB_SAFE_AREA=1 -DGFX_MAX_ROWS=320u
++# DM32-Trunking lab overlay (firmware/patches/rx-only): this tree builds only the image that cannot transmit
++MCU_DEFS   += -DRFOUNDRY_LAB_NO_RF=1
+diff --git a/boards/dm32/radio_dm32.c b/boards/dm32/radio_dm32.c
+index 3f7ea706..e58715c4 100644
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -177,11 +177,19 @@ static void lna(uint32_t hz, bool on)
+ 
+ static void pa_select(void)
+ {
++#if RFOUNDRY_LAB_NO_RF
++	pa_off();	// the lab build: both PA selects stay low, DAC B at 0
++	return;
++#endif
+ 	hrc_pin_write(tx_uhf ? PIN_UHF_PA : PIN_VHF_PA, true);
+ }
+ 
+ static void pa_key(void)
+ {
++#if RFOUNDRY_LAB_NO_RF
++	pa_off();
++	return;
++#endif
+ 	pa_select();
+ 	DAC_DATA_B = tx_drive;
+ }
+@@ -285,6 +293,11 @@ static void burst_switch(void)
+ // point from the RF TX interrupt. Without a boost the PA is keyed at its point at the step's drive
+ static void burst_on(hrc_rfburst_wait_fn at, hrc_rfburst_wait_fn wait)
+ {
++#if RFOUNDRY_LAB_NO_RF
++	(void)at; (void)wait;
++	pa_off();	// the lab build: no switch to TX, no PA
++	return;
++#endif
+ 	(void)wait;
+ 	bool boost = dmr_keyed && ku.boost != 0u;
+ 	bool split = tx_hz != rx_hz;
+@@ -574,6 +587,10 @@ static void keyup_plan(uint32_t hz)
+ 
+ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tone)
+ {
++#if RFOUNDRY_LAB_NO_RF
++	(void)hz; (void)bw; (void)power; (void)tone;
++	return false;	// the lab build: refused before anything is set up
++#endif
+ 	if (!board_in_band(hz, true) || rf_unlocked) {
+ 		return false;
+ 	}
+@@ -942,6 +959,9 @@ bool dm32_chip_reg(uint8_t chip, uint8_t page, uint8_t reg, uint32_t *val, bool
+ 		return false;	// fd.bus: not attached yet (radio init)
+ 	}
+ 	if (write) {
++#if RFOUNDRY_LAB_NO_RF
++		return false;	// the lab build: the FD6818 is read only here (a write could set its TX state)
++#endif
+ 		rfbus_write(fd.bus, reg, (uint16_t)*val);
+ 	}
+ 	*val = rfbus_read(fd.bus, reg);
+diff --git a/core/config.h b/core/config.h
+index e0f0a92f..2178ff0c 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -47,6 +47,12 @@
+ #ifndef CONFIG_DMR_ROAMING
+ #define CONFIG_DMR_ROAMING		CONFIG_DMR
+ #endif
++// DM32-Trunking lab build (firmware/patches/rx-only): no RF transmission by any path. 1 refuses every keying in the
++// radio core (tx_check, key_tx) and, on boards that honour it, at the PA, the RF chip and the debug link's register
++// writes. 0, the default, changes nothing
++#ifndef RFOUNDRY_LAB_NO_RF
++#define RFOUNDRY_LAB_NO_RF		0
++#endif
+ #ifndef CONFIG_DMR_TRUNK
+ #define CONFIG_DMR_TRUNK		CONFIG_DMR
+ #endif
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 9db5a4d3..cae038e8 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -1535,11 +1535,15 @@ static bool sfr_repeats_now(void)
+ // can't key there would
+ static bool tx_held(const radio_sm_t *sm)
+ {
+-	return sm->set.tx_inhibit || (board_hwopt_pending() != NULL) || (sm->batt.level == BATT_CRITICAL);
++	return RFOUNDRY_LAB_NO_RF || sm->set.tx_inhibit || (board_hwopt_pending() != NULL) || (sm->batt.level == BATT_CRITICAL);
+ }
+ 
+ static bool key_tx(const radio_sm_t *sm, uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tone)
+ {
++#if RFOUNDRY_LAB_NO_RF
++	(void)sm; (void)hz; (void)bw; (void)power; (void)tone;
++	return false;	// the lab build: nothing reaches the board's tx()
++#endif
+ 	if (tx_held(sm)) {
+ 		return false;
+ 	}
+@@ -1555,7 +1559,7 @@ static uint8_t tx_check(const radio_sm_t *sm)
+ 	const channel_t *ch = &sm->view.ch;
+ 	// A trunked channel's frequencies are the system's: checked when it keys (p25t_tick, p25t_burst)
+ 	bool trunk = ch->kind == CODEPLUG_KIND_P25_TRUNK;
+-	if (sm->set.tx_inhibit || (!trunk && !tx_limit_allows(ch->tx_hz))) {
++	if (RFOUNDRY_LAB_NO_RF || sm->set.tx_inhibit || (!trunk && !tx_limit_allows(ch->tx_hz))) {
+ 		return TXDENY_INHIBIT;		// the test TX limit denies PTT as the inhibit does
+ 	}
+ #if CONFIG_AM_RX
+diff --git a/platform/hrc7000/system.c b/platform/hrc7000/system.c
+index 5b736ec2..c629f720 100644
+--- a/platform/hrc7000/system.c
++++ b/platform/hrc7000/system.c
+@@ -77,8 +77,8 @@ static bool mem_window(unsigned i, hal_mem_window_t *w)
+ // between them
+ static bool reg(uint32_t addr, uint32_t *val, bool write)
+ {
+-	if (!hrc_reg_allowed(addr)) {
+-		return false;
++	if (!hrc_reg_allowed(addr) || (RFOUNDRY_LAB_NO_RF && write)) {
++		return false;	// the lab build: SoC registers are read only (GPIO B holds the PA selects)
+ 	}
+ 	uint32_t psr = hrc_irq_save();
+ 	if (write) {
+-- 
+2.43.0
+
