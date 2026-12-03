@@ -256,3 +256,22 @@ CRLF line ends (CI checks them out as `.gitattributes` says) and looked for LF; 
 tests use a stand-in whose board name was not a C string, so upstream's `image_board_check` rightly refused it as
 another radio's. Both were test defects, not tool defects; fixed, and `make test-tools` rerun here both with the real
 lab image (106 OK) and without it (106 OK, 2 skipped, as on CI).
+
+## Phase 6b (2026-12-03): fail-closed codec run-time and RF verdicts, Windows PowerShell 5.1 in CI
+
+After the owner's Windows offline run (research/18 §7) and the corrections of research/23 §7. Run in this container at
+`0681b9b` (tests and fixtures as in `f984a54`); upstream pin `a8941a69`, clean.
+
+| Check | Result |
+|---|---|
+| `make check` | **PASS** |
+| `make test-tools`: 126 tests (new: `test_codec_runtime.py` 12, `test_rf_verdict.py` 8) | **PASS** |
+| `make test`, `test-tier2`, `test-rxonly`, `test-simcore`, `sim`, `sim-soak`, `test-all` | **PASS** (t3MsTest 34,398 checks; Tier II 24/0; soak 9,885/9,885, 0 false; 101 PASSED lines) |
+| `make fw-variants-repro` | **PASS**: lab `.bin` `d66e63a6…` identical |
+| `tools/make-install-package.sh --check` | **PASS** |
+| CI `host` on `f984a54` | **PASS** |
+| CI `windows-ps` on `f984a54`: Windows PowerShell **5.1.20348** (Desktop) | **PASS**: `Invoke-PsKitTests.ps1` 78/78 (every kit script parsed by PowerShell, guards, both verdict scripts offline end to end, codec approval with their logs); 26 unit tests |
+
+CI on `0681b9b` failed: the fixtures were named `*.log`, which `.gitignore` keeps out of Git (private lab logs), so
+they were never committed. Renamed to `*.capture.txt` in `f984a54`; the ignore rule is unchanged.
+The live (radio) paths of both scripts are still run only on the owner's PC: CI exercises their offline modes.
