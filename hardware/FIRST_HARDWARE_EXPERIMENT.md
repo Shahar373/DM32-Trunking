@@ -36,6 +36,15 @@ from stage 2 to the end; any emission at any stage is a stop.
 |---|---|---|
 | 2026-12-03 | 1 (owner, plain upstream `stubtool --write-app`) | **stopped before writing**: upstream's first-stage check refused (research/17); boot ROM, stub, CONFIG dm32 and `C84014` all succeeded; nothing written. Fixed by `tools/dm32-stubtool.py`; stage 0c must be rerun |
 
+| 2026-12-03 | 1 (owner, `Install-Dm32LabImage.ps1` through `dm32-stubtool.py`) | **PASS** (tool): 107/107 sectors, CRC; `Test-Dm32Progmem -Against installed` identical |
+| 2026-12-03 | 2 Boot | **PASS** (observation + debug link answered) |
+| 2026-12-03 | 3 Display, 4 Buttons | **PASS** (owner observation). PTT refusal under an RF monitor: not yet |
+| 2026-12-03 | 5 Flash init + calibration | **PASS** (firmware-reported: `flash 852018`, `cal factory`; `uo 0`) |
+| 2026-12-03 | 6 RF hardware ID | **`rf A`** (firmware-reported) |
+| 2026-12-03 | 7 RX-only | FM receive PASS (observation); **the instrument part is NOT RUN** (RF_MONITOR_PLAN.md) |
+| 2026-12-03 | 8 DMR Tier II | **PASS** for conventional voice on VFO (firmware-reported counters, research/18 §3) |
+| — | 9 Tier III, 10 Endurance, 11 Back to stock | NOT RUN |
+
 ## After the experiment
 
 - Copy the logs and the lab log to the private backup copies. **None of them goes into Git** (the README of

@@ -36,6 +36,8 @@ The next actions are in [NEXT_STEPS.md](NEXT_STEPS.md).
 | G3.6 | open (new) | `Probe-Dm32Flash.ps1`: `852018`, no protection bits, calibration scan at 0xB3000 equal to the backup (research/14) |
 | G3.7 | open (new) | `dm32-cal-decode.py` on `cal_page.bin`: plausible values, no int32-overflow warning |
 | G3.8 | open (new) | `Test-Dm32InstallReady.ps1`: READY (stock, dump and image agree; install and restore rehearsed offline through `tools/dm32-stubtool.py`; restore files ready). Rerun after the research/17 fix |
+| — | **install, 2026-12-03** | done with the owner's approval: 107/107 sectors, full comparison identical; boot, `flash 852018`, `cal factory`, `rf A`, DMR conventional receive (research/18). **Any further flash needs a new approval** |
+| G4.2 | **open** | the external RF measurement (RF_MONITOR_PLAN.md, `Record-Dm32RfTest.ps1`) has not been run: RX-only on air NOT VERIFIED |
 | — | **first install attempt, 2026-12-03** | stopped before writing by upstream's first-stage check (research/17); the radio is unchanged |
 | G4.1-G4.3 | open | stop criteria and stages ([../FIRST_HARDWARE_EXPERIMENT.md](../FIRST_HARDWARE_EXPERIMENT.md)), RF monitor, restore rehearsal on paper |
 

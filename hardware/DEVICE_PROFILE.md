@@ -16,7 +16,8 @@ Last updated: 2026-12-03.
 | RadioFoundry board | `dm32` | Expected | upstream `boards/dm32` covers every DM-32UV |
 | SoC | Hongruan HR_C7000 (Dahua DH4570), C-SKY CK803S core | Expected | upstream `docs/spec/hardware-dm32.md` 1 |
 | RF transceiver | FD6818 | Expected | upstream `hardware-dm32.md` 8 |
-| RF section revision | **UNKNOWN** (A = classic set-up, or B = newer section) | UNKNOWN | see [RF_REVISION_IDENTIFICATION.md](RF_REVISION_IDENTIFICATION.md) |
+| RF section revision | **A** (classic set-up) | **Verified** (owner, firmware-reported: RadioFoundry `diag` `rf A`, 2026-12-03) | research/18; [RF_REVISION_IDENTIFICATION.md](RF_REVISION_IDENTIFICATION.md) |
+| Running firmware | RadioFoundry lab RX-only image `d66e63a6…` (research/09), installed 2026-12-03, 107/107 sectors, full 1 MB comparison identical | **Verified** (owner, tool) | research/18 |
 | Program flash | 1 MB SPI NOR, XIP at 0x03000000. **JEDEC `C8 40 14`**: GigaDevice, 8 Mbit (GD25Q80 class) | **Verified** (ID read by the boot-ROM stub; a full 1 MB read twice) | owner, lab PC, 2026-12-03; upstream `hardware-dm32.md` 2, 13 |
 | Data flash | 16 MB SPI NOR. **JEDEC `85 20 18`**: Puya, 128 Mbit (PY25Q128HA class) | **Verified** (ID read by the stub; a full 16 MB read twice) | owner, lab PC, 2026-12-03. Upstream: the Puya part is fitted with both RF sections, so it says nothing about A/B (`hardware-dm32.md` §8.10, line 1200); the pinned driver accepts it (`platform/hrc7000/flash_spi0.c:72`), while `hardware-dm32.md` §16 item 11 still says "Puya-flash radios fail flash init" (see 2.5) |
 | Programming port | K1 two-pin jack, UART0. The USB-C socket on the battery only charges | Expected (jack, UART) | upstream `docs/spec/dm32-stock-cps.md` 1 |
@@ -155,11 +156,24 @@ expectation of A is not evidence). Ways to settle it without writing to the radi
 
 Until this is settled, every plan for this radio carries both A and B.
 
+## 2.7 First results under RadioFoundry (research/18)
+
+| Item | Result | How known |
+|---|---|---|
+| Data flash init on the Puya part | `flash 852018`: PASS | firmware-reported |
+| Factory calibration | `cal factory`: PASS | firmware-reported |
+| UART overruns | `uo 0` | firmware-reported |
+| Display, keys, menus, VFO, FM receive | PASS | owner observation |
+| DMR receive, conventional, VFO | 2 calls, 139 voice bursts, 417 voice frames, 0 lost, 0 CRC errors, RSSI −41 dBm | firmware-reported |
+| Transmit | firmware's own timer 0 ms; **no external RF measurement yet** | firmware-reported; RX-only on air NOT VERIFIED |
+| Tier III, Capacity Max, Capacity Plus | not tested | NOT VERIFIED |
+
 ## 4. Change log
 
 | Date | Change |
 |---|---|
 | 2026-12-03 | Created. Firmware build verified on the radio. Chips and revision expected, not verified |
+| 2026-12-03 | Lab RX-only image installed and running (owner): RF section **A**, `flash 852018`, `cal factory`, DMR conventional receive (research/18). External RF measurement, Tier III: not yet |
 | 2026-12-03 | First install attempt (owner): boot ROM, stub, CONFIG dm32, `C84014` OK; refused before writing by upstream's first-stage check, because the stock application's first word is `2C 11 01 C0` (research/17). Nothing written |
 | 2026-12-03 | Phase 4 (owner-reported): offline backup checks, NRF-049 codec window, calibration page 0xB3000, stock file = application area (873,708 B), dry run 854 blocks. Puya analysis (research/14); restore route A decided (research/16); RF section A inferred, not verified |
 | 2026-12-03 | Owner's lab PC run: cable CH340 on COM4; bootloader answered `BFUV32-V2`; boot ROM + stub v7 at 300000 baud; program flash `C84014`, data flash `852018` (Puya, not the GD/Boya expected); two full backups, identical, 0 retries; nothing written. RF revision still UNKNOWN (the flash chips don't tell it) |

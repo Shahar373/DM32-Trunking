@@ -115,3 +115,10 @@ word.
   stub install (`board.toml` `tested = true`, stub README measured installs), which says it does not check; that is
   upstream's measurement on other radios, not on this one. FIRST_HARDWARE_EXPERIMENT.md stage 2 is where it shows; if
   the radio stays in the bootloader, the way back is route A (the boot ROM does not depend on the bootloader).
+
+## 8. Outcome on the radio (2026-12-03, owner)
+
+The install through `tools/dm32-stubtool.py` wrote 107/107 sectors with CRC read-back, and the full 1 MB comparison
+with `expected_progmem.bin` was identical: the board-aware write is **VERIFIED (owner, tool)** on this radio. The
+Baofeng bootloader started the RadioFoundry image, whose first word is `80 C0 20 70`: on this radio the bootloader does
+not require `2C 11 01 C0` (§7, closed). research/18.
