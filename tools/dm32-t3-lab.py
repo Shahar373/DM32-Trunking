@@ -147,7 +147,8 @@ def codeplug_table(p):
         ("NET", str(p["net"])),
         ("Category (PAR)", p["radio_par"].upper()),
         ("Colour code", str(p["cc"])),
-        ("Options", "0x%04x (%s)" % (p["opts"], ", ".join(k for k, v in T3_OPT.items() if p["opts"] & v))),
+        ("Options (codeplug)", "0x%04x (%s; listen only is the header's transmit flag, bit 0x0001 is reserved there)"
+         % (p["opts"] & ~0x0801, ", ".join(k for k, v in T3_OPT.items() if p["opts"] & v & ~0x0801) or "none")),
         ("Fixed plan: MS TX of first channel", "%s MHz" % mhz(pl["base_tx_hz"])),
         ("Fixed plan: first LCN", str(pl["first_lcn"])),
         ("Fixed plan: separation code", "%d (%d Hz)" % (pl["sep_code"], SEP_HZ[pl["sep_code"]])),

@@ -54,9 +54,12 @@ lab image: `CONFIG_TASK_STACKS=y`, `CONFIG_DEBUGLINK=y`):
 | `watchdog.max_gap_ms`, `idle_age_ms`, `feeds` | longest time the idle task did not run: the CPU-load proxy (there is no CPU-load figure on this core) | below the watchdog timeout with margin; record it |
 | `reset.*`, `crash` | reset cause, crash record | no unexpected reset, no record |
 
-`hardware/windows-kit/Measure-Dm32Runtime.ps1` reads exactly these with read-only commands and writes a CSV. The DMR
-reception of research/18 ran without a reset or crash reported, but no `tasks` / `watchdog` reading was recorded:
-**stack and heap at run time: UNKNOWN.**
+`hardware/windows-kit/Measure-Dm32Runtime.ps1` reads exactly these with read-only commands and writes a CSV.
+
+**Baseline, lab image without codec (owner, 2026-12-03; research/18 §6): PASS.** 11 tasks, untracked 0; least free
+stack 460 B (any task); audio task 5,820 B free; heap least free 4,960 B; watchdog max idle gap 275 ms; no crash
+record. One short reading: the 1 h and 8 h runs (R2, R3) and the same with the codec are still to do. With the codec
+the audio task's figure is the one to watch: its static allowance (4,096 B for the codec) is an estimate.
 
 ## 3. Plan
 

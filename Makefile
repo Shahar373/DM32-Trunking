@@ -15,7 +15,7 @@ help:
 	@echo "make test-all          upstream's whole host test suite (minutes)"
 	@echo "make test-tier2        the DMR Tier II regression set, one test at a time (research/10)"
 	@echo "make test-rxonly       the lab RX-only image's transmit-attempt tests, patched tree (research/09)"
-	@echo "make test-tools         unit tests of the offline tools: backup verifier, flash probe, cal decoder, install prep, stubtool front end, Tier III lab and watcher, codec check"
+	@echo "make test-tools         unit tests of the offline tools: backup verifier, flash probe, cal decoder, install prep, stubtool front end, Tier III lab, watcher and records, codec check and install prep, PowerShell kit static checks"
 	@echo "make install-package    zip the reproducible lab RX-only image for the Windows install kit (after fw-variants-repro)"
 	@echo "make test-simcore      the Tier III receive path through the radio core, lab and default builds (research/12)"
 	@echo "make sim               ETSI vectors, upstream's replay test and the scenario suite (research/11, 12)"

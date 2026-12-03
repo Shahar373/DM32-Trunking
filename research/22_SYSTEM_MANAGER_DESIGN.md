@@ -40,6 +40,7 @@ Two parts, both over the existing USB cable and the existing debug link:
 | Part | What | Writes? |
 |---|---|---|
 | **Monitor** (exists now) | `tools/dm32-t3-watch.py` / `Watch-Dm32Tier3.ps1`: events CSV, snapshots, TX alarm. Next: a live text dashboard (state, counters, last 20 events) in the same script, `--dashboard` | no |
+| **Records** (exists now) | `tools/dm32-t3-records.py`: the profile → system / channel / tag records, byte-identical to upstream's encoders; decode; listen-only audit | no (prints only) |
 | **Lab profile** (exists now) | `tools/dm32-t3-lab.py`: one JSON profile → staging command, Codeplug Editor values, host replay | no (prints only) |
 | **Configurator** (proposed) | `tools/dm32-t3-config.py`: reads the radio's systems (`cps_fast.py read`, then decodes KV 0x0100-0x04FF with upstream's record layouts), shows a diff against a profile, and writes changes with CPKV (`DebugLink.cpkv_set`). Refuses a transmit flag on a radio whose `t3.tx_built` is 0 (no use) and in lab mode always; makes a codeplug backup first; reads back and compares after each key | yes, gated |
 

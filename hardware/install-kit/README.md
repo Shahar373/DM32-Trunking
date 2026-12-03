@@ -1,4 +1,4 @@
-# DM-32UV install kit (Windows PowerShell 5.1): lab RX-only image
+# DM-32UV install kit (Windows PowerShell 5.1): lab RX-only image, and the codec on top of it
 
 **This kit WRITES the radio's program flash.** It is kept apart from the read-only lab kit (`..\windows-kit`), whose
 paths, logs and guard it reuses. Nothing here has been run on a radio, and this project's container has no PowerShell:
@@ -24,6 +24,10 @@ Python tools they call, which have unit tests (`make test-tools`). Report any sc
 | `Install-Dm32LabImage.ps1 -Port COM4` | **yes** | the install (route A) |
 | `Test-Dm32Progmem.ps1 -Port COM4 -Against installed\|backup` | no | 1 MB program flash compared by CRC with the expected file |
 | `Restore-Dm32Stock.ps1 -Port COM4 [-Fallback]` | **yes** | back to stock: route A, or route B with `-Fallback` |
+| `Test-Dm32CodecReady.ps1` | no (no radio needed) | codec image SHA, `dm32-codec-check`, the whole-flash expected files, rehearsals a-f, codec approval (research/23) |
+| `Install-Dm32CodecImage.ps1 -Port COM4` | **yes** | the codec image over the installed lab image; `--keep-below 0x77000`: application sectors never written |
+| `Restore-Dm32RxOnly.ps1 -Port COM4` | **yes** | back to the lab image without codec (`rx-only-recovery.bin`); typed RECOVER, no approval |
+| `Test-Dm32Progmem.ps1 -Against codec\|recovery` | no | the same comparison after those two |
 | `Dm32Install.ps1` | — | the guard: the only place a write command is built (three fixed argument lists) |
 | `..\..\tools\dm32-stubtool.py` | (called) | the board-aware front end to upstream's `stubtool.py` both route-A writes run through (research/17); exit 2 = nothing written, 3 = write interrupted |
 
@@ -105,3 +109,32 @@ written.
 - Route B (fallback): `Restore-Dm32Stock.ps1 -Port COM4 -Fallback` with the radio in update mode (off; hold PTT + SK1;
   on; release). Then the same comparison; only sector 0xE1000 may differ (research/16, finding 10).
 - Neither route writes the data flash: [../windows-kit/DATA_FLASH_RESTORE_LIMITS.md](../windows-kit/DATA_FLASH_RESTORE_LIMITS.md).
+
+## The codec image (research/23)
+
+**A separate write, with its own approval.** The lab approval does not cover it. Inputs, outside Git:
+`C:\dm32\fw\rfoundry_dm32_rx-only-lab_codec.bin` (996,868 B, SHA-256 in [CODEC_MANIFEST.txt](CODEC_MANIFEST.txt)),
+made on the owner's PC from their own stock file; the lab files of `Test-Dm32InstallReady.ps1` (`C:\dm32\prep`).
+
+Route: the whole merged image through `write_image` (only differing sectors are written), with `--keep-below 0x77000`:
+if any sector below 0x77000 (the application) would change, the front end refuses before the first write (exit 2).
+Over the installed lab image the write is 0x77000..0x100000: the stock leftovers become 0xFF and the slot is written.
+Interrupted: the application is intact, the slot fails its CRC, the radio starts without codec; rerun the same script.
+
+`C:\dm32\logs\FLASH-APPROVAL-CODEC.txt`, every line required, date at most 14 days old:
+
+```
+image-sha256: 658c180f9d202866fa79b770952d4b52bcbe8c7f783f5b7d6589fb5dd43377b1
+approved-by: <name of the radio's owner>
+date: <yyyy-MM-dd>
+site: <the authorised lab site>
+rf-monitor: <instrument and the frequencies it watches>
+go-no-go: all gates GO
+codec-source: own stock file DM32_NRF_049_20251017.bin, merged on <date>
+rf-before: C:\dm32\logs\<the Record-Dm32RfTest log>
+runtime-before: C:\dm32\logs\<the Test-Dm32CodecRuntime -Expect none log>
+```
+
+`rf-before` must end in `RESULT: all N attempts PASS against an instrument`. Stop rules: as above; after the codec
+install, any failure of research/23 §6 → radio off, `Restore-Dm32RxOnly.ps1`, `Test-Dm32Progmem.ps1 -Against recovery`
+(or `Restore-Dm32Stock.ps1` and `-Against backup`).

@@ -52,8 +52,8 @@ Later phases need the owner's go-ahead in writing (see [docs/RESEARCH-RULES.md](
 | 3.6 | Run-time memory and endurance (10 min, 1 h, 8 h) | `Measure-Dm32Runtime.ps1`: every task ≥ 64 B free, heap least free ≥ 2,048 B and steady, no reset or crash ([research/19](research/19_RUNTIME_MEMORY.md)). **NOT RUN**; static check passes (least free: idle 120 B) |
 | 3.7 | Tier III listen-only on an authorised lab system | [hardware/TIER3_LAB_PLAN.md](hardware/TIER3_LAB_PLAN.md): staging (RAM, listen only) from `tools/dm32-t3-lab.py`, `Watch-Dm32Tier3.ps1` events with no TX alarm, nothing on the RF monitor. **NOT RUN**; needs an authorised source. Tier III / Capacity Max / Capacity Plus **NOT VERIFIED** |
 | 3.8 | Return to stock and back | `Restore-Dm32Stock.ps1`, `Test-Dm32Progmem -Against backup` identical. **NOT RUN** |
-| 3.9 | DMR voice with the owner's NRF-049 codec, RX-only kept | [research/20](research/20_AMBE_CODEC_PLAN.md): offline merge + `tools/dm32-codec-check.py` PASS, then a **new flash approval**, then audio, audio-task stack, RF measurement again. **Plan**; the checker is implemented and tested |
-| 3.10 | System Manager (radio screens, PC configurator) | [research/22](research/22_SYSTEM_MANAGER_DESIGN.md). **Design**; the PC monitor and lab-profile tools exist (`dm32-t3-watch.py`, `dm32-t3-lab.py`) |
+| 3.9 | DMR voice with the owner's NRF-049 codec, RX-only kept | [research/20](research/20_AMBE_CODEC_PLAN.md): offline merge + `tools/dm32-codec-check.py` **PASS (owner)**; install route, recovery image and rehearsals [research/23](research/23_CODEC_INSTALL_ROUTE.md) **implemented, tested offline**; next: RF before, a **codec-specific flash approval**, the install, audio, audio-task stack, RF after |
+| 3.10 | System Manager (radio screens, PC configurator) | [research/22](research/22_SYSTEM_MANAGER_DESIGN.md). **Design**; the PC monitor, lab-profile and record tools exist (`dm32-t3-watch.py`, `dm32-t3-lab.py`, `dm32-t3-records.py`) |
 
 ## Phase 4 and later (not planned in detail)
 

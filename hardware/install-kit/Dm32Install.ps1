@@ -8,6 +8,10 @@
 #   Get-Dm32InstallArgs   dm32-stubtool.py --upstream U PORT --board dm32 --slow-cable --baud off --write-app <lab image>
 #   Get-Dm32RestoreArgs   dm32-stubtool.py --upstream U PORT --board dm32 --slow-cable --baud off --write-app <app_from_dump.bin>
 #   Get-Dm32FallbackArgs  serial_loader.py --stock <official stock file> --port PORT   (the Baofeng update mode)
+#   Get-Dm32CodecInstallArgs  dm32-stubtool.py ... --write-app <codec-merged image> --keep-below 0x77000   (research/23)
+#   Get-Dm32RecoveryArgs      dm32-stubtool.py ... --write-app <rx-only-recovery.bin> --keep-below 0x77000
+# The two codec-route writes may change only 0x77000..0x100000: the front end refuses, before any write, a sector below
+# it, so the RX-only application sectors are never erased by them.
 # Both write routes touch only the application area 0xC000..0x100000 of the program flash: stubtool refuses any other
 # range (check_write_range), and the Baofeng bootloader below 0xC000 is never written. No tool here writes the data
 # flash. The two route-A writes go through tools\dm32-stubtool.py, the project's board-aware front end to upstream's
@@ -32,6 +36,15 @@ function Get-Dm32InstallPaths([string]$Root = 'C:\dm32') {
 	$p | Add-Member -NotePropertyName StubWrap -NotePropertyValue (Join-Path $Root 'DM32-Trunking\tools\dm32-stubtool.py')
 	$p | Add-Member -NotePropertyName InstallPrep -NotePropertyValue (Join-Path $Root 'DM32-Trunking\tools\dm32-install-prep.py')
 	$p | Add-Member -NotePropertyName Manifest -NotePropertyValue (Join-Path $Root 'DM32-Trunking\hardware\install-kit\MANIFEST.txt')
+	# the codec route (research/23); the codec image is the owner's own merge, never in Git
+	$p | Add-Member -NotePropertyName CodecImage -NotePropertyValue (Join-Path $fw 'rfoundry_dm32_rx-only-lab_codec.bin')
+	$p | Add-Member -NotePropertyName ExpectedCodec -NotePropertyValue (Join-Path $fw 'expected_codec_progmem.bin')
+	$p | Add-Member -NotePropertyName Recovery -NotePropertyValue (Join-Path $fw 'rx-only-recovery.bin')
+	$p | Add-Member -NotePropertyName ExpectedRecovery -NotePropertyValue (Join-Path $fw 'expected_recovery_progmem.bin')
+	$p | Add-Member -NotePropertyName PrepCodec -NotePropertyValue (Join-Path $fw 'PREP-CODEC.txt')
+	$p | Add-Member -NotePropertyName CodecApproval -NotePropertyValue (Join-Path $Root 'logs\FLASH-APPROVAL-CODEC.txt')
+	$p | Add-Member -NotePropertyName CodecPrep -NotePropertyValue (Join-Path $Root 'DM32-Trunking\tools\dm32-codec-prep.py')
+	$p | Add-Member -NotePropertyName CodecManifest -NotePropertyValue (Join-Path $Root 'DM32-Trunking\hardware\install-kit\CODEC_MANIFEST.txt')
 	return $p
 }
 
@@ -42,15 +55,47 @@ function Get-Dm32ManifestSha([string]$Manifest) {
 	return ($line -replace '^image-sha256:\s*', '').Trim().ToUpper()
 }
 
+# One key of CODEC_MANIFEST.txt (the Git copy)
+function Get-Dm32CodecManifest([string]$Manifest, [string]$Key) {
+	$line = Get-Content $Manifest | Where-Object { $_ -match ('^' + [regex]::Escape($Key) + ':\s*(\S+)') } | Select-Object -First 1
+	if (-not $line) { throw "no ${Key}: line in $Manifest" }
+	return ($line -replace ('^' + [regex]::Escape($Key) + ':\s*'), '').Split(' ')[0].Trim()
+}
+
 # The owner's written flash approval, a text file kept with the private logs (README.md, "Approval file"). Returns ''
 # when it is complete and names this image, otherwise what is wrong.
 function Test-Dm32Approval($p, [string]$Sha) {
-	if (-not (Test-Path $p.Approval)) { return 'missing' }
+	return Test-Dm32ApprovalFile $p.Approval $Sha @()
+}
+
+# The codec install's own approval (README.md, "Codec approval file"): a separate file, naming the codec image, with the
+# external RF measurement of the installed lab image (Record-Dm32RfTest.ps1's log, all attempts PASS) and the run-time
+# baseline log before it. An approval for the lab image never covers the codec image.
+function Test-Dm32CodecApproval($p, [string]$Sha) {
+	$why = Test-Dm32ApprovalFile $p.CodecApproval $Sha @('rf-before', 'runtime-before', 'codec-source')
+	if ($why) { return $why }
+	$kv = Read-Dm32ApprovalKv $p.CodecApproval
+	$rf = $kv['rf-before']
+	if (-not (Test-Path $rf)) { return "rf-before: no file $rf" }
+	if (-not (Select-String -Quiet -Pattern 'RESULT: all \d+ attempts PASS against an instrument' $rf)) {
+		return "rf-before: $rf does not end in an all-PASS RF measurement (Record-Dm32RfTest.ps1)"
+	}
+	if (-not (Test-Path $kv['runtime-before'])) { return "runtime-before: no file $($kv['runtime-before'])" }
+	return ''
+}
+
+function Read-Dm32ApprovalKv([string]$File) {
 	$kv = @{}
-	foreach ($l in Get-Content $p.Approval) {
+	foreach ($l in Get-Content $File) {
 		if ($l -match '^\s*([a-z0-9-]+)\s*:\s*(.*?)\s*$') { $kv[$Matches[1]] = $Matches[2] }
 	}
-	foreach ($k in @('image-sha256', 'approved-by', 'date', 'site', 'rf-monitor', 'go-no-go')) {
+	return $kv
+}
+
+function Test-Dm32ApprovalFile([string]$File, [string]$Sha, [string[]]$Extra) {
+	if (-not (Test-Path $File)) { return 'missing' }
+	$kv = Read-Dm32ApprovalKv $File
+	foreach ($k in (@('image-sha256', 'approved-by', 'date', 'site', 'rf-monitor', 'go-no-go') + $Extra)) {
 		if (-not $kv.ContainsKey($k) -or [string]::IsNullOrWhiteSpace($kv[$k])) { return "no '${k}:' line" }
 	}
 	if ($kv['image-sha256'].ToUpper() -ne $Sha.ToUpper()) { return 'it names another image' }
@@ -78,6 +123,22 @@ function Get-Dm32InstallArgs($p, [string]$Port) {
 
 function Get-Dm32RestoreArgs($p, [string]$Port) {
 	$a = @($p.StubWrap, '--upstream', $p.Upstream, $Port, '--board', 'dm32', '--slow-cable', '--baud', 'off', '--write-app', $p.AppFromDump)
+	Assert-Dm32InstallArgs $a
+	return , $a
+}
+
+function Get-Dm32CodecInstallArgs($p, [string]$Port) {
+	$keep = Get-Dm32CodecManifest $p.CodecManifest 'keep-below'
+	$a = @($p.StubWrap, '--upstream', $p.Upstream, $Port, '--board', 'dm32', '--slow-cable', '--baud', 'off', '--write-app', $p.CodecImage,
+		'--keep-below', $keep)
+	Assert-Dm32InstallArgs $a
+	return , $a
+}
+
+function Get-Dm32RecoveryArgs($p, [string]$Port) {
+	$keep = Get-Dm32CodecManifest $p.CodecManifest 'keep-below'
+	$a = @($p.StubWrap, '--upstream', $p.Upstream, $Port, '--board', 'dm32', '--slow-cable', '--baud', 'off', '--write-app', $p.Recovery,
+		'--keep-below', $keep)
 	Assert-Dm32InstallArgs $a
 	return , $a
 }

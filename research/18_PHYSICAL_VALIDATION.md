@@ -60,9 +60,9 @@ repeater talk-around timing, a colour-code mismatch, weak signals.
 | PTT, SMS, emergency, radio check refused on air | NOT RUN with an instrument | |
 | DMR Tier III (camping, grants, follow) | NOT RUN | needs an authorised Tier III system (hardware/TIER3_LAB_PLAN.md) |
 | Capacity Max / Capacity Plus interoperability | NOT VERIFIED | no such system tested (research/13) |
-| Endurance (1 h, 8 h), stack and heap at run time | NOT RUN | `Measure-Dm32Runtime.ps1` not yet run (research/19) |
+| Endurance (1 h, 8 h) | NOT RUN | a short run-time baseline passed (§6); the long runs are research/19 R2-R3 |
 | Return to stock after the install | NOT RUN | the way back is prepared (route A) but not exercised |
-| AMBE+2 audio | NOT APPLICABLE yet | no codec installed (research/20) |
+| AMBE+2 audio | NOT RUN | codec image prepared and checked offline; install route research/23, needs its own approval |
 
 ## 5. Why the firmware's "TX 0 ms" is not the RF proof
 
@@ -71,3 +71,30 @@ fault in what counts it. Research/09 removed the keying code from the image and 
 (`check-no-rf.sh`), which is strong static evidence; the remaining gap is physical — a PA bias, a stuck GPIO or a
 spurious oscillation is only visible on an instrument. Gate G4.2 stays open until the external measurement of
 hardware/RF_MONITOR_PLAN.md is recorded.
+
+## 6. Run-time baseline and Tier III watch (owner, 2026-12-03, lab image without codec)
+
+Read over the debug link with the kit's read-only scripts (`Measure-Dm32Runtime.ps1`, `Watch-Dm32Tier3.ps1`). All are
+the firmware's own readings (kind F).
+
+| Reading | Value | Threshold / note |
+|---|---|---|
+| Tasks | 11, untracked 0 | untracked 0: PASS |
+| Least free stack, any task | 460 B | ≥ 64 B: PASS. The static check's worst paths (idle 120 B) include the overflow hook's crash capture, which did not run |
+| Audio task free stack | 5,820 B | without a codec the audio task never enters it: the static 4,096 B codec allowance is unused here |
+| RTOS heap least free | 4,960 B | ≥ 2,048 B: PASS |
+| Watchdog: idle task's longest absence | 275 ms | the CPU-load proxy; far below the watchdog timeout |
+| Crash record | `crash.valid 0` | PASS |
+| DMR received calls / voice frames / lost | 5 / 648 / 0 | as §3 |
+| Reported TX | 0 | firmware's own timer (§5) |
+| UART overruns / line errors | `uo 0` / **`ue 7`** | see below |
+| Tier III | `t3.built 1`, `t3.tx_built 0`; watcher: 45 snapshots, no TX indicator | the engine is in the image and cannot transmit; no system was staged (state off) |
+
+**`ue 7`**: `ue` counts characters UART0 flagged (overrun, parity, framing, break; `platform/hrc7000/uart.c`). On the
+DM-32UV the PTT key shares UART0's receive line on the K1 jack: a real press holds the line low and is read as a break
+or framing error, "one flagged character" per 3 s press (upstream `docs/spec/hardware-dm32.md` 6.2). The owner pressed
+PTT during the refusal tests, and plugging the programming cable can flag a character too. So 7 is most likely those
+presses, not a link fault; `uo 0` and the clean debug-link traffic agree. **Status: explained by inference, to be
+confirmed**: `Test-Dm32CodecRuntime.ps1 -PttUe` reads `ue`, asks for three PTT presses and reads it again (+3 expected).
+
+Endurance (1 h, 8 h): still NOT RUN. External RF measurement: still NOT RUN.

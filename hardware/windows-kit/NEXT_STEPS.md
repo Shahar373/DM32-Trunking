@@ -1,11 +1,28 @@
-# Next steps (updated 2026-12-03, phase 5)
+# Next steps (updated 2026-12-03, phase 6)
 
 Where things stand (owner-reported, logs private): the tools, both backups, their offline checks, the stock file and
 the restore dry run all PASS (GO_NO_GO.md status table). **Nothing has been written to the radio.** The next work is
 the no-write stage 0 of [../FIRST_HARDWARE_EXPERIMENT.md](../FIRST_HARDWARE_EXPERIMENT.md), then the remaining
 decisions. **Nothing from `C:\dm32\backup`, `C:\dm32\fw` or the logs goes into any Git repository.**
 
-## Now (phase 5): the lab image is installed and running
+## Now (phase 6): the codec install, prepared; nothing written
+
+The run-time baseline passed (research/18 §6). Each step in its own session, logs private; stop at any FAIL.
+Steps 1-5 write nothing; step 7 writes and needs the codec approval (GO_NO_GO.md G5).
+
+1. `git -C C:\dm32\DM32-Trunking pull`, then `cd C:\dm32\DM32-Trunking\hardware\windows-kit; .\Test-Dm32Tools.ps1`.
+2. RF before (G4.2 / G5.3): `.\Record-Dm32RfTest.ps1 -Port COM4` (RF_MONITOR_PLAN.md set-up). Every attempt PASS.
+3. Baseline and `ue`: `.\Test-Dm32CodecRuntime.ps1 -Port COM4 -Expect none -PttUe` (press PTT three times when asked).
+4. Copy the merged image: `Copy-Item <your merge output> C:\dm32\fw\rfoundry_dm32_rx-only-lab_codec.bin`, then
+   `(Get-FileHash C:\dm32\fw\rfoundry_dm32_rx-only-lab_codec.bin -Algorithm SHA256).Hash` = CODEC_MANIFEST's.
+5. `cd ..\install-kit; .\Test-Dm32CodecReady.ps1`: READY except the approval.
+6. Write `C:\dm32\logs\FLASH-APPROVAL-CODEC.txt` (install-kit README), naming the logs of steps 2 and 3; step 5 again: READY.
+7. At the site, RF monitor on: `.\Install-Dm32CodecImage.ps1 -Port COM4`; radio off; `.\Test-Dm32Progmem.ps1 -Port COM4 -Against codec`.
+8. Power on; a conventional DMR call: `..\windows-kit\Test-Dm32CodecRuntime.ps1 -Port COM4 -Expect codec -PttUe`; voice heard.
+9. RF after: `..\windows-kit\Record-Dm32RfTest.ps1 -Port COM4`. Then `Measure-Dm32Runtime.ps1 -Port COM4 -Repeat 6 -IntervalSeconds 600`.
+10. Way back: `.\Restore-Dm32RxOnly.ps1 -Port COM4` then `-Against recovery`; or `.\Restore-Dm32Stock.ps1 -Port COM4` then `-Against backup`.
+
+## Phase 5 (done: the lab image is installed and running; baseline research/18 §6)
 
 No further flash without a new approval. In this order, each in its own session, logs private:
 

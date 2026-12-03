@@ -23,6 +23,7 @@
 | [20_AMBE_CODEC_PLAN.md](20_AMBE_CODEC_PLAN.md) | DMR voice from the owner's NRF-049 stock file with RX-only kept: steps, offline check, risks |
 | [21_TIER3_CONFIG_OBSERVE_INJECT.md](21_TIER3_CONFIG_OBSERVE_INJECT.md) | Tier III on the lab image: configuration paths, staging, observation, injection options |
 | [22_SYSTEM_MANAGER_DESIGN.md](22_SYSTEM_MANAGER_DESIGN.md) | design of a Tier III System Manager on the radio and the PC |
+| [23_CODEC_INSTALL_ROUTE.md](23_CODEC_INSTALL_ROUTE.md) | installing the NRF-049 codec on the running lab image: route A (whole image, `--keep-below`) vs slot only, recovery, rehearsals, approval |
 
 | Folder | Holds | In Git |
 |---|---|---|

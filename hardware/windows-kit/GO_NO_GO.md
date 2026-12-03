@@ -92,6 +92,18 @@ The next actions are in [NEXT_STEPS.md](NEXT_STEPS.md).
 | G4.2 | An RF monitor during the test | a spectrum analyser, SDR or service monitor on the radio's TX frequencies, to show that nothing is sent |
 | G4.3 | The return to stock rehearsed on paper | each step of Test-Dm32RestorePlan's plan, who does it, and how long it takes |
 
+## G5 — The codec image (research/23; only after the lab image is installed and verified)
+
+| # | Gate | Go | No-Go |
+|---|---|---|---|
+| G5.1 | Codec-merged image | SHA-256 `658c180f…3377b1` (CODEC_MANIFEST.txt), `dm32-codec-check.py` PASS | any other hash, any FAIL |
+| G5.2 | The radio holds the lab image | `Test-Dm32Progmem.ps1 -Against installed` identical | differs: restore first |
+| G5.3 | RF before (G4.2) | `Record-Dm32RfTest.ps1`: all attempts PASS against an instrument | not run, or any FAIL |
+| G5.4 | Run-time baseline | `Test-Dm32CodecRuntime.ps1 -Expect none -PttUe` PASS; `ue` rises by the PTT presses | FAIL, or `ue` unexplained |
+| G5.5 | Offline prep | `Test-Dm32CodecReady.ps1`: READY (rehearsals a-f PASS, expected files written) | anything else |
+| G5.6 | Codec approval | `FLASH-APPROVAL-CODEC.txt` (install-kit README), naming G5.3's and G5.4's logs | missing, old, other SHA-256 |
+| G5.7 | Way back | `rx-only-recovery.bin` and `app_from_dump.bin` present (G5.5 checks them) | missing |
+
 ## Known open items that do not block a Go but must be in the log
 
 - RF section A/B is unknown until RadioFoundry runs (`diag` shows `rf A|B|-`); `-` means no lock, and the image then

@@ -1,0 +1,19 @@
+# DM32-Trunking codec install: the one codec-merged image the codec install accepts (research/23).
+# The image itself holds the stock AMBE+2 codec and is NEVER in Git: the owner makes it on their own PC from their own
+# stock file (research/20 steps 1-3). Only its SHA-256 and layout are recorded here, as the owner reported them
+# (2026-12-03: generated twice, both identical; dm32-codec-check.py RESULT PASS).
+codec-image-sha256: 658c180f9d202866fa79b770952d4b52bcbe8c7f783f5b7d6589fb5dd43377b1
+codec-image-size: 996868 bytes (0x0300C000..0x030FF604): application, 0xFF to 0x030E8000, codec slot 95748 bytes
+app-sha256: d66e63a6e986a276be690c563fe36a6a960fb95d634a0bc7d090fa87fb3c868f
+app-size: 435768 bytes (the lab RX-only image of MANIFEST.txt, unchanged)
+codec-code-sha256: cd0820a18df0b53bf011907a02d5b649bfbccf030c3d0432f4e363077d67a2c0
+codec-code-len: 83456
+codec-tables-sha256: 10684c33e3cc8238376e455fd96b1c15a863a864420dbbaa4589803c4eb0b0e1
+codec-tables-len: 12152
+codec-profile: dm32-nrf-049 (upstream tools/rfoundry/rfoundry/codec_maps/dm32/dm32-nrf-049.json, stock tag 49)
+keep-below: 0x77000 (the codec install may write only 0x77000..0x100000; the application sectors stay as installed)
+# The RX-only recovery image: the lab image padded with 0xFF to the end of the application area (0xF4000 bytes). Made
+# by dm32-codec-prep.py from the MANIFEST.txt image; writing it erases the codec slot and the padding, and leaves the
+# application sectors as they are. Contains nothing proprietary.
+recovery-sha256: b6a585670305f7589f0b76627ec314a424c0bbe27f689bbfcfd5b3abad8e3701
+recovery-size: 999424 bytes (0x0300C000..0x03100000)

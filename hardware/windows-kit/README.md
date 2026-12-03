@@ -42,6 +42,7 @@ window you run them from.
 | later | LAB_RX_ONLY_TEST_GUIDE.md and `Measure-Dm32Runtime.ps1`: only after an approved flash (research/19) | reads only |
 | later | `Record-Dm32RfTest.ps1 -Port COMn`: the external RF measurement of every transmit attempt (..\RF_MONITOR_PLAN.md); prompts for the instrument's readings, CSV, then `diag` | reads only (`diag`); the attempts are pressed by hand |
 | later | `Watch-Dm32Tier3.ps1 -Port COMn`: the Tier III engine's states, grants, errors and transmit indicators (`tools/dm32-t3-watch.py`, `view` only; ..\TIER3_LAB_PLAN.md). Exit 4 = TX alarm | reads only |
+| later | `Test-Dm32CodecRuntime.ps1 -Port COMn -Expect none\|codec [-PttUe]`: codec presence, `dmr.codec`, TX counters, stacks, heap, watchdog gap, crash, UART `uo`/`ue`; with `-PttUe` the `ue` change over three PTT presses (research/23 §6, research/18 §6) | reads only |
 
 Background: DATA_FLASH_RESTORE_LIMITS.md (why the 16 MB dump is a record, not a restore image) and
 NRF049_CODEC_COMPATIBILITY.md (the codec merge, and why the first flash has none).
