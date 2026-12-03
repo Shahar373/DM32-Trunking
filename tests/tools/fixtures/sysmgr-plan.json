@@ -1,0 +1,12 @@
+{
+ "name": "SYNTH-PLAN",
+ "systems": [
+  {"system": 0, "name": "SYNTH-A"},
+  {"system": 1, "name": "SYNTH-B", "net": 22, "site": 1, "cc": 7, "control": [10], "payload": [11, 12, 13],
+   "talkgroups": [9002001, 9002002], "own_id": 1}
+ ],
+ "channels": [
+  {"number": 1, "name": "T3 SYNTH-A", "system": 0},
+  {"number": 2, "name": "T3 SYNTH-B", "system": 1}
+ ]
+}

@@ -32,7 +32,7 @@ REMOVED (by the RX-only build) / NOT RUN / UNKNOWN.
 
 | Feature | Host | Radio | On air | Overall | Evidence |
 |---|---|---|---|---|---|
-| ETSI Tier III listen-only: hunt, confirm TSCC, C_SYS_Parms, follow grants, return | ETSI vectors 539/0; 13+ scenarios; 24 h soak; radio-core path | engine built (`t3.built 1`), TX not built; never staged | NOT RUN | IMPLEMENTED_NOT_TESTED | research/04, 12, 24 |
+| ETSI Tier III listen-only: hunt, confirm TSCC, C_SYS_Parms, follow grants, return | ETSI vectors 539/0; 20 scenarios (research/26, `simulation/requirements.tsv`); 24 h soak; radio-core path | engine built (`t3.built 1`), TX not built; never staged | NOT RUN | IMPLEMENTED_NOT_TESTED | research/04, 12, 24 |
 | ETSI Tier III registration, call set-up, short data, authentication (MS TX) | upstream host tests | not in the image | — | **REMOVED** (lab image); IMPLEMENTED_NOT_TESTED upstream | research/04 |
 | Capacity Max, Open System Mode, listen-only | the ETSI path above; interop scenarios (research/26) | NOT RUN | NOT RUN | **NOT VERIFIED**: no claim until an authorised system test | research/13, 26 |
 | Capacity Max, Open System Mode, registration and calls | — | — | — | **NOT VERIFIED**; needs TX, a licence and the operator | research/13 §2.2 |

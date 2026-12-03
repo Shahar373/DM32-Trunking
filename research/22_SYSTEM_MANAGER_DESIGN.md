@@ -1,6 +1,6 @@
 # 22 — Design: a Tier III System Manager on the radio and on the PC
 
-**Status: DESIGN. NOT_IMPLEMENTED.** Nothing here changes the installed image; an on-radio part needs a new image and
+**Status: DESIGN; the PC plan manager is IMPLEMENTED offline (§5).** Nothing here changes the installed image; an on-radio part needs a new image and
 a new flash approval. It builds on upstream's records and debug link as they are (research/21), so a system set up by
 either side is the same bytes in the codeplug settings area. Upstream pin `a8941a69`. 2026-12-03.
 
@@ -54,3 +54,17 @@ Host: the radio screens against `t3ViewTest`-style views (states, counters, the 
 decode and encode against upstream's `t3CodeplugTest` vectors and `t3_system_record` / `t3_chan_record` /
 `t3_tag_record`; refusal of transmit flags in lab mode. Build: `stack-check`, flash/RAM budget in CI. Radio: only after
 an approved image.
+
+## 5. Implemented in phase 7: the offline plan manager (2026-12-03)
+
+`tools/dm32-sysmgr.py`, tested by `tests/tools/test_sysmgr.py`. **IMPLEMENTED, host only; no radio access, no write.**
+
+| Command | Does |
+|---|---|
+| `check PLAN` | every system through the lab profile's guards (listen only, refused options, own ID, receive bands); the plan as a whole: at most 8 systems, unique numbers 0-7 and names, at most 32 talkgroups each (`T3_TG_MAX`), at most 256 channel entries, an LCN not both control and payload; channels 1-1024 naming a system of the plan, never with transmit. Warnings: two systems with the same system and colour code (indistinguishable on air), a shared control frequency, a reserved talkgroup (FFFEC0-FFFFFF), a system no channel uses |
+| `records PLAN` | the settings-area records of every system, with the channel entries numbered across systems; each system's are byte-identical to `dm32-t3-records.py`'s (and so to upstream's encoders); the listen-only audit |
+| `diff PLAN --readback FILE` | the plan against records read back (a key → hex JSON): missing, extra and changed keys with field-level differences; secret keys 0x0300.. ignored and never printed; the read-back's own listen-only audit |
+| `summary PLAN` | one line per system and channel |
+
+Still design only: the radio screens (§2) and the Configurator's writer (§3). The read-back JSON has to come from a
+codeplug read the owner already makes (upstream's tools); producing it from the radio is the Configurator's job.

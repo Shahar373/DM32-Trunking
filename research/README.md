@@ -24,6 +24,9 @@
 | [21_TIER3_CONFIG_OBSERVE_INJECT.md](21_TIER3_CONFIG_OBSERVE_INJECT.md) | Tier III on the lab image: configuration paths, staging, observation, injection options |
 | [22_SYSTEM_MANAGER_DESIGN.md](22_SYSTEM_MANAGER_DESIGN.md) | design of a Tier III System Manager on the radio and the PC |
 | [23_CODEC_INSTALL_ROUTE.md](23_CODEC_INSTALL_ROUTE.md) | installing the NRF-049 codec on the running lab image: route A (whole image, `--keep-below`) vs slot only, recovery, rehearsals, approval |
+| [24_TIER3_ETSI_GAP_REVIEW.md](24_TIER3_ETSI_GAP_REVIEW.md) | the Tier III engine against ETSI TS 102 361-4: gaps G01-G17 ranked for listen-only, TX and Capacity Max |
+| [25_MEMORY_PERFORMANCE_REVIEW.md](25_MEMORY_PERFORMANCE_REVIEW.md) | memory and performance with the codec (2,120 B audio stack, heap and watchdog unchanged) and the headroom |
+| [26_CAPACITY_MAX_MODES_AND_INTEROP.md](26_CAPACITY_MAX_MODES_AND_INTEROP.md) | Capacity Max Open System vs Advantage Mode from public sources; requirements CMX-R11..R15; the interop scenarios |
 
 | Folder | Holds | In Git |
 |---|---|---|

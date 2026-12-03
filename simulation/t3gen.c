@@ -20,6 +20,8 @@
 //   private=P   P % of calls are individual (PV_GRANT): half to ID 1 (the simulated radio), half to another radio
 //   emerg=P     P % of the group calls are emergency calls
 //   absolute=P  P % of calls are granted with an absolute channel: an MBC (LPCN 0xFFF + CG_AP) off the fixed plan
+//   cmxfid=N    N per mille of the TSCC's Aloha slots carry a FID 0x10 CSBK reusing an ETSI opcode (25 Aloha-shaped,
+//               32-35, the Capacity Max channel updates 33/34 sdrtrunk names): only the FID tells them apart (research/26)
 //   foreign=N   N per mille of the TSCC's Aloha slots carry a manufacturer-FID CSBK (FID 0x10) instead
 //   bcast=N     N per mille of the TSCC's Aloha slots carry a C_BCAST of the types the engine decodes but does not act
 //               on (Ann-WD_TSCC, CallTimer_Parms, Local_Time, Gen_Site_Params; table 7.53): it must stay camped
@@ -54,7 +56,7 @@ static const uint32_t tgs[] = { 9001001u, 9001002u, 9001003u };	// made-up talkg
 #define NTG	(sizeof(tgs) / sizeof(tgs[0]))
 
 static struct {
-	unsigned loss, crc, reg, priv, emerg, absolute, foreign, bcast, altmask, late, noclear;
+	unsigned loss, crc, reg, priv, emerg, absolute, foreign, bcast, altmask, late, noclear, cmxfid;
 	uint32_t gap_start, gap_len;	// ms
 } opt;
 
@@ -182,6 +184,7 @@ static bool option(const char *a)
 	if (sscanf(a, "loss=%u", &opt.loss) == 1 || sscanf(a, "crc=%u", &opt.crc) == 1 || sscanf(a, "reg=%u", &opt.reg) == 1 ||
 	    sscanf(a, "private=%u", &opt.priv) == 1 || sscanf(a, "emerg=%u", &opt.emerg) == 1 ||
 	    sscanf(a, "absolute=%u", &opt.absolute) == 1 || sscanf(a, "foreign=%u", &opt.foreign) == 1 ||
+		    sscanf(a, "cmxfid=%u", &opt.cmxfid) == 1 ||
 	    sscanf(a, "bcast=%u", &opt.bcast) == 1 || sscanf(a, "altmask=%u", &opt.altmask) == 1 ||
 	    sscanf(a, "late=%u", &opt.late) == 1 || sscanf(a, "noclear=%u", &opt.noclear) == 1) {
 		return true;
@@ -310,6 +313,16 @@ int main(int argc, char **argv)
 				p.u.bcast.parms2 = p.u.bcast.type == T3_ANN_WD_TSCC ? TSCC_LCN : irnd(1u << 24);
 				if (!silent) {
 					csbk(f, t, 1, &p, true);
+				}
+			} else if (opt.cmxfid != 0 && irnd(1000) < opt.cmxfid) {
+				// FID 0x10 with an opcode ETSI also uses (25 = C_ALOHA's, 32..35), ETSI-shaped body, our syscode:
+				// a radio that skipped the FID check would take it for an Aloha or a grant
+				static const uint8_t ops[] = { 25, 32, 33, 34, 35 };
+				uint8_t d[T3_CSBK_BYTES] = { 0x80u | ops[irnd(sizeof(ops))], 0x10, 0x00, 0x00,
+					(uint8_t)(syscode >> 6), (uint8_t)(syscode << 2), (uint8_t)irnd(256), (uint8_t)irnd(256) };
+				t3_crc_append(d, T3_CRC_MASK_CSBK);
+				if (!silent) {
+					pdu(f, t, 1, "CSBK", d, false);
 				}
 			} else if (opt.foreign != 0 && irnd(1000) < opt.foreign) {
 				// A manufacturer's CSBK (FID 0x10) with a good CRC: a third-party radio must ignore it

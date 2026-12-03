@@ -1,11 +1,25 @@
-# Next steps (updated 2026-12-03, phase 6, after the Windows offline run)
+# Next steps (updated 2026-12-03, phase 7, after the codec install)
 
 Where things stand (owner-reported, logs private): the tools, both backups, their offline checks, the stock file and
 the restore dry run all PASS (GO_NO_GO.md status table). **Nothing has been written to the radio.** The next work is
 the no-write stage 0 of [../FIRST_HARDWARE_EXPERIMENT.md](../FIRST_HARDWARE_EXPERIMENT.md), then the remaining
 decisions. **Nothing from `C:\dm32\backup`, `C:\dm32\fw` or the logs goes into any Git repository.**
 
-## Now (phase 6): the codec install, prepared; nothing written
+## Now (phase 7): the codec image is installed; verify it on air, then the interop lab
+
+The codec image runs (research/18 §8): 131/131 sectors, whole-flash PASS, `codec=dm32-049`, clear audio, TX counters 0.
+No flash is needed for anything below. Each step in its own session, logs private; stop at any FAIL (radio off,
+`Restore-Dm32RxOnly.ps1`).
+
+1. `git -C C:\dm32\DM32-Trunking pull`, then `cd C:\dm32\DM32-Trunking\hardware\windows-kit; .\Test-Dm32Tools.ps1`.
+2. External RF of the codec image (pending): `.\Record-Dm32RfTest.ps1 -Port COM4`, both bands, 14 attempts (RF_MONITOR_PLAN.md).
+3. `.\Test-Dm32CodecRuntime.ps1 -Port COM4 -Expect codec -PttUe` during a conventional DMR call.
+4. Endurance with the codec: `.\Measure-Dm32Runtime.ps1 -Port COM4 -Repeat 6 -IntervalSeconds 600` (1 h), later
+   `-Repeat 48` (8 h); pass criteria in research/25 §4.
+5. Interop: only with an authorised system, [../INTEROP_LAB_PLAN.md](../INTEROP_LAB_PLAN.md). Offline first:
+   `py C:\dm32\DM32-Trunking\tools\dm32-sysmgr.py check C:\dm32\lab\lab-plan.json` (no radio needed).
+
+## Phase 6 (done: the codec was installed, research/18 §8)
 
 The run-time baseline passed (research/18 §6). Each step in its own session, logs private; stop at any FAIL.
 Steps 1-5 write nothing; step 7 writes and needs the codec approval (GO_NO_GO.md G5).
