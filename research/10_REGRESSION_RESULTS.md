@@ -275,3 +275,18 @@ After the owner's Windows offline run (research/18 §7) and the corrections of r
 CI on `0681b9b` failed: the fixtures were named `*.log`, which `.gitignore` keeps out of Git (private lab logs), so
 they were never committed. Renamed to `*.capture.txt` in `f984a54`; the ignore rule is unchanged.
 The live (radio) paths of both scripts are still run only on the owner's PC: CI exercises their offline modes.
+
+## Phase 7 (2026-12-03): Tier III and Capacity Max interoperability (host only)
+
+After the owner's codec install (research/18 §8). Run in this container at `d6e11cd`, upstream pin `a8941a69`, clean.
+Nothing ran on the radio or on air.
+
+| Check | Result |
+|---|---|
+| `make check` | **PASS** |
+| `make test-tools`: 139 tests (new: `test_baseline.py`, `test_sysmgr.py` 6, `test_interop_trace.py` 4) | **PASS** |
+| `make test`, `test-tier2`, `test-rxonly`, `test-simcore`, `test-all` | **PASS** (101 PASSED lines) |
+| `make sim`: ETSI vectors, replay test, **20 scenarios** (7 interop: `bcast-announce`, `altmask-10pct`, `altmask-all`, `late-entry`, `no-pclear`, `cmx-fid-reuse`, `interop-mix`) | **PASS**; `altmask-all` 0 followed and 0 false (fails closed) |
+| `make sim-soak` (now with `bcast=50 late=10 noclear=10 altmask=5`) | **PASS**: 10,936 calls, **9,884 of 9,885** followed (threshold 0.98), 0 false. Before the new impairments: 9,885/9,885. One miss, recorded |
+| `make fw-variants-repro` | **PASS**: lab `.bin` `d66e63a6…` identical |
+| `tools/make-install-package.sh --check` | **PASS** |
