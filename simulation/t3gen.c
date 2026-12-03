@@ -30,6 +30,10 @@
 //               find no system at all: run it with t3sim --other-net
 //   late=P      P % of the group calls lose their first two grants (the radio first hears the late-entry repeats)
 //   noclear=P   P % of the payload channel's calls end without a P_CLEAR: the radio must return on TV_Inactive
+//   slot2=N     N per mille of the TSCC's frames carry, on slot 2, the outbound side of registration and
+//               authentication (Capacity Max registers on TS2 of the control channel, research/26 §1.1): C_ACKD from
+//               REGI and C_AHOY from AUTHI, mostly to other radios, one in ten to ID 1 (the radio itself, which never
+//               registered). A listen-only radio must stay camped, follow the calls and answer none of them
 // Same seed and options, same files.
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +60,7 @@ static const uint32_t tgs[] = { 9001001u, 9001002u, 9001003u };	// made-up talkg
 #define NTG	(sizeof(tgs) / sizeof(tgs[0]))
 
 static struct {
-	unsigned loss, crc, reg, priv, emerg, absolute, foreign, bcast, altmask, late, noclear, cmxfid;
+	unsigned loss, crc, reg, priv, emerg, absolute, foreign, bcast, altmask, late, noclear, cmxfid, slot2;
 	uint32_t gap_start, gap_len;	// ms
 } opt;
 
@@ -137,6 +141,7 @@ static void pdu(FILE *f, uint32_t ms, uint8_t slot, const char *dt, uint8_t d[T3
 
 #define ALT_MASK	0x0000u		// not an ETSI mask (TS 102 361-1 B.3.12): what a CSBK with "alternate" masks would show
 static unsigned altered;
+static unsigned slot2_sent, slot2_us;	// slot-2 registration traffic, and how much of it was to ID 1
 
 static void csbk(FILE *f, uint32_t ms, uint8_t slot, const t3_csbk_t *p, bool may_corrupt)
 {
@@ -193,7 +198,7 @@ static bool option(const char *a)
 	if (sscanf(a, "loss=%u", &opt.loss) == 1 || sscanf(a, "crc=%u", &opt.crc) == 1 || sscanf(a, "reg=%u", &opt.reg) == 1 ||
 	    sscanf(a, "private=%u", &opt.priv) == 1 || sscanf(a, "emerg=%u", &opt.emerg) == 1 ||
 	    sscanf(a, "absolute=%u", &opt.absolute) == 1 || sscanf(a, "foreign=%u", &opt.foreign) == 1 ||
-		    sscanf(a, "cmxfid=%u", &opt.cmxfid) == 1 ||
+		    sscanf(a, "cmxfid=%u", &opt.cmxfid) == 1 || sscanf(a, "slot2=%u", &opt.slot2) == 1 ||
 	    sscanf(a, "bcast=%u", &opt.bcast) == 1 || sscanf(a, "altmask=%u", &opt.altmask) == 1 ||
 	    sscanf(a, "late=%u", &opt.late) == 1 || sscanf(a, "noclear=%u", &opt.noclear) == 1) {
 		return true;
@@ -355,6 +360,27 @@ int main(int argc, char **argv)
 				csbk(f, t, 1, &p, true);
 			}
 		}
+		if (opt.slot2 != 0 && !silent && irnd(1000) < opt.slot2) {
+			// Slot 2 of the TSCC carrier, half a frame later: a registration answer or an authentication challenge
+			bool to_us = irnd(10) == 0;
+			uint32_t ms_id = to_us ? OWN_ID : 9300000u + irnd(1000);
+			t3_csbk_t q = { .lb = true };
+			if (irnd(2) == 0) {
+				q.op = T3_OP_C_ACKD;
+				q.u.ack.info = 0;
+				q.u.ack.reason = 0x44;	// a made-up ACK reason (ACK class: bit 6 set, table 7.33)
+				q.u.ack.dst = ms_id;
+				q.u.ack.src = T3_ID_REGI;
+			} else {
+				q.op = T3_OP_C_AHOY;
+				q.u.ahoy.kind = T3_SK_REGISTRATION;
+				q.u.ahoy.dst = ms_id;
+				q.u.ahoy.src = T3_ID_AUTHI;
+			}
+			csbk(f, t + 30u, 2, &q, true);
+			slot2_sent++;
+			slot2_us += to_us && on_air;
+		}
 		if (frame % 4 == 0 && !silent) {
 			t3_sysparms_t s = { .control = true, .model = MODEL, .flag = opt.reg != 0, .csc = (uint16_t)(frame & 0x1FFu) };
 			s.netsite = (uint16_t)((NET << t3_site_bits(MODEL)) | SITE);
@@ -456,5 +482,9 @@ int main(int argc, char **argv)
 	printf("t3gen: %d calls (%d to follow) over %u s, syscode 0x%04x, TSCC %u Hz, %u records dropped, %u corrupted, "
 	       "%u other-mask, %d to follow with no intact grant -> %s\n", ncalls, nexp, span / 1000u, syscode, tscc.rx_hz,
 	       dropped, corrupted, altered, nogrant, dir);
+	if (opt.slot2 != 0) {
+		printf("t3gen: slot 2 of the TSCC: %u registration and authentication CSBKs, %u of them intact to ID 1\n",
+		       slot2_sent, slot2_us);
+	}
 	return 0;
 }

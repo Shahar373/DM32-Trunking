@@ -97,7 +97,7 @@ Status on air: **NOT VERIFIED** for every row.
 | CMX-R11 | C_BCAST announcements of the types the engine ignores (0, 1, 3, 7) do not disturb hunting or following | ETSI 7.1.1.1.5; research/24 G02 | IMPLEMENTED_NOT_TESTED (ignored by design) | `bcast-announce`, `interop-mix` | NOT VERIFIED |
 | CMX-R12 | FID 0x10 CSBKs that reuse ETSI opcodes (25, 32-35) are never taken for Aloha, ACKs or grants | §1.3; research/24 G17 | done: non-zero FIDs rejected at decode (`t3_pdu.c:101`) | `cmx-fid-reuse`, `foreign-fid`, `interop-mix` | NOT VERIFIED |
 | CMX-R13 | Advantage Mode's compressed announcements | §1.2-1.3 | **NOT_SUPPORTED** (proprietary); ignored as R12 | — (cannot be generated without the proprietary format) | NOT VERIFIED |
-| CMX-R14 | A TSCC with registration required and slot-2 registration traffic | §1.1, §4 | IMPLEMENTED_NOT_TESTED (registration-required Aloha) | `reg-required`, `combined`, `interop-mix`; slot-2 bursts not generated | NOT VERIFIED |
+| CMX-R14 | A TSCC with registration required and slot-2 registration traffic | §1.1, §4 | IMPLEMENTED_NOT_TESTED (registration-required Aloha; slot-2 traffic ignored) | `reg-required`, `combined`, `interop-mix`, `cmx-slot2-reg`, `cmx-open-mix` (Phase 8, §9) | NOT VERIFIED |
 | CMX-R15 | Following through loss and CRC errors at a fringe site | — | IMPLEMENTED_NOT_TESTED | `loss-2pct`, `crc-5pct`, `heavy-loss` | NOT VERIFIED |
 
 Changes to research/13's rows from this research (the rows themselves stay in research/13):
@@ -137,3 +137,42 @@ The 24-hour soak (`make sim-soak`) now also carries `bcast=50 late=10 noclear=10
 6. System code (model, net, site), colour code, talkgroup and ID ranges.
 7. Is affiliation required, or are talkgroups tied to sites statically? Does an unregistered listener see grants?
 8. Which features are enabled for non-MOTOTRBO radios in SAC?
+
+## 9. Phase 8 review of the Open System Mode gaps (2026-12-03)
+
+Sources: the documents in the table above, and ETSI TS 102 361-4 V1.12.1 for the PDU layouts (C_ACKD 7.1.1.1.6,
+C_AHOY 7.1.1.1.4, gateway IDs Annex A). No new source, no recording, no authorised system. **Every row stays NOT
+VERIFIED on air.**
+
+### 9.1 Gaps, as they stand after Phase 8
+
+| Gap | Can it stop a listen-only test? | Offline coverage now | What would close it |
+|---|---|---|---|
+| CRC masks other than ETSI's (CMX-R08, research/24 G01) | yes: the TSCC is never confirmed | `altmask-10pct`, `altmask-all` (fails closed), `cmx-open-mix` | a recording of the authorised system (INTEROP_LAB_PLAN stage 2) |
+| Channel plan form (CMX-R04, G15) | yes: grants are not mapped | `absolute-mbc`, `combined`, `cmx-open-mix`; plan entry in the System Manager (research/27) | the system's plan from its administrator, or a recording |
+| FID 0x10 CSBKs reusing ETSI opcodes (CMX-R12, G17) | no: dropped at decode | `cmx-fid-reuse`, `interop-mix`, `cmx-open-mix` | a recording, to confirm |
+| TS2 registration and authentication traffic (CMX-R14, G16) | not on the host | **new:** `cmx-slot2-reg`, `cmx-open-mix` | a recording: the real mix and timing |
+| Advantage Mode announcements (CMX-R13) | yes, in Advantage Mode | none: proprietary | NOT_SUPPORTED |
+| Multisite: Adjacent_Site, Vote Now (CMX-R09, G06) | medium | none | a second site in t3gen and a frequency-aware replay |
+| Unregistered listener's view of grants (§4, §8 q7) | yes, if the system hides grants | none: a system behaviour | the authorised system |
+| Fringe loss and CRC errors (CMX-R15) | degrades | `loss-2pct`, `crc-5pct`, `heavy-loss`, `cmx-open-mix` | a fringe recording |
+
+### 9.2 The new synthetic cases
+
+t3gen `slot2=N`: in N per mille of the TSCC's 60 ms frames, slot 2 carries (30 ms after slot 1) a C_ACKD from REGI
+or a C_AHOY from AUTHI (Service_Kind registration). The IDs are made up. One in ten is addressed to ID 1, the
+simulated radio, which never registered. A listen-only radio must ignore all of it.
+
+| Scenario | t3gen | Result (host, 2026-12-03) |
+|---|---|---|
+| `cmx-slot2-reg` | seed 3, 600 s, `reg=1 slot2=500` | 73/73 followed, 0 false, 0 sends; 5,020 TS2 CSBKs, 498 intact to ID 1; camped 100 % |
+| `cmx-open-mix` | seed 8, 1,800 s, `reg=1 slot2=300 bcast=100 cmxfid=100 altmask=20 absolute=20 late=20 noclear=20 loss=10 crc=20` | 225/225 followed, 0 false, 0 sends; latency mean 569 ms, max 3,060 ms |
+
+`cmx-open-mix` is the closest synthetic model of an Open System Mode site this project can build from public
+sources. It is not a model of a real one: the message mix, rates, masks and plan are invented.
+
+### 9.3 What has not changed
+
+- Capacity Max compatibility is **not claimed**. Tier III and Capacity Plus are not verified either.
+- The external RF re-verification is **NOT RUN**. It is a prerequisite for INTEROP_LAB_PLAN's physical stages.
+- The RX-only guarantees (research/09) are untouched: no engine or transmit-path change was made.

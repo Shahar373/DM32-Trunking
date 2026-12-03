@@ -34,7 +34,7 @@ which one exactly is UNKNOWN (research/04 §1). Every clause number below is V1.
 | G13 | 6.6.9, 6.6.10 | Duplex voice and data: decoded and never followed (the radio is simplex) | research/04 | no | — | — | none (by design) | — |
 | G14 | — | CACH short LC on modems with no `slc_rx_addr`. The HR_C7000 on the DM-32UV delivers short LCs (249 decoded in a recording), so it does not apply here | spec §10 | no | — | — | none | — |
 | G15 | 7.1.2 / Annex C | The channel plan must be known. The engine supports fixed plans, a programmed table, learned Chan_Freq (C_BCAST 5) and absolute grants. Which form a Capacity Max system uses is a configuration of that system (fixed, flexible or both; research/26 §3) | research/13 R04 | yes | yes | **yes** | **high** for C | `absolute-mbc`, the plan tests; real plan **UNKNOWN** until a recording |
-| G16 | — | TSCC on TS1 with registration bursts on TS2 (Capacity Max). Never seen by this engine on air | research/26 §1 | yes | — | yes | medium | `reg-required` (Aloha with registration required); TS2 traffic not generated |
+| G16 | — | TSCC on TS1 with registration bursts on TS2 (Capacity Max). Never seen by this engine on air | research/26 §1 | yes | — | yes | medium | `reg-required` (Aloha with registration required); Phase 8: `cmx-slot2-reg`, `cmx-open-mix` (outbound C_ACKD/C_AHOY of registration and authentication on TS2, a tenth of them to the radio's own ID: 0 sends) |
 | G17 | 7.1.1 (FID) | Non-zero FIDs are rejected at decode, except FID 0x08's PD grant (`t3_pdu.c:101`). This is the behaviour Open System Mode needs: FID 0x10 CSBKs that reuse ETSI opcodes (25, 32-35) are dropped | `t3_pdu.c:99-104` | yes | — | yes | **none** (done) | `foreign-fid`, `cmx-fid-reuse` |
 
 ## 2. Upstream's "Not done yet" list (§10), mapped
@@ -67,3 +67,14 @@ No change to the engine: upstream is pinned and never modified. On the host, sce
 G05, G16/G17 (simulation/scenarios.txt, `simulation/requirements.tsv`); research/10 §Phase 7 has the results.
 Closing G01 would need mask learning like sdrtrunk's, which accepts a mask after repeated hits. That is a decoder
 heuristic, and in a radio it would weaken the fail-closed TSCC check, so it is **not proposed** for the lab image.
+
+## 5. Phase 8 update (2026-12-03)
+
+- **G16:** t3gen's new `slot2=N` option puts the outbound side of registration and authentication on TS2 of the
+  TSCC: C_ACKD from REGI and C_AHOY from AUTHI, one in ten to the radio's own ID. `cmx-slot2-reg` (5,020 such CSBKs,
+  498 of them intact to ID 1) and `cmx-open-mix` both pass: every call followed, 0 false follows, **0 sends**. This
+  is host evidence. The real message mix and timing on TS2 are UNKNOWN until a recording exists.
+- **G06 (multisite)** stays uncovered. A Vote Now or Adjacent_Site would make the engine sample a neighbour, and t3sim
+  replays one TSCC recording only. Covering it needs a second site in t3gen and a frequency-aware replay.
+- **G01 and G15** stay the two gaps that can stop Capacity Max outright. Nothing offline closes them.
+- No engine change was made. Upstream stays pinned.
