@@ -1,6 +1,7 @@
 #!/bin/sh
 # The Tier III receive path through upstream's radio core and simulated modem, on synthetic sites from
-# simulation/t3gen, in the lab RX-only build and the default build (tests/simcore/simCoreTest.c).
+# simulation/t3gen, in the lab RX-only build and the default build (tests/simcore/simCoreTest.c), end to end: camp on
+# the TSCC, retune for each grant, voice frames to the vocoder on the recorded payload channel, return to the TSCC.
 #   tests/simcore/run.sh            the scenarios in tests/simcore/scenarios.txt
 #   tests/simcore/run.sh MANIFEST   one site or authorised recording
 set -eu

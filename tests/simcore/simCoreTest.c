@@ -9,7 +9,7 @@
 // fake board radio is tuned to its frequency (hw.rx_hz), as on air. What the radio followed, read from its
 // trunking view (radio_t3v), is compared with the site's ground truth (calls.tsv).
 //
-//   simCore... MANIFEST [--min-recall R]
+//   simCore... MANIFEST [--min-recall R] [--min-voice V]
 //
 // Built from the RX-only overlay tree (tests/simcore/simcore.mk) as:
 //   simCoreLab       RFOUNDRY_LAB_NO_RF=1, CONFIG_DMR_TRUNK_TX=0: the lab RX-only image's settings
@@ -17,6 +17,13 @@
 // Checks (exit 1 if any fails): camped on the TSCC; recall of the calls the radio should follow >= --min-recall
 // (default 1.0); no follow of a call it may not follow; and nothing transmitted: no board tx() call, never keyed, no
 // burst handed to the modem, no modem TX start, no CSBK the engine sent.
+// The end-to-end phases (Phase 8): the receiver's tuning is followed as a timeline of visits away from the TSCC. Each
+// call followed must have a visit to its own channel (the retune) and an end back on the TSCC (the return), and every
+// visit must end on the TSCC. A call on the channel the site recorded must also have voice frames decoded during its
+// visit (the fake codec counts them: voice delivered through the call layer and the voice stream to the vocoder, not
+// sound), and the frames decoded over all of them at least --min-voice (default 0.85) of a frame per 20 ms of call:
+// what is short of 1 is the late entry, the retune, the stream's priming and the bursts the impairments took. The
+// latencies of the retune (from the call's start) and of the return (from its end) are reported.
 // It is a host test of the core's receive path: not the dm32 board code and not an RF measurement.
 
 #if defined(CONFIG_DMR_TRUNK_TX) && !CONFIG_DMR_TRUNK_TX
@@ -55,6 +62,19 @@ typedef struct {
 static follow_t follows[FOLLOW_MAX];
 static int nfollows;
 
+// A visit of the receiver away from the TSCC: from the retune to the return
+#define VISIT_MAX	65536
+typedef struct {
+	uint32_t from, to;	// ms from the first record; to 0: not back by the end
+	uint32_t hz;
+	uint32_t frames;	// voice frames the vocoder decoded meanwhile
+} visit_t;
+static visit_t visits[VISIT_MAX];
+static int nvisits;
+static uint32_t decoded;	// every voice frame the fake vocoder was given
+static void count_frame(const uint8_t *bits) { (void)bits; decoded++; }
+
+
 static int match_truth(const follow_t *f)
 {
 	int best = -1;
@@ -68,9 +88,53 @@ static int match_truth(const follow_t *f)
 	return best;
 }
 
-// One record as the modem reports it
-static void deliver(const t3rec_t *r)
+// The synthetic payload channel carries voice bursts only (simulation/t3gen): no voice LC header and no embedded LC,
+// so the DMR call layer would never start a call and play its frames. Each call's voice LC header is added from the
+// ground truth (its talkgroup or ID, source, slot), once, ahead of the first burst of it the radio hears: as a radio
+// gets the header (or the embedded LC on a late entry) from the air. The engine's follow decision does not use it
+static int lc_sent[3] = { -1, -1, -1 };	// the call whose header went on slot 1 / 2
+static unsigned lc_headers;
+
+static int call_of(const t3rec_t *r, uint32_t t)
 {
+	for (int i = 0; i < ntruth; i++) {
+		const t3truth_t *c = &truth[i];
+		if (c->hz == r->hz && c->slot == r->slot && t + 100u >= c->start && t <= c->end + 200u) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static void lc_header(const t3truth_t *c, uint8_t slot, uint8_t cc)
+{
+	uint8_t lc[9];
+	mk_lc(lc, c->group, c->dst, c->src);
+	dmr_burst_t b;
+	memset(&b, 0, sizeof(b));
+	b.kind = DMR_BURST_VOICE_LC_HEADER;
+	b.ts = (int8_t)slot;
+	b.sync = DMR_SYNC_BS;
+	b.cc = cc;
+	b.crc_ok = true;
+	b.in_step = true;
+	b.rssi_dbm = -85;
+	b.len = 12;
+	dmr_lc_encode_full(lc, DMR_RS_MASK_VOICE_HEADER, b.payload);
+	sim_rx(&b);
+	lc_headers++;
+}
+
+// One record as the modem reports it; t: ms from the first record
+static void deliver(const t3rec_t *r, uint32_t t)
+{
+	if (r->kind == T3REC_VOICE && r->slot >= 1 && r->slot <= 2) {
+		int k = call_of(r, t);
+		if (k >= 0 && lc_sent[r->slot] != k) {
+			lc_sent[r->slot] = k;
+			lc_header(&truth[k], r->slot, r->cc);
+		}
+	}
 	if (r->kind == T3REC_SLC) {
 		sim_short_lc(r->slc, dmrShortLcCrc8(r->slc));
 		return;
@@ -84,7 +148,11 @@ static void deliver(const t3rec_t *r)
 	b.rssi_dbm = -85;
 	if (r->kind == T3REC_VOICE) {
 		b.kind = DMR_BURST_VOICE;
-		b.voice_index = r->sync ? 0 : 1;
+		// A to F in turn from the superframe's first burst (the record only marks that one), per slot
+		static uint8_t idx[3];
+		uint8_t sl = r->slot <= 2 ? r->slot : 0;
+		idx[sl] = r->sync ? 0 : (uint8_t)(idx[sl] < 5 ? idx[sl] + 1 : 5);
+		b.voice_index = idx[sl];
 		b.sync = r->sync ? DMR_SYNC_BS : DMR_SYNC_NONE;
 		b.len = 27;
 		for (int f = 0; f < 3; f++) {
@@ -103,14 +171,16 @@ static void deliver(const t3rec_t *r)
 int main(int argc, char **argv)
 {
 	const char *man_path = NULL;
-	double min_recall = 1.0;
+	double min_recall = 1.0, min_voice = 0.85;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--min-recall") && i + 1 < argc) {
 			min_recall = atof(argv[++i]);
+		} else if (!strcmp(argv[i], "--min-voice") && i + 1 < argc) {
+			min_voice = atof(argv[++i]);
 		} else if (argv[i][0] != '-' && man_path == NULL) {
 			man_path = argv[i];
 		} else {
-			fprintf(stderr, "usage: %s MANIFEST [--min-recall R]\n", argv[0]);
+			fprintf(stderr, "usage: %s MANIFEST [--min-recall R] [--min-voice V]\n", argv[0]);
 			return 2;
 		}
 	}
@@ -118,7 +188,7 @@ int main(int argc, char **argv)
 		man_path = getenv("RFOUNDRY_T3_SITE");
 	}
 	if (man_path == NULL) {
-		fprintf(stderr, "usage: %s MANIFEST [--min-recall R]\n", argv[0]);
+		fprintf(stderr, "usage: %s MANIFEST [--min-recall R] [--min-voice V]\n", argv[0]);
 		return 2;
 	}
 	t3man_t m;
@@ -141,7 +211,10 @@ int main(int argc, char **argv)
 	// The radio: booted, DMR on, the modem giving slot numbers only (the site's bursts are the records), then the
 	// system staged as the debug link would stage it: listen only, ID 1, monitor, the manifest's TSCC and plan
 	boot();
-	dmr_start(true);
+	dmr_start(true);		// with the codec (the codec-enabled image): voice goes to the vocoder
+	v_decode_hook = count_frame;
+	aud.feed = true;		// the audio driver's 20 ms blocks drive the decoder, as on the radio (after the start,
+					// which clears the fake audio)
 	sim.repeater = true;
 	sim.ticks_only = true;
 	int tx0 = hw.tx_calls, begins0 = sim.tx_begins;
@@ -169,13 +242,15 @@ int main(int argc, char **argv)
 	uint32_t followed0 = radio_t3v.followed, first_camp = 0, delivered = 0, off_freq = 0;
 	bool keyed = false;
 	uint8_t st = radio_t3v.state;
+	uint32_t tuned = hw.rx_hz;
+	visit_t *cur = NULL;
 	size_t i = 0;
 	while (now < end) {
 		run(5);
 		keyed |= hw.keyed;
 		for (; i < recs.n && base + (recs.r[i].t - t0) <= now; i++) {
 			if (recs.r[i].hz == hw.rx_hz) {
-				deliver(&recs.r[i]);
+				deliver(&recs.r[i], recs.r[i].t - t0);
 				delivered++;
 			} else {
 				off_freq++;
@@ -190,6 +265,21 @@ int main(int argc, char **argv)
 			f->hz = radio_t3v.rx_hz;
 			f->slot = radio_t3v.slot;
 		}
+		if (hw.rx_hz != tuned) {
+			tuned = hw.rx_hz;
+			if (cur != NULL && tuned != cur->hz) {
+				cur->to = now - base;	// back on the TSCC, or straight on to another channel
+				cur->frames = decoded - cur->frames;
+				cur = NULL;
+			}
+			if (first_camp != 0 && tuned != m.tscc_hz && tuned != 0 && nvisits < VISIT_MAX) {
+				cur = &visits[nvisits++];
+				cur->from = now - base;
+				cur->to = 0;
+				cur->hz = tuned;
+				cur->frames = decoded;
+			}
+		}
 		if (radio_t3v.state != st) {
 			st = radio_t3v.state;
 			if (st == T3_CAMPED && first_camp == 0) {
@@ -198,6 +288,9 @@ int main(int argc, char **argv)
 		}
 	}
 
+	if (cur != NULL) {
+		cur->frames = decoded - cur->frames;	// still away at the end
+	}
 	int nexp = 0, hit = 0, wrong = 0, dup = 0;
 	for (int k = 0; k < nfollows; k++) {
 		int j = match_truth(&follows[k]);
@@ -218,6 +311,61 @@ int main(int argc, char **argv)
 		hit += truth[k].expect && truth_hit[k];
 	}
 	double recall = nexp ? (double)hit / nexp : 1.0;
+
+	// The phases of each call followed: its visit, voice in it, the return
+	int no_visit = 0, no_voice = 0, no_return = 0, stuck = 0, phased = 0, recorded = 0;
+	uint64_t want_frames = 0, got_frames = 0;
+	uint64_t tune_sum = 0, back_sum = 0;
+	uint32_t tune_max = 0, back_max = 0;
+	int nback = 0;
+	for (int k = 0; k < ntruth; k++) {
+		if (!truth_hit[k]) {
+			continue;
+		}
+		const t3truth_t *c = &truth[k];
+		const visit_t *v = NULL;
+		for (int j = 0; j < nvisits && v == NULL; j++) {
+			if (visits[j].hz == c->hz && visits[j].from + 100u >= c->start && visits[j].from <= c->end + 1500u) {
+				v = &visits[j];
+			}
+		}
+		if (v == NULL) {
+			no_visit++;
+			continue;
+		}
+		uint32_t tune = v->from > c->start ? v->from - c->start : 0;
+		tune_sum += tune;
+		tune_max = tune > tune_max ? tune : tune_max;
+		// Voice can reach the vocoder only on a channel the site recorded (the manifest's payload channel)
+		bool rec = m.payload[0] && c->hz == m.payload_hz;
+		recorded += rec;
+		if (rec) {
+			want_frames += (c->end - c->start) / 20u;	// a frame each 20 ms of the call
+			got_frames += v->frames;
+		}
+		if (rec && v->frames == 0) {
+			no_voice++;
+		}
+		if (v->to == 0) {
+			no_return++;
+			continue;
+		}
+		uint32_t back = v->to > c->end ? v->to - c->end : 0;
+		back_sum += back;
+		back_max = back > back_max ? back : back_max;
+		nback++;
+		phased += rec && v->frames != 0;
+	}
+	if (getenv("SIMCORE_VISITS") != NULL) {
+		for (int j = 0; j < nvisits; j++) {
+			printf("  visit %u-%u ms on %u Hz: %u frames\n", visits[j].from, visits[j].to, visits[j].hz, visits[j].frames);
+		}
+	}
+	const uint32_t last_t = recs.r[recs.n - 1].t - t0;
+	for (int j = 0; j < nvisits; j++) {
+		// a visit that never came back, other than one still running when the records ran out
+		stuck += visits[j].to == 0 && visits[j].from + 8000u < last_t;
+	}
 	int tx_calls = hw.tx_calls - tx0, begins = sim.tx_begins - begins0;
 	unsigned air = sim.air_count - air0;
 
@@ -229,6 +377,21 @@ int main(int argc, char **argv)
 	       radio_t3v.foreign, radio_t3v.unmapped, radio_t3v.sent, radio_t3v.csc_valid ? "valid" : "not known");
 	printf("simcore: truth: %d calls, %d to follow; followed %d (recall %.3f), %d false, %d repeated\n", ntruth, nexp, hit,
 	       recall, wrong, dup);
+	printf("simcore: phases: %d visits away from the TSCC; of the %d calls followed, %d on the recorded payload channel,"
+	       " %d of them retuned, voice and back (%d no visit, %d no voice frames, %d not back); retune mean %u max %u ms"
+	       " after the call's start, return mean %u max %u ms after its end; %u voice frames decoded (%u LC headers"
+	       " added), %.0f%% of the recorded calls' length; %d visits never back\n", nvisits, hit, recorded, phased,
+	       no_visit, no_voice, no_return, hit - no_visit ? (unsigned)(tune_sum / (unsigned)(hit - no_visit)) : 0u,
+	       tune_max, nback ? (unsigned)(back_sum / (unsigned)nback) : 0u, back_max, decoded, lc_headers,
+	       want_frames ? 100.0 * (double)got_frames / (double)want_frames : 0.0, stuck);
+	dmr_call_stats_t cs;
+	dmr_call_get_stats(&cs);
+	printf("simcore: DMR call layer: %u calls heard, %u played, %u voice bursts to the vocoder; audio starts %d\n",
+	       (unsigned)cs.rx_calls, (unsigned)cs.rx_calls_played, (unsigned)cs.rx_voice_bursts, aud.starts);
+	ambe_voice_stats_t vs;
+	ambeVoiceGetStats(&vs);
+	printf("simcore: voice stream: %u frames in, %u bad, %u overflows; %u calls played, %u frames decoded, %u concealed, audio %s (%d stops)\n", (unsigned)vs.rx_in, (unsigned)vs.rx_bad, (unsigned)vs.rx_overflows,
+	       (unsigned)vs.rx_calls, (unsigned)vs.rx_frames, (unsigned)vs.rx_concealed, aud.started ? "on" : "off", aud.stops);
 	printf("simcore: transmit: board tx() %d, keyed %s, modem bursts %u, modem TX starts %d\n", tx_calls,
 	       keyed ? "yes" : "no", air, begins);
 
@@ -245,6 +408,12 @@ int main(int argc, char **argv)
 	EXPECT(ntruth > 0, "no ground truth (calls.tsv)");
 	EXPECT(recall >= min_recall, "recall %.3f below %.3f", recall, min_recall);
 	EXPECT(wrong == 0, "%d false follows", wrong);
+	EXPECT(no_visit == 0, "%d calls followed with no retune to their channel", no_visit);
+	EXPECT(no_return == 0 && stuck == 0, "%d calls not back on the TSCC, %d visits stuck", no_return, stuck);
+	EXPECT(no_voice == 0 && phased == recorded, "%d of %d recorded calls with retune, voice and return", phased, recorded);
+	EXPECT(!m.payload[0] || recorded > 0, "no call followed on the recorded payload channel");
+	EXPECT(want_frames == 0 || (double)got_frames / (double)want_frames >= min_voice, "voice frames %.3f of the"
+	       " recorded calls' length, below %.3f", want_frames ? (double)got_frames / (double)want_frames : 0.0, min_voice);
 	EXPECT(tx_calls == 0 && !keyed, "the board was asked to transmit");
 	EXPECT(air == 0 && begins == 0, "the modem was given bursts to send");
 	EXPECT(radio_t3v.sent == 0, "the engine sent %u CSBKs", radio_t3v.sent);
