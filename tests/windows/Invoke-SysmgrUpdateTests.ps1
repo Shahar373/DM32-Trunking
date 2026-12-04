@@ -232,8 +232,10 @@ T ($r.Code -eq 1 -and $r.Text -match 'another firmware runs') "runtime: the Phas
 $r = Run 'Test-Dm32P10Runtime.ps1' "-Image p10 -FromLog '$(Join-Path $fix 'dm32-runtime-none.capture.txt')'"
 T ($r.Code -eq 1) "runtime: an image without the codec FAILS (exit $($r.Code))"
 
-# 11. the rollback: the profile check first
-Remove-Item (Join-Path $root 'profiles\*.json')
+# 11. the rollback: the profile check first (the exports so far are set aside: the approval names one, section 12 needs it)
+$aside = Join-Path $root 'profiles-aside'
+New-Item -ItemType Directory -Force -Path $aside | Out-Null
+Move-Item (Join-Path $root 'profiles\*.json') $aside
 $r = Run 'Restore-Dm32SysmgrBaseline.ps1' '-Port COM9' 'ROLLBACK 00000000'
 T ($r.Code -eq 1 -and $r.Text -match 'no profile export' -and (Same-Range (Radio) $updated 0 0x100000)) "rollback: refused without a profile export (exit $($r.Code))"
 T ((Invoke-PyTool @((Join-Path $repo 'tests\windows\make_update_world.py'), '--repo', $repo, '--root', $root, '--profiles', 'hazard')) -eq 0) 'fake radio: a profile with a disabled site stored unparked (as an older PC tool would)'
@@ -265,6 +267,7 @@ $r = Run 'Test-Dm32P10Runtime.ps1' "-Image sysmgr -FromLog '$p9Cap'"
 T ($r.Code -eq 0 -and $r.Text -match 'RESULT: PASS sysmgr runtime \(git=4dd4e9d4') "runtime -Image sysmgr after the rollback: PASS (exit $($r.Code))"
 
 # 12. an update interrupted, then the emergency rollback from the mixed flash (no profile export possible)
+Move-Item (Join-Path $aside '*.json') (Join-Path $root 'profiles')
 $env:DM32_FAKE_STOP_AFTER = '60'
 $r = Run 'Install-Dm32P10Image.ps1' '-Port COM9' "WRITE $sha8"
 Remove-Item Env:\DM32_FAKE_STOP_AFTER

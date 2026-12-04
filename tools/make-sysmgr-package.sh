@@ -75,13 +75,21 @@ cp "$IMG" "$out/$OUTIMG"
 cp "$MAN" "$out/$MN"
 cp "$B/no-rf-check.txt" "$B/switches.txt" "$B/version" "$B/memory.txt" "$B/stack-check.txt" "$LAY" "$out/"
 cp "$V/toolchain.txt" "$out/toolchain.txt"
-(cd "$out" && sha256sum "$OUTIMG" "$MN" no-rf-check.txt switches.txt version \
-	memory.txt stack-check.txt layout.txt toolchain.txt > SHA256SUMS.txt)
+if [ "$PFX" = dm32-rx-only-sysmgr-p10 ]; then
+	# The Windows kit and its documents, for the record: the owner runs the kit from the Git clone (INSTALL_GUIDE_HE.md),
+	# which also holds ..\sysmgr-kit, ..\windows-kit and tools\. kit-commit.txt names the commit they come from.
+	mkdir -p "$out/upgrade-kit" "$out/docs"
+	cp "$ROOT"/hardware/sysmgr-update-kit/* "$out/upgrade-kit/"
+	cp "$ROOT/docs/sysmgr-update-plan.md" "$ROOT/docs/sysmgr-profile-migration.md" "$ROOT/docs/hardware-acceptance-p10.md" "$out/docs/"
+	{ git -C "$ROOT" rev-parse HEAD; git -C "$ROOT" status --porcelain -- hardware/sysmgr-update-kit docs tools | sed 's/^/uncommitted: /'; } > "$out/kit-commit.txt"
+fi
+(cd "$out" && find . -type f ! -name SHA256SUMS.txt | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt)
 (cd "$out/.." && rm -f "$name.zip" && python3 -c "
 import sys, zipfile, os
 d = sys.argv[1]
 with zipfile.ZipFile(d + '.zip', 'w', zipfile.ZIP_DEFLATED) as z:
-    for f in sorted(os.listdir(d)):
+    files = sorted(os.path.relpath(os.path.join(r, f), d).replace(os.sep, '/') for r, _, fs in os.walk(d) for f in fs)
+    for f in files:
         i = zipfile.ZipInfo(d + '/' + f, date_time=(2026, 1, 1, 0, 0, 0))   # fixed time: the zip is reproducible too
         i.compress_type = zipfile.ZIP_DEFLATED
         i.external_attr = 0o644 << 16

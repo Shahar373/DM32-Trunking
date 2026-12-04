@@ -16,7 +16,8 @@ below names it).
 Phase 10: the radio now runs this kit's result, `af98e843` (owner-reported). The next step, from `af98e843` to the
 Phase 10 application, is described in `SYSMGR_UPDATE_MANIFEST.txt` and
 [`docs/sysmgr-update-plan.md`](../../docs/sysmgr-update-plan.md). Its offline preparation is
-`tools/dm32-sysmgr-update-prep.py`. Its write scripts are not written yet.
+`tools/dm32-sysmgr-update-prep.py`. Its Windows scripts are in [`../sysmgr-update-kit`](../sysmgr-update-kit/README.md)
+(Phase 10.1; never run on a radio).
 
 ## What changes on the radio
 

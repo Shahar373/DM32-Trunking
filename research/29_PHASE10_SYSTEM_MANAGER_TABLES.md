@@ -215,8 +215,9 @@ and Phase 10 images when the build has them. Results with the real images:
 - the derived update image equals upstream's merge from the codec bytes;
 - the update rewrites 110 application sectors, 0xC000..0x7A000, and nothing else.
 
-The Windows write scripts for this update are **NOT_IMPLEMENTED**. They write the radio, so they will be written and
-reviewed when the owner schedules the flash.
+Phase 10.1 wrote the Windows scripts: [`research/29a`](29a_PHASE10_1_UPGRADE_KIT.md). It also added patch 0005, so the
+Phase 10 image of this page (`d88f8bd5…e020`) is **superseded** by `4e1d0140…0765` (firmware `928a40b9`), and the
+update is limited to 110 sectors by `--keep-from 0x7A000`.
 
 Reproducing the Phase 9 image `bbcce04a` now needs the Phase 9 commit (`4dd4e9d4`): this branch builds the Phase 10
 image.
@@ -285,6 +286,6 @@ All runs were made here, offline, on 2026-12-04, with the final patch 0004 (over
 | Enhanced monitor rows | yes | yes (simulated counters) | no |
 | PC profile tools | yes | yes (byte-identical to the radio's C) | n/a (offline) |
 | Phase 10 update / rollback preparation | yes | yes (emulated radio) | no |
-| Phase 10 Windows write scripts | no | no | no |
+| Phase 10 Windows write scripts | yes (Phase 10.1) | yes (Windows CI, emulated radio) | no |
 | Tier III on a live system | engine yes | yes (simcore, ETSI vectors) | **no** |
 | Capacity Max / Capacity Plus | — | — | **no** (never claimed) |

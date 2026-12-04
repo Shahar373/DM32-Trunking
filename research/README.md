@@ -30,6 +30,7 @@
 | [27_PHASE8_TRUNKING_SYSTEM_MANAGER.md](27_PHASE8_TRUNKING_SYSTEM_MANAGER.md) | Phase 8: the soak miss, the end-to-end receive path, the replay converter, the System Manager on the radio (how it works), memory budget, what remains unverified |
 | [28_PHASE9_INTEGRATED_SYSMGR_CODEC.md](28_PHASE9_INTEGRATED_SYSMGR_CODEC.md) | Phase 9: the integrated System Manager + codec image, layout and no overlap, owner-side codec merge, upgrade and rollback design (`--keep-from`), offline rehearsals, the editor's plan/table assessment, voice LC over the simulated air, memory, what remains unverified |
 | [29_PHASE10_SYSTEM_MANAGER_TABLES.md](29_PHASE10_SYSTEM_MANAGER_TABLES.md) | Phase 10: explicit channel tables, unknown fields and drafts, sites, PC profile tools (JSON/CSV), the enhanced monitor, UI, the update/rollback plan to `af98e843`, memory and stack, what is implemented, simulated and physically verified |
+| [29a_PHASE10_1_UPGRADE_KIT.md](29a_PHASE10_1_UPGRADE_KIT.md) | Phase 10.1: the Windows upgrade kit (prep, readiness, install, flash verify, rollback to `af98e843`, runtime, approval helper), the 110-sector `--keep-from 0x7A000` limit, parked disabled-site channels (0005) and the rollback profile check, Windows PowerShell 5.1 CI against the emulated radio |
 
 | Folder | Holds | In Git |
 |---|---|---|
