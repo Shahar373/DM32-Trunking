@@ -118,6 +118,18 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual((c["read"], c["refused"], c["tscc_records"]), (2, 3, 1))
 
+    def test_voice_lc_records(self):
+        text = ("# source: synthetic\n0.000 450.0 TS1 CC5 CSBK 99000800c64a8f0000007ced\n"
+                "0.060 450.0 TS1 CC5 VLC 0000008958298adbfbf6b925\n0.120 450.0 TS1 CC5 VOICE 1:0f122e12\n"
+                "0.180 450.0 TS1 CC5 VOICE 4:0f122e12\n0.240 450.0 TS1 CC5 TLC 0011\n")
+        rc, c, problems = conv.convert(text, self.t, "text", log=quiet)
+        self.assertEqual(rc, 0)
+        self.assertEqual((c["read"], c["refused"]), (4, 2))     # LCSS 4 (not read) and a short TLC refused
+        with open(os.path.join(self.t, "tscc.jsonl")) as fh:
+            out = fh.read()
+        self.assertIn('"dt": "VLC", "slot": 1, "cc": 5, "d": "0000008958298adbfbf6b925"', out)
+        self.assertIn('"dt": "VOICE", "slot": 1, "cc": 5, "lcss": 1, "e": "0f122e12"', out)
+
     def test_nothing_on_the_tscc(self):
         rc, _, _ = conv.convert("# source: synthetic\n0.000 451.0 TS1 CC5 VOICE\n", self.t, "text", log=quiet)
         self.assertEqual(rc, 4)
@@ -150,6 +162,11 @@ class RoundTrip(unittest.TestCase):
             for f in ("tscc.jsonl", "payload.jsonl"):
                 with open(os.path.join(site, f)) as a, open(os.path.join(out, f)) as b:
                     self.assertEqual(a.read(), b.read(), f)
+            # the call's voice LC over the air (Phase 9): headers, embedded fragments, terminators survive the trip
+            with open(os.path.join(out, "payload.jsonl")) as fh:
+                pay = fh.read()
+            for key in ('"dt": "VLC"', '"dt": "TLC"', '"lcss": 1, "e": "', '"lcss": 3, "e": "', '"lcss": 2, "e": "'):
+                self.assertIn(key, pay)
             shutil.copy(os.path.join(site, "calls.tsv"), out)
             runs = [subprocess.run([os.path.join(self.bin, "t3sim"), os.path.join(d, "manifest.txt"), "--min-recall",
                                     "0.98"], capture_output=True, text=True) for d in (site, out)]

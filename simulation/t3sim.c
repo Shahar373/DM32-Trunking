@@ -170,6 +170,8 @@ int main(int argc, char **argv)
 				t3_ms_slc(&ms, now, r->slc);
 				break;
 			case T3REC_VOICE:
+			case T3REC_VLC:
+			case T3REC_TLC:		// the call's LC header and terminator: traffic on the slot, as voice
 				t3_ms_activity(&ms, now, r->slot);
 				t3_ms_call_burst(&ms, now, r->slot, r->cc);
 				break;

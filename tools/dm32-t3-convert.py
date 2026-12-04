@@ -24,8 +24,10 @@ Then one record a line.
        hz      the MS receive frequency the record was heard on
        slot    1 or 2 (0: not known, short LC only)
        cc      0-15
-       type    CSBK, MBC_H, MBC_C (12 octets: 10 and the CRC), VOICE, VOICE_A (the superframe's first burst: no
-               hex), SLC (the 28-bit short LC, 7 hex digits)
+       type    CSBK, MBC_H, MBC_C (12 octets: 10 and the CRC), VLC, TLC (a voice LC header, a terminator with LC:
+               12 octets, the LC and its RS(12,9) parity), VOICE, VOICE_A (the superframe's first burst: no hex; a
+               VOICE may give its embedded LC fragment as LCSS:8 hex digits, e.g. 1:0f122e12), SLC (the 28-bit short
+               LC, 7 hex digits)
   text (--format text, the default otherwise):  SECONDS MHZ TS<slot> CC<cc> TYPE [HEX]
 --add-crc: CSBK and MBC_H records of 10 octets get their CRC-CCITT with the ETSI mask (0xA5A5, 0xAAAA) appended;
 without it they are refused. A CRC that does not match is kept, as on air (the engine checks it), and counted.
@@ -47,7 +49,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TYPES = ("CSBK", "MBC_H", "MBC_C", "VOICE", "VOICE_A", "SLC")
+TYPES = ("CSBK", "MBC_H", "MBC_C", "VLC", "TLC", "VOICE", "VOICE_A", "SLC")
 MASK = {"CSBK": 0xA5A5, "MBC_H": 0xAAAA}
 LAB_KEYS = ("authorisation", "captured", "receiver")
 
@@ -141,7 +143,16 @@ def read_log(text, fmt):
             problems.append("line %d: time, frequency, slot (1-2) or color code (0-15) out of range" % n)
             continue
         data = None
-        if kind not in ("VOICE", "VOICE_A"):
+        if kind == "VOICE" and hx:
+            try:
+                lcss, frag = hx.split(":")
+                data = (int(lcss), bytes.fromhex(frag))
+                if not 0 <= data[0] <= 3 or len(data[1]) != 4:
+                    raise ValueError
+            except ValueError:
+                problems.append("line %d: a VOICE's embedded fragment is LCSS:8 hex digits" % n)
+                continue
+        elif kind not in ("VOICE", "VOICE_A"):
             try:
                 data = bytes.fromhex(hx) if kind != "SLC" else int(hx, 16)
             except ValueError:
@@ -198,6 +209,10 @@ def convert(text, out, fmt="text", profile=None, add_crc=False, log=print):
     counts = {"read": len(recs), "crc_bad": 0, "crc_added": 0, "refused": len(problems), "other_channels": 0}
     good = []
     for r in recs:
+        if r["type"] in ("VLC", "TLC") and len(r["data"]) != 12:
+            problems.append("line %d: %s is 12 octets (the LC and its RS parity)" % (r["line"], r["type"]))
+            counts["refused"] += 1
+            continue
         if r["type"] in ("CSBK", "MBC_H", "MBC_C"):
             d = r["data"]
             if len(d) == 10 and add_crc and r["type"] in MASK:
@@ -239,7 +254,9 @@ def convert(text, out, fmt="text", profile=None, add_crc=False, log=print):
                     o = {"k": "slc", "ok": True, "raw": "%07x" % r["data"], "t": t}
                 else:
                     o = {"k": "b", "dt": r["type"], "slot": r["slot"], "cc": r["cc"]}
-                    if r["data"] is not None:
+                    if r["type"] == "VOICE" and r["data"] is not None:
+                        o["lcss"], o["e"] = r["data"][0], r["data"][1].hex()
+                    elif r["data"] is not None:
                         o["d"] = r["data"].hex()
                     o["t"] = t
                 o.update(tag)
@@ -295,7 +312,8 @@ def site_to_csv(manifest, out_csv, source="synthetic"):
                     if o.get("ok"):
                         rows.append((ms, hz, n, [ms, hz, 0, 0, "SLC", o["raw"]]))
                 else:
-                    rows.append((ms, hz, n, [ms, hz, o["slot"], o["cc"], o["dt"], o.get("d", "")]))
+                    hx = "%d:%s" % (o["lcss"], o["e"]) if "e" in o else o.get("d", "")
+                    rows.append((ms, hz, n, [ms, hz, o["slot"], o["cc"], o["dt"], hx]))
     rows.sort(key=lambda r: (r[0], r[1], r[2]))
     with open(out_csv, "w", newline="") as fh:
         fh.write("# source: %s\n# site: converted back from %s\n" % (source, os.path.basename(d)))

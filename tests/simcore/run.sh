@@ -11,7 +11,7 @@ T=$OV/tests/host
 OUT=$ROOT/build/simcore
 mkdir -p "$OUT"
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)}
-make -C "$ROOT/simulation" --no-print-directory -s "$ROOT/build/sim/t3gen"
+make -C "$ROOT/simulation" --no-print-directory -s OUT="$ROOT/build/sim" "$ROOT/build/sim/t3gen"
 make -C "$T" --no-print-directory -s -j"$JOBS" -f Makefile -f "$ROOT/tests/simcore/simcore.mk" \
 	SCDIR="$ROOT/tests/simcore" SIMDIR="$ROOT/simulation" simcore-all
 rc=0

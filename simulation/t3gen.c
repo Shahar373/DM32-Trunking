@@ -12,6 +12,11 @@
 // The site: one TSCC on LCN 1 (Aloha or a grant on slot 1 every 60 ms, C_SYS_Parms every 240 ms with the common slot
 // counter), talkgroup calls granted on LCNs 2 and 3, the grants repeated for late entry while each call lasts, voice
 // on the granted slot of LCN 2 (the recorded payload channel), and a P_CLEAR at the end of each call there.
+// The payload channel carries the call's whole voice LC over the air (Phase 9, research/28 §6): two voice LC headers
+// (dt VLC: the full LC with its RS(12,9) parity, mask 0x96), the embedded LC in every superframe (voice bursts B-E
+// carry its four 32-bit fragments, "e", with their EMB LCSS, "lcss"; F a null one) and a terminator with LC (dt TLC,
+// mask 0x99) before the P_CLEAR. Loss takes these like any other record, so a radio that misses the header must
+// enter late from the embedded LC, as on air.
 // Options (all off by default; rates are per mille of records, percentages of calls):
 //   loss=N      drop N per mille of all records (TSCC and payload), as a receiver missing bursts
 //   crc=N       corrupt one octet of N per mille of the TSCC's CSBKs (the CRC no longer matches)
@@ -30,6 +35,8 @@
 //               find no system at all: run it with t3sim --other-net
 //   late=P      P % of the group calls lose their first two grants (the radio first hears the late-entry repeats)
 //   noclear=P   P % of the payload channel's calls end without a P_CLEAR: the radio must return on TV_Inactive
+//   nohdr=P     P % of the payload channel's calls send no voice LC header: the radio can only enter late, from the
+//               embedded LC (voice B-E) on air
 //   slot2=N     N per mille of the TSCC's frames carry, on slot 2, the outbound side of registration and
 //               authentication (Capacity Max registers on TS2 of the control channel, research/26 §1.1): C_ACKD from
 //               REGI and C_AHOY from AUTHI, mostly to other radios, one in ten to ID 1 (the radio itself, which never
@@ -39,6 +46,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dmr/trunk/t3_ms.h"
+#include "dmr/call/dmr_lc.h"
 
 #define TSCC_LCN	1u
 #define PAYLOAD_LCN	2u
@@ -60,7 +68,7 @@ static const uint32_t tgs[] = { 9001001u, 9001002u, 9001003u };	// made-up talkg
 #define NTG	(sizeof(tgs) / sizeof(tgs[0]))
 
 static struct {
-	unsigned loss, crc, reg, priv, emerg, absolute, foreign, bcast, altmask, late, noclear, cmxfid, slot2;
+	unsigned loss, crc, reg, priv, emerg, absolute, foreign, bcast, altmask, late, noclear, cmxfid, slot2, nohdr;
 	uint32_t gap_start, gap_len;	// ms
 } opt;
 
@@ -117,6 +125,29 @@ static void burst(FILE *f, uint32_t ms, const char *dt, uint8_t slot, uint8_t cc
 	fprintf(f, ", \"t\": \"%s\", \"synthetic\": true}\n", t);
 }
 
+// A voice burst of a call: index 0..5 (A..F) in its superframe; B..E carry a fragment of the embedded LC
+static void voice(FILE *f, uint32_t ms, uint8_t index, uint8_t slot, uint8_t cc, const uint8_t frag[4][4])
+{
+	if (lost()) {
+		return;
+	}
+	char t[40];
+	stamp(t, sizeof(t), ms);
+	fprintf(f, "{\"k\": \"b\", \"dt\": \"%s\", \"slot\": %u, \"cc\": %u", index == 0 ? "VOICE_A" : "VOICE", slot, cc);
+	if (index >= 1 && index <= 4) {
+		fprintf(f, ", \"lcss\": %u, \"e\": \"%02x%02x%02x%02x\"", dmr_emb_lcss(index), frag[index - 1][0],
+			frag[index - 1][1], frag[index - 1][2], frag[index - 1][3]);
+	}
+	fprintf(f, ", \"t\": \"%s\", \"synthetic\": true}\n", t);
+}
+
+// The call's LC: FLCO 0 group voice or 3 unit to unit, FID 0, service options 0 (emergency: bit 7)
+static void call_lc(uint8_t lc[DMR_LC_BYTES], bool group, bool emergency, uint32_t dst, uint32_t src)
+{
+	dmr_lc_t l = { .flco = group ? 0u : 3u, .svc = emergency ? DMR_SVC_EMERGENCY : 0u, .dst = dst, .src = src };
+	dmr_lc_pack(&l, lc);
+}
+
 static void slc(FILE *f, uint32_t ms, uint32_t raw)
 {
 	if (lost()) {
@@ -142,6 +173,7 @@ static void pdu(FILE *f, uint32_t ms, uint8_t slot, const char *dt, uint8_t d[T3
 #define ALT_MASK	0x0000u		// not an ETSI mask (TS 102 361-1 B.3.12): what a CSBK with "alternate" masks would show
 static unsigned altered;
 static unsigned slot2_sent, slot2_us;	// slot-2 registration traffic, and how much of it was to ID 1
+static unsigned vlc_sent, tlc_sent;	// voice LC headers and terminators written on the payload channel
 
 static void csbk(FILE *f, uint32_t ms, uint8_t slot, const t3_csbk_t *p, bool may_corrupt)
 {
@@ -168,6 +200,7 @@ typedef struct {
 	bool group, emergency, expect;
 	bool late;		// its first two grants are not sent
 	bool noclear;		// no P_CLEAR at its end
+	bool nohdr;		// no voice LC header on the payload channel
 	uint16_t grants;	// grants that reached the recording intact (calls.tsv column "grants")
 } call_t;
 
@@ -200,7 +233,8 @@ static bool option(const char *a)
 	    sscanf(a, "absolute=%u", &opt.absolute) == 1 || sscanf(a, "foreign=%u", &opt.foreign) == 1 ||
 		    sscanf(a, "cmxfid=%u", &opt.cmxfid) == 1 || sscanf(a, "slot2=%u", &opt.slot2) == 1 ||
 	    sscanf(a, "bcast=%u", &opt.bcast) == 1 || sscanf(a, "altmask=%u", &opt.altmask) == 1 ||
-	    sscanf(a, "late=%u", &opt.late) == 1 || sscanf(a, "noclear=%u", &opt.noclear) == 1) {
+	    sscanf(a, "late=%u", &opt.late) == 1 || sscanf(a, "noclear=%u", &opt.noclear) == 1 ||
+	    sscanf(a, "nohdr=%u", &opt.nohdr) == 1) {
 		return true;
 	}
 	if (sscanf(a, "gap=%u:%u", &s, &d) == 2) {
@@ -262,6 +296,7 @@ int main(int argc, char **argv)
 		// own random stream: switching these on does not change the calls above
 		c->late = c->group && opt.late != 0 && irnd(100) < opt.late;
 		c->noclear = opt.noclear != 0 && irnd(100) < opt.noclear;
+		c->nohdr = opt.nohdr != 0 && irnd(100) < opt.nohdr;
 	}
 
 	// The control channel: slot 1 every 60 ms. A call is granted at its start and again every 1020 ms while it lasts
@@ -402,21 +437,34 @@ int main(int argc, char **argv)
 		c->expect = heard && (c->group || c->dst == OWN_ID);
 	}
 
-	// The payload channel LCN 2: voice on the call's slot every 60 ms (a superframe's first burst marked VOICE_A), then
-	// a P_CLEAR back to the TSCC on that slot
+	// The payload channel LCN 2: two voice LC headers, voice on the call's slot every 60 ms (a superframe's first
+	// burst marked VOICE_A, B-E with the embedded LC), a terminator with LC, then a P_CLEAR back to the TSCC on that slot
 	f = open_out(dir, "payload.jsonl");
 	for (int i = 0; i < ncalls; i++) {
 		const call_t *c = &calls[i];
 		if (c->lcn != PAYLOAD_LCN) {
 			continue;
 		}
+		uint8_t lc[DMR_LC_BYTES], full[DMR_LC_FULL_BYTES], frag[4][4];
+		call_lc(lc, c->group, c->emergency, c->dst, c->src);
+		dmr_emb_lc_encode(lc, frag);
+		dmr_lc_encode_full(lc, DMR_RS_MASK_VOICE_HEADER, full);
+		if (!c->nohdr) {
+			burst(f, c->start, "VLC", c->slot, CC, full);
+			burst(f, c->start + 60u, "VLC", c->slot, CC, full);
+			vlc_sent += 2;
+		}
 		uint32_t t = c->start + 120u, n = 0;
 		for (; t < c->end; t += 60, n++) {
-			burst(f, t, n % 6 == 0 ? "VOICE_A" : "VOICE", c->slot, CC, NULL);
+			voice(f, t, (uint8_t)(n % 6), c->slot, CC, frag);
 		}
 		if (c->noclear) {
 			continue;	// the payload channel just goes quiet: TV_Inactive must bring the radio back
 		}
+		dmr_lc_encode_full(lc, DMR_RS_MASK_TERMINATOR, full);
+		burst(f, t, "TLC", c->slot, CC, full);
+		tlc_sent++;
+		t += 60u;
 		t3_csbk_t p = { .lb = true, .op = T3_OP_P_CLEAR };
 		p.u.clear.lpcn = T3_LPCN_NULL;
 		p.u.clear.group = c->group;
@@ -482,6 +530,8 @@ int main(int argc, char **argv)
 	printf("t3gen: %d calls (%d to follow) over %u s, syscode 0x%04x, TSCC %u Hz, %u records dropped, %u corrupted, "
 	       "%u other-mask, %d to follow with no intact grant -> %s\n", ncalls, nexp, span / 1000u, syscode, tscc.rx_hz,
 	       dropped, corrupted, altered, nogrant, dir);
+	printf("t3gen: payload channel voice LC: %u headers, %u terminators, embedded LC in every superframe\n", vlc_sent,
+	       tlc_sent);
 	if (opt.slot2 != 0) {
 		printf("t3gen: slot 2 of the TSCC: %u registration and authentication CSBKs, %u of them intact to ID 1\n",
 		       slot2_sent, slot2_us);

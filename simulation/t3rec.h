@@ -16,7 +16,9 @@
 #define T3REC_MAX_TG	32
 #define T3REC_MAX_LCN	32
 
-enum { T3REC_CSBK, T3REC_MBC_H, T3REC_MBC_C, T3REC_VOICE, T3REC_SLC };
+// VLC / TLC: a voice LC header / terminator with LC (12 octets: the LC and its RS(12,9) parity), dt "VLC" / "TLC"
+// as in upstream's replay test, which counts them as traffic like voice
+enum { T3REC_CSBK, T3REC_MBC_H, T3REC_MBC_C, T3REC_VOICE, T3REC_SLC, T3REC_VLC, T3REC_TLC };
 
 typedef struct {
 	uint32_t t;		// ms from the start of the site
@@ -26,6 +28,9 @@ typedef struct {
 	uint8_t cc;
 	bool sync;		// VOICE: the burst with the sync (first of a superframe)
 	uint32_t slc;		// SLC: the 28-bit short LC
+	bool emb;		// VOICE: a fragment of the embedded LC in e[], its EMB LCSS in lcss ("e", "lcss")
+	uint8_t lcss;
+	uint8_t e[4];
 	uint8_t d[T3REC_PDU];
 } t3rec_t;
 
@@ -218,9 +223,23 @@ static inline long t3recs_load(t3recs_t *v, const char *path, uint32_t hz)
 			if (!strcmp(dt, "VOICE") || !strcmp(dt, "VOICE_A")) {
 				r.kind = T3REC_VOICE;
 				r.sync = dt[5] == '_';
+				if (t3rec_str(line, "e", hex, sizeof(hex))) {
+					unsigned x[4];
+					if (strlen(hex) != 8 || (p = t3rec_val(line, "lcss")) == NULL ||
+					    sscanf(hex, "%2x%2x%2x%2x", &x[0], &x[1], &x[2], &x[3]) != 4) {
+						v->bad++;
+						continue;
+					}
+					r.emb = true;
+					r.lcss = (uint8_t)(atoi(p) & 3);
+					for (int i = 0; i < 4; i++) {
+						r.e[i] = (uint8_t)x[i];
+					}
+				}
 			} else {
 				r.kind = !strcmp(dt, "CSBK") ? T3REC_CSBK : !strcmp(dt, "MBC_H") ? T3REC_MBC_H :
-					 !strcmp(dt, "MBC_C") ? T3REC_MBC_C : 0xFF;
+					 !strcmp(dt, "MBC_C") ? T3REC_MBC_C : !strcmp(dt, "VLC") ? T3REC_VLC :
+					 !strcmp(dt, "TLC") ? T3REC_TLC : 0xFF;
 				if (r.kind == 0xFF || !t3rec_str(line, "d", hex, sizeof(hex)) || strlen(hex) != 2 * T3REC_PDU) {
 					v->bad++;
 					continue;

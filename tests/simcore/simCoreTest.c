@@ -9,7 +9,7 @@
 // fake board radio is tuned to its frequency (hw.rx_hz), as on air. What the radio followed, read from its
 // trunking view (radio_t3v), is compared with the site's ground truth (calls.tsv).
 //
-//   simCore... MANIFEST [--min-recall R] [--min-voice V]
+//   simCore... MANIFEST [--min-recall R] [--min-voice V] [--min-late N]
 //
 // Built from the RX-only overlay tree (tests/simcore/simcore.mk) as:
 //   simCoreLab       RFOUNDRY_LAB_NO_RF=1, CONFIG_DMR_TRUNK_TX=0: the lab RX-only image's settings
@@ -88,53 +88,21 @@ static int match_truth(const follow_t *f)
 	return best;
 }
 
-// The synthetic payload channel carries voice bursts only (simulation/t3gen): no voice LC header and no embedded LC,
-// so the DMR call layer would never start a call and play its frames. Each call's voice LC header is added from the
-// ground truth (its talkgroup or ID, source, slot), once, ahead of the first burst of it the radio hears: as a radio
-// gets the header (or the embedded LC on a late entry) from the air. The engine's follow decision does not use it
-static int lc_sent[3] = { -1, -1, -1 };	// the call whose header went on slot 1 / 2
-static unsigned lc_headers;
-
-static int call_of(const t3rec_t *r, uint32_t t)
-{
-	for (int i = 0; i < ntruth; i++) {
-		const t3truth_t *c = &truth[i];
-		if (c->hz == r->hz && c->slot == r->slot && t + 100u >= c->start && t <= c->end + 200u) {
-			return i;
-		}
-	}
-	return -1;
-}
-
-static void lc_header(const t3truth_t *c, uint8_t slot, uint8_t cc)
-{
-	uint8_t lc[9];
-	mk_lc(lc, c->group, c->dst, c->src);
-	dmr_burst_t b;
-	memset(&b, 0, sizeof(b));
-	b.kind = DMR_BURST_VOICE_LC_HEADER;
-	b.ts = (int8_t)slot;
-	b.sync = DMR_SYNC_BS;
-	b.cc = cc;
-	b.crc_ok = true;
-	b.in_step = true;
-	b.rssi_dbm = -85;
-	b.len = 12;
-	dmr_lc_encode_full(lc, DMR_RS_MASK_VOICE_HEADER, b.payload);
-	sim_rx(&b);
-	lc_headers++;
-}
+// The call's voice LC comes over the simulated air (Phase 9, research/28 §6): t3gen writes the voice LC headers (VLC),
+// the embedded LC fragments of voice B-E with their LCSS, and the terminator (TLC), and nothing of the ground truth
+// reaches the radio. This stands in for the modem (the HR_C7000 reports a header or terminator with its 12 info
+// octets, and the embedded LC complete, checked, on voice F: docs/spec/dmr-modem.md): the fragments are reassembled
+// here with core's own dmr_emb_rx_push, per slot, and the LC given with the next burst F. A lost fragment loses that
+// superframe's LC, as on air.
+static dmr_emb_rx_t emb_rx[3];
+static uint8_t emb_lc[3][DMR_LC_BYTES];
+static bool emb_ready[3];
+static unsigned lc_headers, lc_terms, lc_embedded;	// what the radio was given of each
 
 // One record as the modem reports it; t: ms from the first record
 static void deliver(const t3rec_t *r, uint32_t t)
 {
-	if (r->kind == T3REC_VOICE && r->slot >= 1 && r->slot <= 2) {
-		int k = call_of(r, t);
-		if (k >= 0 && lc_sent[r->slot] != k) {
-			lc_sent[r->slot] = k;
-			lc_header(&truth[k], r->slot, r->cc);
-		}
-	}
+	(void)t;
 	if (r->kind == T3REC_SLC) {
 		sim_short_lc(r->slc, dmrShortLcCrc8(r->slc));
 		return;
@@ -154,10 +122,28 @@ static void deliver(const t3rec_t *r, uint32_t t)
 		idx[sl] = r->sync ? 0 : (uint8_t)(idx[sl] < 5 ? idx[sl] + 1 : 5);
 		b.voice_index = idx[sl];
 		b.sync = r->sync ? DMR_SYNC_BS : DMR_SYNC_NONE;
+		if (r->sync) {
+			dmr_emb_rx_reset(&emb_rx[sl]);	// burst A: no EMB; a superframe starts
+			emb_ready[sl] = false;
+		} else if (r->emb) {
+			emb_ready[sl] = dmr_emb_rx_push(&emb_rx[sl], r->e, r->lcss, emb_lc[sl]);
+		} else if (emb_ready[sl] && b.voice_index == 5) {
+			b.lc_valid = true;	// F: the superframe's embedded LC, complete and checked
+			memcpy(b.lc, emb_lc[sl], DMR_LC_BYTES);
+			emb_ready[sl] = false;
+			lc_embedded++;
+		}
 		b.len = 27;
 		for (int f = 0; f < 3; f++) {
 			memcpy(&b.payload[f * 9], dmr_ambe_silence, 9);
 		}
+	} else if (r->kind == T3REC_VLC || r->kind == T3REC_TLC) {
+		// the 12 info octets as the modem reports them; the call layer checks the RS parity itself
+		b.kind = r->kind == T3REC_VLC ? DMR_BURST_VOICE_LC_HEADER : DMR_BURST_TERMINATOR_LC;
+		b.sync = DMR_SYNC_BS;
+		b.len = DMR_LC_FULL_BYTES;
+		memcpy(b.payload, r->d, DMR_LC_FULL_BYTES);
+		r->kind == T3REC_VLC ? lc_headers++ : lc_terms++;
 	} else {
 		b.kind = r->kind == T3REC_CSBK ? DMR_BURST_CSBK : r->kind == T3REC_MBC_H ? DMR_BURST_MBC_HEADER
 											: DMR_BURST_MBC_CONT;
@@ -172,15 +158,18 @@ int main(int argc, char **argv)
 {
 	const char *man_path = NULL;
 	double min_recall = 1.0, min_voice = 0.85;
+	unsigned min_late = 0;	// calls the DMR call layer must have started from the embedded LC (no header heard)
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--min-recall") && i + 1 < argc) {
 			min_recall = atof(argv[++i]);
 		} else if (!strcmp(argv[i], "--min-voice") && i + 1 < argc) {
 			min_voice = atof(argv[++i]);
+		} else if (!strcmp(argv[i], "--min-late") && i + 1 < argc) {
+			min_late = (unsigned)atoi(argv[++i]);
 		} else if (argv[i][0] != '-' && man_path == NULL) {
 			man_path = argv[i];
 		} else {
-			fprintf(stderr, "usage: %s MANIFEST [--min-recall R] [--min-voice V]\n", argv[0]);
+			fprintf(stderr, "usage: %s MANIFEST [--min-recall R] [--min-voice V] [--min-late N]\n", argv[0]);
 			return 2;
 		}
 	}
@@ -188,7 +177,7 @@ int main(int argc, char **argv)
 		man_path = getenv("RFOUNDRY_T3_SITE");
 	}
 	if (man_path == NULL) {
-		fprintf(stderr, "usage: %s MANIFEST [--min-recall R] [--min-voice V]\n", argv[0]);
+		fprintf(stderr, "usage: %s MANIFEST [--min-recall R] [--min-voice V] [--min-late N]\n", argv[0]);
 		return 2;
 	}
 	t3man_t m;
@@ -379,15 +368,18 @@ int main(int argc, char **argv)
 	       recall, wrong, dup);
 	printf("simcore: phases: %d visits away from the TSCC; of the %d calls followed, %d on the recorded payload channel,"
 	       " %d of them retuned, voice and back (%d no visit, %d no voice frames, %d not back); retune mean %u max %u ms"
-	       " after the call's start, return mean %u max %u ms after its end; %u voice frames decoded (%u LC headers"
-	       " added), %.0f%% of the recorded calls' length; %d visits never back\n", nvisits, hit, recorded, phased,
+	       " after the call's start, return mean %u max %u ms after its end; %u voice frames decoded (LC over the air:"
+	       " %u headers, %u embedded, %u terminators heard; none injected), %.0f%% of the recorded calls' length; %d visits never back\n", nvisits, hit, recorded, phased,
 	       no_visit, no_voice, no_return, hit - no_visit ? (unsigned)(tune_sum / (unsigned)(hit - no_visit)) : 0u,
 	       tune_max, nback ? (unsigned)(back_sum / (unsigned)nback) : 0u, back_max, decoded, lc_headers,
+	       lc_embedded, lc_terms,
 	       want_frames ? 100.0 * (double)got_frames / (double)want_frames : 0.0, stuck);
 	dmr_call_stats_t cs;
 	dmr_call_get_stats(&cs);
-	printf("simcore: DMR call layer: %u calls heard, %u played, %u voice bursts to the vocoder; audio starts %d\n",
-	       (unsigned)cs.rx_calls, (unsigned)cs.rx_calls_played, (unsigned)cs.rx_voice_bursts, aud.starts);
+	printf("simcore: DMR call layer: %u calls heard (%u by late entry from the embedded LC), %u played, %u ended by a"
+	       " terminator, %u voice bursts to the vocoder; audio starts %d\n", (unsigned)cs.rx_calls,
+	       (unsigned)cs.rx_late_entries, (unsigned)cs.rx_calls_played, (unsigned)cs.rx_end_term,
+	       (unsigned)cs.rx_voice_bursts, aud.starts);
 	ambe_voice_stats_t vs;
 	ambeVoiceGetStats(&vs);
 	printf("simcore: voice stream: %u frames in, %u bad, %u overflows; %u calls played, %u frames decoded, %u concealed, audio %s (%d stops)\n", (unsigned)vs.rx_in, (unsigned)vs.rx_bad, (unsigned)vs.rx_overflows,
@@ -412,6 +404,10 @@ int main(int argc, char **argv)
 	EXPECT(no_return == 0 && stuck == 0, "%d calls not back on the TSCC, %d visits stuck", no_return, stuck);
 	EXPECT(no_voice == 0 && phased == recorded, "%d of %d recorded calls with retune, voice and return", phased, recorded);
 	EXPECT(!m.payload[0] || recorded > 0, "no call followed on the recorded payload channel");
+	EXPECT(cs.rx_late_entries >= min_late, "%u calls started by late entry, fewer than %u", (unsigned)cs.rx_late_entries,
+	       min_late);
+	EXPECT(!m.payload[0] || recorded == 0 || lc_headers + lc_embedded > 0,
+	       "calls followed on the payload channel, but no voice LC heard there (a site without VLC or embedded LC)");
 	EXPECT(want_frames == 0 || (double)got_frames / (double)want_frames >= min_voice, "voice frames %.3f of the"
 	       " recorded calls' length, below %.3f", want_frames ? (double)got_frames / (double)want_frames : 0.0, min_voice);
 	EXPECT(tx_calls == 0 && !keyed, "the board was asked to transmit");

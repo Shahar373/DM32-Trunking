@@ -6,3 +6,5 @@ absolute-mbc | 4 300 absolute=30 |
 private-emrg | 5 300 private=40 emerg=30 |
 tscc-gap     | 7 300 gap=120:12 |
 combined     | 6 600 loss=10 crc=20 private=20 emerg=10 absolute=10 foreign=50 gap=300:12 reg=1 | --min-recall 0.98
+# no voice LC header on the payload channel: every call played there starts from the embedded LC heard on air
+late-entry   | 8 300 nohdr=100 | --min-late 19
