@@ -95,7 +95,17 @@ Paths covered:
   success, interrupted and resumed;
 - emergency rollback from a mixed flash.
 
-Results: see §6.
+Results: see §6. The heap and stack values the CI runtime checks print (heap least free 4960 B, least free stack
+460 B) come from the repository's Phase 9 fixture captures, not from a Phase 10 radio: they show the parsing and the
+thresholds, not Phase 10's real use.
+
+Three fixes came out of the CI runs:
+- a test helper named `Py` called itself instead of `py` (PowerShell names are case-insensitive);
+- a child script's refusal on stderr stopped the test under `$ErrorActionPreference = 'Stop'`;
+- the `py` launcher ran the script's shebang Python, which had no pyserial: the fake stubtool now brings a stand-in
+  `serial` module (it never opens a port).
+
+The last run also showed the kit refusing an update whose approval names a deleted profile export, as designed.
 
 ## 5. What a radio still has to show
 
@@ -123,7 +133,7 @@ All NOT RUN.
 | `make test-sysmgr` (`t3mgrTest`, Rollback flows included) | PASS |
 | `tools/check-repo.sh` | ok |
 | CI `host` job | PASS |
-| CI `windows-ps` job (PowerShell 5.1): `Invoke-PsKitTests.ps1`, unit tests, `Invoke-SysmgrUpdateTests.ps1` | see the commit's CI run |
+| CI `windows-ps` job, Windows PowerShell 5.1.20348.5773 (run 47329064461, commit `8e1d80a`) | **PASS**: `Invoke-PsKitTests.ps1` 78 of 78; unit tests 68 of 68; `Invoke-SysmgrUpdateTests.ps1` **91 of 91** |
 | `make-sysmgr-package.sh --update` | `dm32-rx-only-sysmgr-p10-4e1d0140.zip`: image, manifest, layout, no-RF, stack, the kit and its documents, `kit-commit.txt`, `SHA256SUMS.txt` over every file |
 | On a radio | **NOT RUN** |
 
