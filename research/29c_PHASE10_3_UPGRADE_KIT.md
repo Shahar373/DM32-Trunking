@@ -113,11 +113,11 @@ Phase 10, and `compat` reports it as a warning for Phase 9.
 
 | Suite | Result |
 |---|---|
-| `tests/tools` (`make test-tools`), with the real images in `build/` | CI_TOOLS |
+| `tests/tools` (`make test-tools`), with the real images in `build/` | 232 PASS locally (real images); CI: 232 OK, 4 skipped (stand-ins, no build) |
 | `tests/tools/test_sysmgr_p103_prep.py` | 8 PASS (real images); stand-ins only: PASS, real-image count skipped |
-| `tests/tools/test_ps_kit.py` (static checks of all five kits, `test_p103_builders`) | 9 PASS |
+| `tests/tools/test_ps_kit.py` (static checks of all five kits, `test_p103_builders`, `test_no_variable_colon`) | 10 PASS |
 | `tools/check-repo.sh` | ok |
-| Windows PowerShell 5.1 CI (`windows-ps`, 6 suites incl. `Invoke-SysmgrP103Tests.ps1`) | CI_WINDOWS |
+| Windows PowerShell 5.1 CI (`windows-ps`, PowerShell 5.1.20348) | PASS at `2a54d3b8` (run 47373934343): kit tests 102, Python on Windows 81, Phase 10 kit 120, **Phase 10.3 kit 127 of 127** |
 
 `Invoke-SysmgrP103Tests.ps1` runs against upstream's FakeRadio with synthetic files:
 - refusals and evidence: approval refusals (QUICK RF among them), install refusals;
@@ -127,6 +127,10 @@ Phase 10, and `compat` reports it as a warning for Phase 9.
 - recovery from the Phase 9 state;
 - an emergency path: the update interrupted at 60, the exports deleted, then an emergency recovery, then an
   emergency rollback interrupted at 40 and rerun.
+
+The first CI run (`79a1612`) failed 12 of 127: two strings in `Restore-Dm32P10Baseline.ps1` wrote `"$pm:"` and
+`"$export:"`, a PowerShell parse error, so every primary rollback step failed. They now read `"${pm}:"` and
+`"${export}:"`. A new static check, `test_no_variable_colon`, catches this in every kit on Linux.
 
 Two older tests read `build/fw-variants/rx-only-sysmgr`, which now holds 10.3. They are now pinned to the Phase 10
 package image. CI was not affected (stand-ins).
@@ -152,7 +156,7 @@ It holds no codec and no stock bytes. The owner derives the update image on thei
 | Firmware 0006 host regression | VERIFIED (research/29b) |
 | Boundary and sector count (111) | VERIFIED offline (real images) |
 | Rehearsals a-n | VERIFIED in simulation |
-| Windows kit under PowerShell 5.1 | CI_GATE |
+| Windows kit under PowerShell 5.1 | VERIFIED in CI (emulated radio, synthetic files) |
 | Kit for offline review | **GO** |
 | FULL RF on `928a40b9` | NOT RUN (pending) |
 | `FLASH-APPROVAL-P103.txt` and the owner's written flash approval | not given |
