@@ -122,7 +122,7 @@ Get-FileHash C:\dm32\fw\rfoundry_dm32_rx-only-sysmgr.bin -Algorithm SHA256
 image-sha256: <ה-SHA-256 של ה-image הממוזג, מסעיף 4>
 rollback-image-sha256: 658c180f9d202866fa79b770952d4b52bcbe8c7f783f5b7d6589fb5dd43377b1
 codec-source: aff6b4dc09dcce45847173defba26e94157cc628af86826e21e5af227bdc52dd
-rf-before: C:\dm32\logs\<הלוג של Record-Dm32RfTest.ps1 על ה-image המותקן, כל הניסיונות PASS>
+rf-before: C:\dm32\logs\<הלוג של Record-Dm32RfTest.ps1 המלא (בלי -Quick) על ה-image המותקן, כל 14 הניסיונות PASS>
 runtime-before: C:\dm32\logs\<הלוג של Test-Dm32CodecRuntime.ps1 -Expect codec, ‏PASS>
 approved-by: <שם בעל המכשיר>
 date: <yyyy-MM-dd, לכל היותר 14 יום אחורה>

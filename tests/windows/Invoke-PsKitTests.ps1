@@ -111,6 +111,88 @@ $txLog = Join-Path $tmp 'tx.log'
 $r = Run-Script $rf @('-FromCsv', $rfCsv, '-FromLog', $txLog, '-Root', $tmp)
 T ($r.Code -eq 1) "rf: a firmware TX counter above 0: FAIL (exit $($r.Code))"
 
+# 4b. Record-Dm32RfTest.ps1 -Quick (the QUICK RF REGRESSION, 4 attempts), offline on a synthetic quick record
+$rfQuickCsv = Join-Path $fix 'dm32-rf-quick.csv'
+Start-Sleep -Milliseconds 1100
+$r = Run-Script $rf @('-Quick', '-FromCsv', $rfQuickCsv, '-FromLog', $rfLog, '-Root', $tmp)
+T ($r.Code -eq 0 -and $r.Text -match 'RESULT: QUICK RF REGRESSION PASS: 4 attempts' -and $r.Text -match 'NOT a full RF validation') "rf -Quick: the 4 attempts PASS as a QUICK RF REGRESSION (exit $($r.Code))"
+T ($r.Text -match 'RF MODE: QUICK' -and $r.Text -match 'omitted on both bands: SMS send, Emergency key, Radio check or call alert, PTT while receiving a DMR call, Power off and on twice') 'rf -Quick: the log says QUICK and lists what is omitted'
+$quickOut = Join-Path $tmp 'rf-quick-pass.log'
+Copy-Item (Newest-Log '*rf-quick.log') $quickOut
+T (-not (Select-String -Quiet -Pattern 'RESULT: all \d+ attempts PASS' $quickOut)) 'rf -Quick: its log never holds the FULL result line'
+$r = Run-Script $rf @('-FromCsv', $rfQuickCsv, '-FromLog', $rfLog, '-Root', $tmp)
+T ($r.Code -eq 1 -and $r.Text -match 'FULL RF measurement \(mode row: QUICK\)' -and $r.Text -notmatch 'RESULT: all \d+ attempts PASS') "rf: a QUICK record re-evaluated as FULL: FAIL (exit $($r.Code))"
+$r = Run-Script $rf @('-Quick', '-FromCsv', $rfCsv, '-FromLog', $rfLog, '-Root', $tmp)
+T ($r.Code -eq 1 -and $r.Text -match 'QUICK RF REGRESSION \(mode row: MISSING') "rf -Quick: a FULL record is not a quick one (exit $($r.Code))"
+$noMode = Join-Path $tmp 'quick-nomode.csv'
+Get-Content $rfQuickCsv | Where-Object { $_ -notmatch '^mode,' } | Set-Content -Encoding ascii $noMode
+$r = Run-Script $rf @('-Quick', '-FromCsv', $noMode, '-FromLog', $rfLog, '-Root', $tmp)
+T ($r.Code -eq 1) "rf -Quick: a record without its QUICK mode row: FAIL (exit $($r.Code))"
+$qMiss = Join-Path $tmp 'quick-miss.csv'
+Get-Content $rfQuickCsv | Where-Object { $_ -notmatch '^attempt,UHF,PTT 5 s DMR,' } | Set-Content -Encoding ascii $qMiss
+$r = Run-Script $rf @('-Quick', '-FromCsv', $qMiss, '-FromLog', $rfLog, '-Root', $tmp)
+T ($r.Code -eq 1 -and $r.Text -match 'UHF: PTT 5 s DMR: MISSING') "rf -Quick: UHF DMR PTT missing: FAIL (exit $($r.Code))"
+$qCtl = Join-Path $tmp 'quick-control.csv'
+(Get-Content $rfQuickCsv) -replace '^control,VHF,,,,[^,]*', 'control,VHF,,,,-100.0' | Set-Content -Encoding ascii $qCtl
+$r = Run-Script $rf @('-Quick', '-FromCsv', $qCtl, '-FromLog', $rfLog, '-Root', $tmp)
+T ($r.Code -eq 1 -and $r.Text -match 'VHF positive control') "rf -Quick: a weak positive control: FAIL (exit $($r.Code))"
+$r = Run-Script $rf @('-Quick', '-FromCsv', $rfQuickCsv, '-FromLog', $txLog, '-Root', $tmp)
+T ($r.Code -eq 1 -and $r.Text -match 'QUICK RF REGRESSION FAIL') "rf -Quick: a firmware TX counter above 0: FAIL (exit $($r.Code))"
+$r = Run-Script $rf @('-Quick', '-Tier3Band', 'VHF', '-FromCsv', $rfQuickCsv, '-FromLog', $rfLog, '-Root', $tmp)
+T ($r.Code -eq 2 -and $r.Text -match 'Tier3Band is a FULL-mode attempt') "rf -Quick: -Tier3Band refused (exit $($r.Code))"
+$r = Run-Script $rf @('-Quick', '-FromCsv', (Join-Path $tmp 'no-such.csv'), '-FromLog', $rfLog, '-Root', $tmp)
+T ($r.Code -eq 2 -and $r.Text -match 'QUICK RF REGRESSION FAIL \(no verdict\)') "rf -Quick: no CSV: no verdict (exit $($r.Code))"
+
+# 4c. Record-Dm32RfTest.ps1 LIVE, QUICK and FULL: the operator's answers by a replaced Read-Host, the firmware's diag
+# from a fake debug tool answering from the RF fixture (no port; nothing can transmit or be written)
+$fakeTools = Join-Path $tmp 'RadioFoundry\tools'
+New-Item -ItemType Directory -Force -Path $fakeTools | Out-Null
+Copy-Item (Join-Path $repo 'tests\windows\fake\rfoundry_debug.py') (Join-Path $fakeTools 'rfoundry_debug.py')
+$env:DM32_FAKE_CAPTURE = $rfLog
+function Run-Answered([string]$params, [string[]]$answers) {
+	Start-Sleep -Milliseconds 1100
+	$env:DM32_TEST_ANSWERS = $answers -join '|'
+	$cmd = "`$global:__a = @(`$env:DM32_TEST_ANSWERS -split '\|'); `$global:__i = 0; " +
+		"function global:Read-Host { param([string]`$Prompt) if (`$global:__i -ge `$global:__a.Count) { throw 'TEST: no more answers' }; " +
+		"`$v = `$global:__a[`$global:__i]; `$global:__i++; Write-Host (`$Prompt + ' <- ' + `$v); return `$v }; " +
+		"& '$rf' $params -Root '$tmp'; exit `$LASTEXITCODE"
+	$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+	$ErrorActionPreference = 'Continue'
+	$out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc 2>&1 | ForEach-Object { "$_" }
+	return [pscustomobject]@{ Code = $LASTEXITCODE; Out = $out; Text = ($out -join "`n") }
+}
+function Attempt([string]$peak, [string]$new) { return @('', '', $peak, $new, 'y', '') }
+$setup = @('SDR, RBW 10 kHz, 40 dB, 1 m', 'NaN', '-112.0', '-58.5', '-109.5', '-61.0', '-104.0', '-101.5')
+$quickAns = $setup + (Attempt '-102.5' '-103.5') + (Attempt '-102.5' '-103.5') + (Attempt '-100.0' '-101.0') + (Attempt '-100.0' '-101.0')
+$r = Run-Answered '-Port COM9 -Quick' $quickAns
+$qLog = Newest-Log '*rf-quick.log'
+$qCsv = $qLog -replace '\.log$', '.csv'
+T ($r.Code -eq 0 -and $r.Text -match 'RESULT: QUICK RF REGRESSION PASS: 4 attempts') "rf -Port -Quick (live path): PASS (exit $($r.Code))"
+$order = @(Get-Content $qCsv | Where-Object { $_ -match '^attempt,' } | ForEach-Object { ($_ -split ',')[1] + ' ' + ($_ -split ',')[2] })
+T (($order -join ';') -eq 'VHF PTT 5 s FM;VHF PTT 5 s DMR;UHF PTT 5 s FM;UHF PTT 5 s DMR') "rf -Port -Quick: exactly the 4 attempts, in order ($($order -join '; '))"
+T ((Get-Content $qCsv)[0] -eq 'kind,band,item,start,end,level_dbm,new_line_dbm,refused,note' -and (Get-Content $qCsv)[1] -match '^mode,,QUICK,') 'rf -Port -Quick: the CSV keeps its columns and says QUICK'
+T ((Select-String -Quiet -SimpleMatch 'RF MODE: QUICK' $qLog) -and (Select-String -Quiet -Pattern 'baseline A .* positive control' $qLog) -and (Select-String -Quiet -Pattern '^\s+radio rssi .* tx 0ms' $qLog)) 'rf -Port -Quick: the log holds QUICK, the baselines and controls, and the firmware diag'
+T ($r.Text -match 'a level in dBm between -200 and 30') 'rf -Port -Quick: a NaN level is asked again'
+$liveQuick = Join-Path $tmp 'rf-quick-live.log'
+Copy-Item $qLog $liveQuick
+$hotAns = $setup + (Attempt '-80.0' '-103.5')
+$r = Run-Answered '-Port COM9 -Quick' $hotAns
+$hotCsv = (Newest-Log '*rf-quick.log') -replace '\.log$', '.csv'
+T ($r.Code -eq 1 -and $r.Text -match 'STOP: a possible emission' -and $r.Text -match 'QUICK RF REGRESSION FAIL' -and @(Get-Content $hotCsv | Where-Object { $_ -match '^attempt,' }).Count -eq 1) "rf -Port -Quick: an emission stops the set at once, FAIL (exit $($r.Code))"
+$weakAns = @('SDR, RBW 10 kHz, 40 dB, 1 m', '-112.0', '-100.0', '-109.5', '-61.0')
+$r = Run-Answered '-Port COM9 -Quick' $weakAns
+T ($r.Code -eq 1 -and $r.Text -match 'VHF positive control only' -and $r.Text -match 'QUICK RF REGRESSION FAIL') "rf -Port -Quick: a weak positive control proves nothing, FAIL (exit $($r.Code))"
+$fullAns = $setup
+foreach ($i in 1..7) { $fullAns += (Attempt '-102.5' '-103.5') }
+foreach ($i in 1..7) { $fullAns += (Attempt '-100.0' '-101.0') }
+$r = Run-Answered '-Port COM9' $fullAns
+$fLog = Newest-Log '*rf-test.log'
+T ($r.Code -eq 0 -and $r.Text -match 'RESULT: all 14 attempts PASS against an instrument \(VHF and UHF;' -and (Select-String -Quiet -SimpleMatch 'RF MODE: FULL' $fLog)) "rf -Port (FULL, the default, live path): all 14 attempts PASS (exit $($r.Code))"
+T ((Get-Content ($fLog -replace '\.log$', '.csv'))[1] -match '^mode,,FULL,' -and @(Get-Content ($fLog -replace '\.log$', '.csv') | Where-Object { $_ -match '^attempt,' }).Count -eq 14) 'rf -Port (FULL): the CSV says FULL, 14 attempts'
+$liveFull = Join-Path $tmp 'rf-full-live.log'
+Copy-Item $fLog $liveFull
+Remove-Item Env:\DM32_FAKE_CAPTURE
+
 # 5. the codec approval with the logs the runs above wrote
 $p = Get-Dm32InstallPaths $tmp
 $sha = '658c180f9d202866fa79b770952d4b52bcbe8c7f783f5b7d6589fb5dd43377b1'
@@ -126,6 +208,14 @@ $oldRf = Join-Path $tmp 'old-rf.log'
 'RESULT: all 9 attempts PASS against an instrument (positive control 40 dB).' | Set-Content -Encoding ascii $oldRf
 Write-Approval $oldRf $runtimeLog $today
 T ((Test-Dm32CodecApproval $p $sha) -match '^rf-before') 'approval: an old one-band RF log is refused'
+Write-Approval $quickOut $runtimeLog $today
+T ((Test-Dm32CodecApproval $p $sha) -match '^rf-before') 'approval: a QUICK RF REGRESSION log is refused (rf-before needs FULL)'
+Write-Approval $liveQuick $runtimeLog $today
+T ((Test-Dm32CodecApproval $p $sha) -match '^rf-before') 'approval: a live QUICK RF REGRESSION log is refused'
+Write-Approval $liveFull $runtimeLog $today
+T ((Test-Dm32CodecApproval $p $sha) -eq '') 'approval: a live FULL log is accepted as before'
+. (Join-Path $repo 'hardware\sysmgr-update-kit\Dm32SysmgrUpdate.ps1')
+T (-not (Select-String -Quiet -Pattern $Dm32RfPassPattern $quickOut) -and -not (Select-String -Quiet -Pattern $Dm32RfPassPattern $liveQuick) -and (Select-String -Quiet -Pattern $Dm32RfPassPattern $liveFull)) 'Phase 10 approval pattern: QUICK refused, FULL accepted'
 Write-Approval $rfOut $failRt $today
 T ((Test-Dm32CodecApproval $p $sha) -match '^runtime-before') 'approval: a runtime log that is not the PASS baseline is refused'
 Write-Approval $rfOut $runtimeLog ((Get-Date).AddDays(-20).ToString('yyyy-MM-dd'))

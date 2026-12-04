@@ -151,7 +151,9 @@ Copy-Item .\rfoundry_dm32_rx-only-sysmgr-p10.bin C:\dm32\fw\
 ```
 
 כל אחת חייבת להסתיים ב-PASS:
-- RF: ‏`RESULT: all N attempts PASS … (VHF and UHF; … firmware TX counters 0)`;
+- RF: ‏`RESULT: all 14 attempts PASS … (VHF and UHF; … firmware TX counters 0)`. זו מדידת RF **מלאה** (FULL), בלי
+  `-Quick`. בדיקת ה-RF המהירה (`-Quick`, ארבעה ניסיונות) לא מתקבלת כראיה לאישור. ראו
+  [`RF_QUICK_REGRESSION_HE.md`](../windows-kit/RF_QUICK_REGRESSION_HE.md);
 - זמן ריצה: ‏`RESULT: all checks PASS (-Expect codec, codec=dm32-049; …)`, וצריך לקלוט שיחת DMR קונבנציונלית
   בזמן הריצה. הריצה חייבת להיות **חיה על המכשיר** (`-Port`): כלי האישור מסרב ללוג של הערכה חוזרת (`-FromLog`) וללוג
   שבו המכשיר דיווח `git=` אחר מ-`4dd4e9d4`.

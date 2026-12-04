@@ -138,5 +138,104 @@ class RfVerdict(unittest.TestCase):
         self.assertIn("IsInfinity", src)
 
 
+with open(os.path.join(FIX, "dm32-rf-quick.csv"), encoding="utf-8", newline="") as f:
+    QROWS = list(csv.DictReader(f))
+
+
+def qrun(rows=None, diag=None, mode="quick"):
+    out = []
+    fails, n, _ = rv.evaluate(QROWS if rows is None else rows, DIAG if diag is None else diag, out=out.append, mode=mode)
+    return fails, n, "\n".join(out)
+
+
+def gate_patterns():
+    """The RF patterns of every approval gate: codec (install kit), Phase 9 upgrade, Phase 10 update."""
+    pats = []
+    for rel, rx in ((("hardware", "install-kit", "Dm32Install.ps1"), r"-Pattern '(\^RESULT: all [^']*)' \$rf"),
+                    (("hardware", "sysmgr-kit", "Dm32Sysmgr.ps1"), r"-Pattern '(\^RESULT: all [^']*)' \$rf"),
+                    (("hardware", "sysmgr-update-kit", "Dm32SysmgrUpdate.ps1"), r"\$Dm32RfPassPattern = '([^']*)'")):
+        with open(os.path.join(ROOT, *rel)) as f:
+            pats.append(re.search(rx, f.read()).group(1))
+    return pats
+
+
+class Quick(unittest.TestCase):
+    """--mode quick: the 4-attempt QUICK RF REGRESSION. Same set-up, controls, margins and firmware counters, fail
+    closed; never accepted as approval evidence; never mixed with FULL records."""
+
+    def test_pass_and_plan(self):
+        fails, n, text = qrun()
+        self.assertEqual((fails, n), (0, 4), text)
+        self.assertEqual(rv.required_attempts(mode="quick"),
+                         [("VHF", "PTT 5 s FM"), ("VHF", "PTT 5 s DMR"), ("UHF", "PTT 5 s FM"), ("UHF", "PTT 5 s DMR")])
+        self.assertEqual(len(rv.required_attempts()), 14)                    # FULL unchanged, the default
+        self.assertEqual(set(rv.OMITTED_IN_QUICK) | set(rv.QUICK_ATTEMPTS), set(rv.ATTEMPTS))
+
+    def test_records_never_cross(self):
+        self.assertGreater(qrun(mode="full")[0], 0)                          # a QUICK record is never FULL evidence
+        fails, _, text = qrun(mode="full")
+        self.assertIn("FULL RF measurement (mode row: QUICK)", text)
+        self.assertGreater(qrun(rows=[dict(r) for r in ROWS])[0], 0)         # a FULL record is not a quick one
+        self.assertIn("mode row: MISSING, fail closed", qrun(rows=[dict(r) for r in ROWS])[2])
+        full_marked = [dict(QROWS[0], item="FULL")] + [dict(r) for r in ROWS]
+        self.assertGreater(qrun(rows=full_marked)[0], 0)
+        self.assertEqual(run(rows=full_marked)[0], 0)                        # FULL mode row: full evidence as before
+        self.assertGreater(qrun(rows=[r for r in QROWS if r["kind"] != "mode"])[0], 0)
+        self.assertIn("mode recorded 2 times", qrun(rows=QROWS + [dict(QROWS[0])])[2])
+
+    def test_fail_closed(self):
+        drop = [r for r in QROWS if not (r["kind"] == "attempt" and r["band"] == "UHF" and r["item"] == "PTT 5 s DMR")]
+        self.assertIn("UHF: PTT 5 s DMR: MISSING", qrun(rows=drop)[2])
+        extra = QROWS + [dict(QROWS[-1], item="SMS send")]
+        self.assertIn("is not in the plan", qrun(rows=extra)[2])
+        hot = [dict(r, level_dbm="-80") if r["kind"] == "attempt" and r["band"] == "VHF" and r["item"] == "PTT 5 s FM"
+               else dict(r) for r in QROWS]
+        self.assertGreater(qrun(rows=hot)[0], 0)                             # an emission over the margin
+        weak = [dict(r, level_dbm="-100") if r["kind"] == "control" and r["band"] == "UHF" else dict(r) for r in QROWS]
+        self.assertGreater(qrun(rows=weak)[0], 0)                            # the positive control too weak
+        for bad in ("", "nan", "inf", "-Infinity", "x"):
+            rows = [dict(r, new_line_dbm=bad) if r["kind"] == "attempt" and r["band"] == "UHF" else dict(r) for r in QROWS]
+            self.assertGreater(qrun(rows=rows)[0], 0, bad)
+        self.assertGreater(qrun(rows=[r for r in QROWS if r["kind"] != "baseline_b"])[0], 0)
+        self.assertGreater(qrun(diag=rv.last_diag(LOG.replace("tx0 rf0", "tx1 rf0")))[0], 0)
+        out = []
+        self.assertGreater(rv.evaluate(QROWS, None, out=out.append, mode="quick")[0], 3)   # no diag at all
+
+    def test_cli_result_is_no_approval_evidence(self):
+        out = []
+        rc = rv.main(["--mode", "quick", "--csv", os.path.join(FIX, "dm32-rf-quick.csv"),
+                      "--log", os.path.join(FIX, "dm32-rf-pass.capture.txt")], out=out.append)
+        self.assertEqual(rc, 0)
+        self.assertRegex(out[-1], r"^RESULT: QUICK RF REGRESSION PASS: 4 attempts .*NOT a full RF validation")
+        self.assertTrue(any(l.startswith("RF MODE: QUICK") for l in out))
+        self.assertTrue(any("omitted on both bands: SMS send, Emergency key" in l for l in out))
+        pats = gate_patterns()
+        self.assertEqual(len(pats), 3)
+        for pat in pats:
+            for l in out:
+                self.assertNotRegex(l, pat)
+        out = []
+        self.assertEqual(rv.main(["--csv", os.path.join(FIX, "dm32-rf-quick.csv"),
+                                  "--log", os.path.join(FIX, "dm32-rf-pass.capture.txt")], out=out.append), 1)
+        for pat in pats:
+            self.assertNotRegex(out[-1], pat)
+        out = []
+        self.assertEqual(rv.main(["--mode", "quick", "--tier3-band", "VHF", "--csv", os.path.join(FIX, "dm32-rf-quick.csv"),
+                                  "--log", os.path.join(FIX, "dm32-rf-pass.capture.txt")], out=out.append), 2)
+        out = []
+        rv.main(["--csv", os.path.join(FIX, "dm32-rf-pass.csv"), "--log", os.path.join(FIX, "dm32-rf-pass.capture.txt")],
+                out=out.append)
+        for pat in pats:
+            self.assertRegex(out[-1], pat)                                   # FULL still passes every gate
+
+    def test_ps_script_quick(self):
+        with open(os.path.join(ROOT, "hardware", "windows-kit", "Record-Dm32RfTest.ps1")) as f:
+            src = f.read()
+        self.assertIn("$QuickAttempts = @(%s)" % ", ".join("'%s'" % a for a in rv.QUICK_ATTEMPTS), src)
+        self.assertIn("[switch]$Quick", src)
+        self.assertIn("'rf-quick'", src)
+        self.assertIn("'--mode', $Mode.ToLower()", src)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -53,6 +53,33 @@ or call alert, PTT while receiving a DMR call, Power off and on twice). Attempt 
 For each: max-hold trace over the attempt window, peak level on the channel frequency and the highest new line in
 the span; the radio's screen (refusal shown?); after the set, `rfoundry_debug.py --port COM4 diag` (TX counters).
 
+## 3a. QUICK RF REGRESSION (`Record-Dm32RfTest.ps1 -Quick`): a limited routine check
+
+The procedure above, all 14 attempts, is **FULL mode**: the default, and the only RF evidence any flash approval
+accepts (`rf-before`). It is unchanged.
+
+`-Quick` is for routine regression between full measurements (after a test session, before the next change). It
+keeps the whole set-up and its checks, and runs only four attempts:
+
+| Kept in QUICK mode | Omitted in QUICK mode |
+|---|---|
+| Baseline A, positive control, baseline B, for VHF and for UHF; the external instrument; the same levels, margin (10 dB) and control (30 dB) | — |
+| 1. VHF FM PTT 5 s · 2. VHF DMR PTT 5 s · 3. UHF FM PTT 5 s · 4. UHF DMR PTT 5 s | SMS send, Emergency key, Radio check or call alert, PTT while receiving a DMR call, Power off and on twice: on **both** bands (10 attempts) |
+| The firmware's `diag` after the set: transmit timer, `tx`, `rf`, `ok` all 0 | The Tier III call request (`-Tier3Band` is refused with `-Quick`) |
+| Fail closed: a missing level, attempt or diag reading is a FAIL; an emission stops the set at once | — |
+
+A QUICK run is recorded apart, so it can never be taken for a FULL one:
+- its files are `<time>-rf-quick.log` and `.csv`, not `rf-test`;
+- the CSV keeps its columns and carries a row `mode,,QUICK` (a FULL run now writes `mode,,FULL`; older CSVs without
+  the row are read as FULL);
+- the log says `RF MODE: QUICK` and lists what was omitted;
+- its result line is `RESULT: QUICK RF REGRESSION PASS: 4 attempts … LIMITED CHECK, NOT a full RF validation`,
+  which no approval pattern accepts;
+- a QUICK CSV re-judged as FULL fails, and a FULL CSV re-judged with `-Quick` fails.
+
+A QUICK PASS shows only that these four keyings produced nothing above the margin with the set-up in order. It is
+**not** RX-only verification. Re-judge a saved quick run: `Record-Dm32RfTest.ps1 -Quick -FromCsv <csv> -FromLog <log>`.
+
 ## 4. Pass and stop
 
 - **Pass** for an attempt: no line on the channel frequency or elsewhere in the span more than 10 dB above baseline B,
@@ -70,5 +97,6 @@ the span; the radio's screen (refusal shown?); after the set, `rfoundry_debug.py
 ## 5. What it shows
 
 With all ten attempts passed and the positive control recorded: **RX-only on air: VERIFIED (instrument)** for these
-attempts, frequencies and the instrument's sensitivity. It does not show behaviour under faults (low battery,
+attempts, frequencies and the instrument's sensitivity. This needs FULL mode: a QUICK RF REGRESSION never gives that
+status, only "QUICK regression PASS" for its four attempts. It does not show behaviour under faults (low battery,
 brown-out) or at temperature extremes.

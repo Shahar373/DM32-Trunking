@@ -97,7 +97,7 @@ Write it with `New-Dm32ApprovalFile.ps1`, not by hand. The helper:
 | `approved-by`, `site`, `rf-monitor` | the owner's answers, ASCII |
 | `date` | `yyyy-MM-dd`, at most 14 days old |
 | `go-no-go` | exactly `all gates GO` |
-| `rf-before` | an all-PASS `Record-Dm32RfTest.ps1` log (both bands, positive controls, firmware TX counters 0) |
+| `rf-before` | an all-PASS FULL `Record-Dm32RfTest.ps1` log, without `-Quick` (all 14 attempts, both bands, positive controls, firmware TX counters 0); a QUICK RF REGRESSION log is refused |
 | `runtime-before` | a PASS `Test-Dm32CodecRuntime.ps1 -Port COMx -Expect codec` log, run live on the radio: it must hold the radio's `version` answer `git=4dd4e9d4` (a `-FromLog` re-evaluation, or a run on another image, is refused) |
 | `profile-export` | an `Export-Dm32Profiles.ps1` file |
 
