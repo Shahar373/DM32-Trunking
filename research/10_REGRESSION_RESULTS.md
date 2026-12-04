@@ -312,3 +312,26 @@ Nothing ran on the radio or on air.
 
 Not run: anything on the radio, the external RF re-verification (**NOT RUN**, deferred), Tier III or Capacity Max on
 air, endurance. The `rx-only-sysmgr` image was not flashed.
+
+## Phase 9 (2026-12-04): integrated System Manager + codec kit, voice LC on air (host and offline only)
+
+Run in this container at `7259e07`, upstream pin `a8941a69`, clean. Nothing ran on the radio or on air.
+
+| Check | Result |
+|---|---|
+| `make check` | **PASS** |
+| `make test` (Tier III), `test-tier2`, `test-all` | **PASS** (`test-all` 101 PASSED lines) |
+| `make test-tools`: 164 tests (new: `test_sysmgr_prep.py` 7 with rehearsals a-i, `test_ps_kit` sysmgr builders, converter VLC/TLC/embedded) | **PASS** |
+| `make test-rxonly` | **PASS** |
+| `make test-simcore`: 7 sites × lab / default, voice LC over the simulated air, **no ground-truth injection** (new site `late-entry`: 19 of 19 calls from the embedded LC alone) | **PASS**: 14 runs, 90-97 % voice decoded, 0 TX |
+| `make test-sysmgr`: t3mgrTest 89 flows (3 new: PC profile kept, control moved, table-only refused), uiFlowTest, 4 RX-only tests, upstream suite on the overlay | **PASS** |
+| `make sim`: ETSI vectors (539), upstream replay test on the new site format (17 checks), 22 scenarios | **PASS**; 0 false follows, 0 sends |
+| `make sim-soak` (24 h, ASan/UBSan) | **PASS**: 9,884 / 9,885, the miss with no intact grant on air; 0 false, 0 sends |
+| `make fw-variants-repro` (full, minimal, rx-only-lab, rx-only-sysmgr) | **PASS**: every `.bin` identical; lab `d66e63a6…` unchanged; sysmgr `bbcce04a…`; 0 warnings; `check-no-rf` PASS |
+| `tools/make-sysmgr-package.sh` | **PASS**: manifest match, codec-window symbols identical to the lab image, application ends at 0x79000 below the slot 0xE8000; zip `6759fc9f…` reproducible |
+| `tools/make-install-package.sh --check` | **PASS**: the lab image matches `MANIFEST.txt` (unchanged) |
+| CI (`ci` workflow) on `7259e07` | **success** |
+| Memory: rx-only-sysmgr vs rx-only-lab | flash +6,764 B (442,532 B, 49.11 %), RAM +576 B (150,488 B, 71.17 %), stacks unchanged |
+
+Not run: anything on the radio (upgrade, rollback, merge), the PowerShell kit on Windows, the external RF
+verification (**NOT RUN**), FM / DMR / AMBE+2 audio on the new image, Tier III or Capacity Max on air.
