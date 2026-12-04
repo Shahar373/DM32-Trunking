@@ -12,6 +12,7 @@ No serial port is opened; nothing here can reach a radio."""
 import importlib.util
 import os
 import sys
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("dm32_stubtool_real", os.path.join(HERE, "dm32-stubtool-real.py"))
@@ -29,6 +30,12 @@ def main(argv):
         return w.main(argv)
     sys.path.insert(0, os.path.join(argv[1], "stub"))
     import stubtool as st
+    try:
+        import serial  # noqa: F401  (never used: open_port is replaced below)
+    except ImportError:
+        # upstream's main imports pyserial before it opens a port; no port is opened here, so a stand-in module is
+        # enough (upstream allows one: "A stand-in serial module (tests, wrappers) may lack it")
+        sys.modules["serial"] = types.ModuleType("serial")
     with open(os.path.join(fake_dir, "progmem.bin"), "rb") as f:
         progmem = f.read()
     with open(os.path.join(fake_dir, "q128.bin"), "rb") as f:

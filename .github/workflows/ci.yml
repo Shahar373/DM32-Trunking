@@ -43,8 +43,6 @@ jobs:
       # The Phase 10 update kit end to end against upstream's emulated radio (FakeRadio), synthetic files only: the
       # update, its interruption, the 110-sector limit, the approval helper, the profile check, the rollback
       - shell: powershell
-        run: py -m pip install pyserial
-      - shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\Invoke-SysmgrUpdateTests.ps1
   firmware:
     if: github.event_name == 'workflow_dispatch' && inputs.firmware
