@@ -252,7 +252,9 @@ class SysmgrPrep(unittest.TestCase):
         self.assertEqual(int(uman["update-sectors-max"]), (win - 0xC000) // 0x1000)
         self.assertEqual(int(uman["codec-slot"], 0), 0xE8000)
         self.assertNotEqual(uman["image-sha256"], sman["image-sha256"])
-        p = os.path.join(V, "rx-only-sysmgr", "rfoundry_dm32.bin")
+        # the Phase 10 package image (build/fw-variants holds the current build, Phase 10.3 since the 10.2 fix)
+        p = os.path.join(ROOT, "build", "install-package", "dm32-rx-only-sysmgr-p10-4e1d0140",
+                         "rfoundry_dm32_rx-only-sysmgr-p10.bin")
         if os.path.exists(p):
             with open(p, "rb") as f:
                 b = f.read()

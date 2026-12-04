@@ -5,7 +5,7 @@ codec slot) to the Phase 10 application with the same slot, its interruption, th
 refusals, the older fallback and the return to stock, rehearsed with upstream's real stubtool.Radio on its FakeRadio.
 The codec is synthetic (random bytes in the NRF-049 profile's layout, merged by upstream's own hrc7000_codec.merge);
 the backup and the data flash are synthetic. The application images are the built ones when build/ holds them (the
-lab and Phase 10 images from build/fw-variants, the Phase 9 image from its package), stand-ins otherwise. No stock
+lab image from build/fw-variants, the Phase 9 and Phase 10 images from their packages), stand-ins otherwise. No stock
 file, codec or radio."""
 import contextlib
 import hashlib
@@ -63,7 +63,7 @@ def make_world():
     backup = bytes(backup)
     lab = standin(3, 435_700, "fw-variants/rx-only-lab/rfoundry_dm32.bin")
     p9 = standin(4, 442_500, "install-package/dm32-rx-only-sysmgr-bbcce04a/rfoundry_dm32_rx-only-sysmgr.bin")
-    p10 = standin(5, 449_400, "fw-variants/rx-only-sysmgr/rfoundry_dm32.bin")
+    p10 = standin(5, 449_400, "install-package/dm32-rx-only-sysmgr-p10-4e1d0140/rfoundry_dm32_rx-only-sysmgr-p10.bin")
     if p9 == p10:
         p10 = standin(5, 449_400)
     code = bytearray(r.randrange(256) for _ in range(NRF["code"][1]))

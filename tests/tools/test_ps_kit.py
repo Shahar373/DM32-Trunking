@@ -6,14 +6,17 @@ every Dm32 function it calls defined in the kit; every $p.<Name> it reads set by
 every script it calls by path present; the codec route's write builders use --keep-below from CODEC_MANIFEST.txt; the
 System Manager route's (sysmgr-kit) use --keep-from 0xE8000 from SYSMGR_MANIFEST.txt and write the right image; the
 Phase 10 update kit's (sysmgr-update-kit) use --keep-from 0x7A000 from SYSMGR_UPDATE_MANIFEST.txt, the update image
-for the update and af98e843 for the rollback, and only its guard names them."""
+for the update and af98e843 for the rollback, and only its guard names them; the Phase 10.3 kit's (sysmgr-p103-kit)
+use --keep-from 0x7B000 from SYSMGR_P103_MANIFEST.txt, the update image, the installed Phase 10 image for the rollback
+and af98e843 for the secondary recovery, and only its guard names them."""
 import glob
 import os
 import re
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-KITS = [os.path.join(ROOT, "hardware", k) for k in ("windows-kit", "install-kit", "sysmgr-kit", "sysmgr-update-kit")]
+KITS = [os.path.join(ROOT, "hardware", k) for k in ("windows-kit", "install-kit", "sysmgr-kit", "sysmgr-update-kit",
+                                                       "sysmgr-p103-kit")]
 SCRIPTS = sorted(f for k in KITS for f in glob.glob(os.path.join(k, "*.ps1")))
 
 
@@ -102,7 +105,7 @@ class PsKit(unittest.TestCase):
     def test_path_properties(self):
         props = path_props()
         for f in SCRIPTS:
-            if not re.search(r"\$p = Get-Dm32(Install|Sysmgr|Update)?Paths", read(f)):
+            if not re.search(r"\$p = Get-Dm32(Install|Sysmgr|Update|P103)?Paths", read(f)):
                 continue            # $p is something else there (Find-Dm32Port.ps1: a port)
             for name in set(re.findall(r"\$p\.(\w+)", read(f))):
                 self.assertIn(name, props, "%s reads $p.%s, set by no paths function" % (os.path.basename(f), name))
@@ -201,6 +204,68 @@ class PsKit(unittest.TestCase):
             self.assertNotIn("Invoke-Dm32Write", code, n)
             self.assertNotIn("UpdateArgs", code, n)
             self.assertNotIn("RollbackArgs", code, n)
+
+    def test_p103_builders(self):
+        kit = os.path.join(ROOT, "hardware", "sysmgr-p103-kit")
+        src = read(os.path.join(kit, "Dm32SysmgrP103.ps1"))
+        body = src[src.index("function Get-Dm32P103WriteArgs"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("'--write-app', $Image,", body)
+        self.assertIn("'--keep-from', $keep", body)
+        self.assertIn("Get-Dm32P103KeepFrom $p", body)
+        self.assertIn("Assert-Dm32InstallArgs", body)
+        for fn, image in (("Get-Dm32P103UpdateArgs", "$p.P103CodecImage"), ("Get-Dm32P103RollbackArgs", "$p.P10CodecImage"),
+                          ("Get-Dm32P103RecoveryArgs", "$p.SysmgrCodecImage")):
+            line = [x for x in src.splitlines() if x.startswith("function %s(" % fn)]
+            self.assertEqual(len(line), 1, fn)
+            self.assertIn("Get-Dm32P103WriteArgs $p $Port %s" % image, line[0])
+        self.assertIn("$Dm32P103KeepFrom = '0x7B000'", src)
+        self.assertIn("$Dm32P103SectorsMax = 111", src)
+        keep = src[src.index("function Get-Dm32P103KeepFrom"):]
+        keep = keep[:keep.index("\n}\n")]
+        self.assertIn("$keep -ne $Dm32P103KeepFrom", keep)
+        self.assertIn("-ne \"$Dm32P103SectorsMax\"", keep)
+        man = read(os.path.join(kit, "SYSMGR_P103_MANIFEST.txt"))
+        self.assertRegex(man, r"(?m)^keep-from: 0x7B000$")
+        self.assertRegex(man, r"(?m)^update-sectors-max: 111$")
+        self.assertRegex(man, r"(?m)^image-sha256: 7ef684f5eaabdcef1feae4ee6510b2266ff12569151add1a6ffc47c90e612ee9$")
+        self.assertRegex(man, r"(?m)^baseline-merged-sha256: 4bbc68e92c60f8050073ed8d627ea1abee332f2d6d533fb226655876a47d2b05$")
+        self.assertRegex(man, r"(?m)^baseline-progmem-sha256: 080eaf79d64356dcbfabe069c1f8a3fd07ed7980fb4e6cf52988c3b2c28240e6$")
+        self.assertRegex(man, r"(?m)^secondary-merged-sha256: af98e84331065369982bf93d9dc2cf8bb7840b61745340d26c105302a9716b9e$")
+        self.assertRegex(man, r"(?m)^baseline-firmware-git: 928a40b9$")
+        self.assertRegex(man, r"(?m)^firmware-git: 31278dd3$")
+        # the primary rollback target is the installed Phase 10 image's path (the Phase 10.1 kit's output)
+        self.assertIn("P10CodecImage    = Join-Path $fw 'rfoundry_dm32_rx-only-sysmgr-p10_codec.bin'",
+                      read(os.path.join(ROOT, "hardware", "sysmgr-update-kit", "Dm32SysmgrUpdate.ps1")))
+        inst = read(os.path.join(kit, "Install-Dm32P103Image.ps1"))
+        self.assertIn("Get-Dm32P103UpdateArgs $p $Port", inst)
+        self.assertIn("Test-Dm32P103Approval", inst)
+        self.assertNotIn("Test-Dm32P10Approval", inst)
+        self.assertIn('"WRITE $sha8"', inst)
+        for n, fn, word in (("Restore-Dm32P10Baseline.ps1", "Get-Dm32P103RollbackArgs", "ROLLBACK"),
+                            ("Restore-Dm32P9Recovery.ps1", "Get-Dm32P103RecoveryArgs", "RECOVER")):
+            code = read(os.path.join(kit, n))
+            self.assertIn("%s $p $Port" % fn, code, n)
+            self.assertIn('"%s $sha8"' % word, code, n)
+            self.assertIn("Test-Dm32ProfileCompat", code, n)
+            self.assertNotIn("UpdateArgs", strip_code(code), n)
+        self.assertNotIn("RecoveryArgs", strip_code(read(os.path.join(kit, "Restore-Dm32P10Baseline.ps1"))))
+        self.assertNotIn("RollbackArgs", strip_code(read(os.path.join(kit, "Restore-Dm32P9Recovery.ps1"))))
+        # the approval: FULL RF only (the QUICK result line never matches), the installed Phase 10 image's runtime
+        upd = read(os.path.join(ROOT, "hardware", "sysmgr-update-kit", "Dm32SysmgrUpdate.ps1"))
+        pat = re.search(r"\$Dm32RfPassPattern = '([^']+)'", upd).group(1)
+        self.assertIsNone(re.search(pat, "RESULT: QUICK RF REGRESSION PASS: 4 attempts against an instrument"))
+        appr = src[src.index("function Test-Dm32P103Approval"):]
+        appr = appr[:appr.index("\n}\n")]
+        self.assertIn("$Dm32RfPassPattern", appr)
+        self.assertIn("Test-Dm32P103RuntimeLog", appr)
+        self.assertIn("'baseline-firmware-git'", src[src.index("function Test-Dm32P103RuntimeLog"):])
+        for n in ("New-Dm32P103Image.ps1", "Test-Dm32P103Ready.ps1", "Test-Dm32P103Progmem.ps1", "Test-Dm32P103Runtime.ps1",
+                  "New-Dm32P103ApprovalFile.ps1"):
+            code = strip_code(read(os.path.join(kit, n)))
+            self.assertNotIn("Invoke-Dm32Write", code, n)
+            for k in ("UpdateArgs", "RollbackArgs", "RecoveryArgs", "WriteArgs"):
+                self.assertNotIn(k, code, n)
 
 
 if __name__ == "__main__":

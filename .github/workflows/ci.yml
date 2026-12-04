@@ -44,6 +44,10 @@ jobs:
       # update, its interruption, the 110-sector limit, the approval helper, the profile check, the rollback
       - shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\Invoke-SysmgrUpdateTests.ps1
+      # The Phase 10 -> 10.3 update kit end to end the same way: the 111-sector window (--keep-from 0x7B000), the update
+      # and its interruption, the primary rollback to Phase 10, the secondary recovery to Phase 9, the emergency paths
+      - shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\Invoke-SysmgrP103Tests.ps1
   firmware:
     if: github.event_name == 'workflow_dispatch' && inputs.firmware
     runs-on: ubuntu-24.04
