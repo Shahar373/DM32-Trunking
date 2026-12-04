@@ -48,7 +48,7 @@ function Run([string]$name, [string]$params, [string]$answer = '') {
 	$out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc 2>&1 | ForEach-Object { "$_" }
 	return [pscustomobject]@{ Code = $LASTEXITCODE; Out = $out; Text = ($out -join "`n") }
 }
-function Py([string[]]$a) {
+function Invoke-PyTool([string[]]$a) {
 	$ErrorActionPreference = 'Continue'
 	$out = & py @a 2>&1 | ForEach-Object { "$_" }
 	if ($LASTEXITCODE -ne 0) { Write-Host ($out -join "`n") }
@@ -72,7 +72,7 @@ foreach ($f in (Get-ChildItem (Join-Path $repo 'hardware\sysmgr-update-kit') -Fi
 }
 
 # 1. the synthetic tree; upstream through a junction (read: stub\stubtool.py, tools\hrc7000_codec.py, the board layout)
-T ((Py @((Join-Path $repo 'tests\windows\make_update_world.py'), '--repo', $repo, '--root', $root)) -eq 0) 'synthetic C:\dm32 tree made'
+T ((Invoke-PyTool @((Join-Path $repo 'tests\windows\make_update_world.py'), '--repo', $repo, '--root', $root)) -eq 0) 'synthetic C:\dm32 tree made'
 New-Item -ItemType Junction -Path (Join-Path $root 'RadioFoundry') -Target (Join-Path $repo 'upstream\RadioFoundry') | Out-Null
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 $env:DM32_FAKE_DIR = $fake
@@ -235,13 +235,13 @@ T ($r.Code -eq 1) "runtime: an image without the codec FAILS (exit $($r.Code))"
 Remove-Item (Join-Path $root 'profiles\*.json')
 $r = Run 'Restore-Dm32SysmgrBaseline.ps1' '-Port COM9' 'ROLLBACK 00000000'
 T ($r.Code -eq 1 -and $r.Text -match 'no profile export' -and (Same-Range (Radio) $updated 0 0x100000)) "rollback: refused without a profile export (exit $($r.Code))"
-T ((Py @((Join-Path $repo 'tests\windows\make_update_world.py'), '--repo', $repo, '--root', $root, '--profiles', 'hazard')) -eq 0) 'fake radio: a profile with a disabled site stored unparked (as an older PC tool would)'
+T ((Invoke-PyTool @((Join-Path $repo 'tests\windows\make_update_world.py'), '--repo', $repo, '--root', $root, '--profiles', 'hazard')) -eq 0) 'fake radio: a profile with a disabled site stored unparked (as an older PC tool would)'
 $r = Run 'Export-Dm32Profiles.ps1' '-Port COM9 -Label before-rollback'
 T ($r.Code -eq 2 -and $r.Text -match 'HAZARD') "export before rollback: HAZARD found (exit $($r.Code))"
 $r = Run 'Restore-Dm32SysmgrBaseline.ps1' '-Port COM9' 'ROLLBACK 00000000'
 T ($r.Code -eq 1 -and $r.Text -match 'found a HAZARD' -and (Same-Range (Radio) $updated 0 0x100000)) "rollback: refused on a HAZARD, nothing written (exit $($r.Code))"
 Start-Sleep -Milliseconds 1100
-T ((Py @((Join-Path $repo 'tests\windows\make_update_world.py'), '--repo', $repo, '--root', $root, '--profiles', 'warn')) -eq 0) 'fake radio: the profile saved by Phase 10 again (disabled site parked)'
+T ((Invoke-PyTool @((Join-Path $repo 'tests\windows\make_update_world.py'), '--repo', $repo, '--root', $root, '--profiles', 'warn')) -eq 0) 'fake radio: the profile saved by Phase 10 again (disabled site parked)'
 $r = Run 'Export-Dm32Profiles.ps1' '-Port COM9 -Label before-rollback'
 T ($r.Code -eq 1) "export before rollback: SAFE WITH WARNINGS (exit $($r.Code))"
 $rb8 = (Sha (Join-Path $fw 'rfoundry_dm32_rx-only-sysmgr_codec.bin')).Substring(0, 8)
