@@ -39,6 +39,7 @@ function T([bool]$ok, [string]$what) {
 function Sha([string]$f) { return (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash }
 # A kit script in a child PowerShell. -Answer: what the person types at Read-Host (the typed confirmation).
 function Run([string]$name, [string]$params, [string]$answer = '') {
+	$ErrorActionPreference = 'Continue'   # a refusal on stderr is an expected result, not a test error
 	Start-Sleep -Milliseconds 1100      # log names have one-second resolution
 	$file = Join-Path $kit $name
 	$env:DM32_TEST_ANSWER = $answer
