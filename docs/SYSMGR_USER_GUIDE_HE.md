@@ -171,6 +171,9 @@ py tools\dm32-t3-profile.py limits
 עדיין **לא מעדכנים** בלי אישור כתוב. סקריפטי העדכון ב-Windows נמצאים ב-`hardware/sysmgr-update-kit` (שלב 10.1), עם מדריך
 התקנה בעברית: [`INSTALL_GUIDE_HE.md`](../hardware/sysmgr-update-kit/INSTALL_GUIDE_HE.md). הם רצו רק ב-CI מול מכשיר מדומה.
 
+העדכון משלב 10 לשלב 10.3 (התיקון של מחיקת התוכנית) נמצא ב-`hardware/sysmgr-p103-kit`, עם מדריך מקוצר:
+[`INSTALL_GUIDE_HE.md`](../hardware/sysmgr-p103-kit/INSTALL_GUIDE_HE.md). הצריבה שלו עדיין **לא אושרה**.
+
 המסלול המתוכנן, מפורט ב-[`docs/sysmgr-update-plan.md`](sysmgr-update-plan.md):
 
 1. בדיקה (קריאה בלבד) שהמכשיר מחזיק את `af98e843`.

@@ -45,7 +45,7 @@ if ((Get-Dm32ShaOrMissing $p.P10CodecImage) -ne $rb) {
 }
 $pm = (Get-Dm32P103Manifest $p 'baseline-progmem-sha256').ToUpper()
 if ((Get-Dm32ShaOrMissing $p.ExpectedP10) -ne $pm) {
-	$why += "$($p.ExpectedP10) is missing or not the verified Phase 10 program flash $pm: needed for the check after the rollback"
+	$why += "$($p.ExpectedP10) is missing or not the verified Phase 10 program flash ${pm}: needed for the check after the rollback"
 }
 if (-not (Get-Dm32P103PrepSha $p)) { $why += 'PREP-SYSMGR-P103.txt is missing or failed: the rollback was not rehearsed (New-Dm32P103Image.ps1)' }
 foreach ($f in @($p.StubWrap, $p.Upstream)) { if (-not (Test-Path $f)) { $why += "missing $f" } }
@@ -59,7 +59,7 @@ if ($Emergency) {
 	} else {
 		Write-Dm32Log $log "profile backup ${export}:"
 		$c = Test-Dm32ProfileCompat $p $log $export
-		if ($c.Code -gt 2) { $why += "the profile tool gave no verdict on $export: not a profile export" }
+		if ($c.Code -gt 2) { $why += "the profile tool gave no verdict on ${export}: not a profile export" }
 		else { Write-Dm32Log $log '[OK] the profile backup reads (Phase 10 reads these profiles as Phase 10.3 stored them)' }
 	}
 }

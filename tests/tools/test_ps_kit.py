@@ -205,6 +205,21 @@ class PsKit(unittest.TestCase):
             self.assertNotIn("UpdateArgs", code, n)
             self.assertNotIn("RollbackArgs", code, n)
 
+    def test_no_variable_colon(self):
+        """"$name:" in a string is a PowerShell parse error ("Variable reference is not valid"): write "${name}:"."""
+        bad = re.compile(r"(?<![`$])\$(?!(?:env|script|global|local|private|using|variable):)[A-Za-z_][A-Za-z0-9_]*:(?=[\s\"'])")
+        dirs = [os.path.join(ROOT, "hardware", k) for k in KITS] + [os.path.join(ROOT, "tests", "windows")]
+        hits = []
+        for d in dirs:
+            for n in sorted(os.listdir(d)):
+                if n.endswith(".ps1"):
+                    for i, line in enumerate(read(os.path.join(d, n)).splitlines(), 1):
+                        if line.lstrip().startswith("#"):
+                            continue
+                        if bad.search(line):
+                            hits.append("%s:%d: %s" % (n, i, line.strip()))
+        self.assertEqual(hits, [])
+
     def test_p103_builders(self):
         kit = os.path.join(ROOT, "hardware", "sysmgr-p103-kit")
         src = read(os.path.join(kit, "Dm32SysmgrP103.ps1"))

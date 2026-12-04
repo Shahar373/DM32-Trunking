@@ -32,6 +32,7 @@
 | [29_PHASE10_SYSTEM_MANAGER_TABLES.md](29_PHASE10_SYSTEM_MANAGER_TABLES.md) | Phase 10: explicit channel tables, unknown fields and drafts, sites, PC profile tools (JSON/CSV), the enhanced monitor, UI, the update/rollback plan to `af98e843`, memory and stack, what is implemented, simulated and physically verified |
 | [29a_PHASE10_1_UPGRADE_KIT.md](29a_PHASE10_1_UPGRADE_KIT.md) | Phase 10.1: the Windows upgrade kit (prep, readiness, install, flash verify, rollback to `af98e843`, runtime, approval helper), the 110-sector `--keep-from 0x7A000` limit, parked disabled-site channels (0005) and the rollback profile check, Windows PowerShell 5.1 CI against the emulated radio |
 | [29b_PHASE10_2_PLAN_BUG.md](29b_PHASE10_2_PLAN_BUG.md) | Phase 10.2: bug report and fix for wrapped frequencies after removing the calculated plan (4289.9673 / 0.00001 MHz on the radio), the plan-math audit, the Remove plan screen, the RF band guard, DM-32UV label fit, regression results |
+| [29c_PHASE10_3_UPGRADE_KIT.md](29c_PHASE10_3_UPGRADE_KIT.md) | Phase 10.3: the Phase 10 → 10.3 upgrade kit (`hardware/sysmgr-p103-kit`), the 111-sector `--keep-from 0x7B000` window checked against the real images (111 sectors changed), primary rollback to `4bbc68e9` and secondary recovery to `af98e843`, rehearsals a-n, Windows CI, GO/NO-GO |
 
 | Folder | Holds | In Git |
 |---|---|---|

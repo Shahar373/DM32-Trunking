@@ -5,11 +5,13 @@
 # manifest, the layout check against the installed lab image, the no-RF check, the stack check and SHA256SUMS, as
 # build/install-package/dm32-rx-only-sysmgr-<sha8>.zip. No codec, no stock bytes: the owner merges the codec on their
 # own PC (New-Dm32SysmgrCodecImage.ps1). Nothing here talks to a radio.
-#   tools/make-sysmgr-package.sh [--update] [--check]
+#   tools/make-sysmgr-package.sh [--update|--p103] [--check]
 # Needs build/fw-variants/rx-only-lab and rx-only-sysmgr from `make fw-variants-repro`, and csky-elf-nm on PATH for the
 # layout check. The image's SHA-256 must equal hardware/sysmgr-kit/SYSMGR_MANIFEST.txt; --check only checks.
 # --update: the Phase 10 update image instead (SYSMGR_UPDATE_MANIFEST.txt, research/29), packed as
 # dm32-rx-only-sysmgr-p10-<sha8>.zip with tools/dm32-sysmgr-update-prep.py's inputs named in the manifest.
+# --p103: the Phase 10.3 update image (hardware/sysmgr-p103-kit/SYSMGR_P103_MANIFEST.txt, research/29c), packed as
+# dm32-rx-only-sysmgr-p103-<sha8>.zip with the Phase 10 -> 10.3 kit.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 V=$ROOT/build/fw-variants
@@ -25,6 +27,12 @@ if [ "${1:-}" = --update ]; then
 	LABKEY=lab-app-sha256
 	PFX=dm32-rx-only-sysmgr-p10
 	OUTIMG=rfoundry_dm32_rx-only-sysmgr-p10.bin
+elif [ "${1:-}" = --p103 ]; then
+	shift
+	MAN=$ROOT/hardware/sysmgr-p103-kit/SYSMGR_P103_MANIFEST.txt
+	LABKEY=lab-app-sha256
+	PFX=dm32-rx-only-sysmgr-p103
+	OUTIMG=rfoundry_dm32_rx-only-sysmgr-p103.bin
 fi
 MN=$(basename "$MAN")
 IMG=$B/rfoundry_dm32.bin
@@ -64,7 +72,7 @@ printf 'application 0x00C000..0x%06X, sectors to 0x%06X; codec slot 0x0E8000..0x
 	"$end" "$last" $((0xE8000 - end)) $(( (0xE8000 - last) / 4096 )) >> "$LAY"
 echo "codec windows identical to the lab image; sectors end at 0x$(printf %X $last), slot at 0xE8000" >> "$LAY"
 tail -2 "$LAY"
-echo "image $sha matches hardware/sysmgr-kit/$MN"
+echo "image $sha matches ${MAN#$ROOT/}"
 [ "${1:-}" = --check ] && exit 0
 
 name=$PFX-$(echo "$sha" | cut -c1-8)
@@ -82,6 +90,14 @@ if [ "$PFX" = dm32-rx-only-sysmgr-p10 ]; then
 	cp "$ROOT"/hardware/sysmgr-update-kit/* "$out/upgrade-kit/"
 	cp "$ROOT/docs/sysmgr-update-plan.md" "$ROOT/docs/sysmgr-profile-migration.md" "$ROOT/docs/hardware-acceptance-p10.md" "$out/docs/"
 	{ git -C "$ROOT" rev-parse HEAD; git -C "$ROOT" status --porcelain -- hardware/sysmgr-update-kit docs tools | sed 's/^/uncommitted: /'; } > "$out/kit-commit.txt"
+elif [ "$PFX" = dm32-rx-only-sysmgr-p103 ]; then
+	# The Phase 10 -> 10.3 kit and its documents, for the record (the owner runs it from the Git clone, which also
+	# holds ..\sysmgr-update-kit, ..\sysmgr-kit, ..\windows-kit and tools\); kit-commit.txt names the commit.
+	mkdir -p "$out/upgrade-kit" "$out/docs"
+	cp "$ROOT"/hardware/sysmgr-p103-kit/* "$out/upgrade-kit/"
+	cp "$ROOT/docs/hardware-acceptance-p103.md" "$ROOT/docs/sysmgr-profile-migration.md" \
+		"$ROOT/research/29b_PHASE10_2_PLAN_BUG.md" "$ROOT/research/29c_PHASE10_3_UPGRADE_KIT.md" "$out/docs/"
+	{ git -C "$ROOT" rev-parse HEAD; git -C "$ROOT" status --porcelain -- hardware/sysmgr-p103-kit hardware/sysmgr-update-kit docs research tools | sed 's/^/uncommitted: /'; } > "$out/kit-commit.txt"
 fi
 (cd "$out" && find . -type f ! -name SHA256SUMS.txt | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt)
 (cd "$out/.." && rm -f "$name.zip" && python3 -c "
