@@ -211,6 +211,86 @@ class Records(unittest.TestCase):
             tp.from_records(r, 1)
 
 
+class PlanEdges(unittest.TestCase):
+    """Phase 10.2: the physical radio showed RX 4289.9673 MHz / TX 0.00001 MHz after a "1" became a 10 Hz plan base and
+    the plan was taken off. The PC tool mirrors the radio's rules: never a wrapped or negative value, a plan that gives
+    no frequency is unresolved, and a record whose plan is gone reads back recoverable"""
+
+    def calc(self, **plan):
+        p = tp.normalize(example("calculated.json"))
+        p["plan"].update(plan)
+        return p
+
+    def test_edges(self):
+        cases = [
+            (dict(base_tx_hz=10), 1, None),                                        # the radio's bug
+            (dict(base_tx_hz=99_999_999), 1, None),
+            (dict(base_tx_hz=100_000_000, split_hz=0), 1, (100_000_000, 100_000_000)),
+            (dict(base_tx_hz=1_000_000_000, split_hz=0), 1, (1_000_000_000, 1_000_000_000)),
+            (dict(base_tx_hz=1_000_000_010, split_hz=0), 1, None),
+            (dict(base_tx_hz=455_000_000, split_hz=455_000_000), 1, None),      # RX 0
+            (dict(base_tx_hz=455_000_000, split_hz=455_000_001), 1, None),      # negative: never
+            (dict(base_tx_hz=1_000_000_000, split_hz=0xFFFFFFFF, tx_low=True), 1, None),   # past 32 bits
+            (dict(base_tx_hz=900_000_000, split_hz=0, sep=7, first_lcn=1), 4094, None),   # TX past 1000 MHz
+            (dict(base_tx_hz=455_000_000), 4095, None),
+            (dict(base_tx_hz=455_000_000), 0, None),
+        ]
+        for plan, lcn, want in cases:
+            with self.subTest(plan=plan, lcn=lcn):
+                self.assertEqual(tp.lcn_hz(self.calc(**plan), lcn), want)
+
+    def test_base_slip_refused(self):
+        p = self.calc(base_tx_hz=10)
+        tp.apply_plan(p)
+        self.assertTrue(all(c["rx_hz"] == 0 for c in p["channels"] if c["from_plan"]))   # unresolved, not wrapped
+        errs, _ = tp.check(p)
+        self.assertTrue(any("base TX 0.00001 MHz not valid" in e for e in errs), errs)
+        with self.assertRaises(tp.ProfileError):
+            tp.records(p)
+
+    def test_wrapped_values_never_stored(self):
+        p = tp.normalize(example("table-only.json"))
+        p["channels"][0]["rx_hz"] = 4_289_967_306
+        p["channels"][0]["tx_hz"] = 10
+        errs, _ = tp.check(p)
+        self.assertTrue(any("outside 136-174" in e for e in errs) and any("TX 0.00001 MHz not valid" in e for e in errs))
+
+    def readback(self, base=None, rx=None, tx=None):
+        p = tp.normalize(example("calculated.json"))
+        tp.apply_plan(p)
+        r = tp.records(copy.deepcopy(p))
+        sysk = 0x0100 + p["system"]
+        rec = bytearray(r[sysk])
+        if base is not None:
+            struct.pack_into("<I", rec, tp.SYS_HDR + 8, base)
+        r[sysk] = bytes(rec)
+        e = bytearray(r[0x0201])
+        if rx is not None:
+            struct.pack_into("<II", e, 6, rx, tx)
+        r[0x0201] = bytes(e)
+        return p, tp.from_records(r, p["system"])
+
+    def test_plan_removed_reads_back_recoverable(self):
+        p, back = self.readback(base=0)
+        self.assertIsNone(back["plan"])
+        c = back["channels"][1]
+        self.assertFalse(c["from_plan"])
+        self.assertEqual((c["rx_hz"], c["tx_hz"]), (450_012_500, 455_012_500))   # what the entry held, valid
+        self.assertEqual(tp.check(back)[0], [])
+
+    def test_plan_removed_garbage_is_unknown(self):
+        p, back = self.readback(base=0, rx=4_289_967_306, tx=10)
+        c = back["channels"][1]
+        self.assertEqual((c["from_plan"], c["rx_hz"], c["tx_hz"]), (False, 0, 0))
+        self.assertEqual(tp.check_store(back), [])                                 # a valid draft
+
+    def test_base_slip_in_a_record(self):
+        p, back = self.readback(base=10)
+        self.assertFalse(back["channels"][1]["from_plan"])
+        self.assertEqual(back["channels"][1]["rx_hz"], 450_012_500)
+        self.assertTrue(any("base TX" in e for e in tp.check_store(back)))
+
+
 def export(*profiles, first=0):
     """records of several profiles, numbered on as a radio's saves would"""
     recs = {}

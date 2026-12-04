@@ -200,19 +200,40 @@ def normalize(d):
     return p
 
 
+TX_MIN, TX_MAX = 100_000_000, 1_000_000_000     # T3P_TX_MIN / T3P_TX_MAX: a known TX, and a plan's base
+
+
+def plan_base_ok(hz):
+    return TX_MIN <= hz <= TX_MAX
+
+
 def lcn_hz(p, lcn):
+    """(rx, tx) of lcn on the profile's plan, None where it gives none (t3p_lcn_hz, Phase 10.2): no plan, a base
+    outside 100-1000 MHz, LCN 0 / past 4094 / below the plan, a TX past 1000 MHz, a split at or past the TX below it,
+    an RX past 32 bits. Never a negative or wrapped value"""
     pl = p["plan"]
-    if pl is None or lcn == 0 or lcn < pl["first_lcn"] or not 0 <= pl["sep"] <= 7:
+    if (pl is None or not plan_base_ok(pl["base_tx_hz"]) or not 1 <= lcn <= LCN_MAX or lcn < pl["first_lcn"]
+            or not 0 <= pl["sep"] <= 7):
         return None
     tx = pl["base_tx_hz"] + (lcn - pl["first_lcn"]) * SEP_HZ[pl["sep"]]
-    return (tx + pl["split_hz"] if pl["tx_low"] else tx - pl["split_hz"]), tx
+    if tx > TX_MAX or (not pl["tx_low"] and pl["split_hz"] >= tx):
+        return None
+    rx = tx + pl["split_hz"] if pl["tx_low"] else tx - pl["split_hz"]
+    return (rx, tx) if rx <= 0xFFFFFFFF else None
 
 
 def apply_plan(p):
+    """Channels from the plan take its frequencies; one it gives none is unresolved (0), never an older value"""
     for c in p["channels"]:
-        f = lcn_hz(p, c["lcn"]) if c["from_plan"] else None
-        if f:
-            c["rx_hz"], c["tx_hz"] = f
+        if c["from_plan"]:
+            c["rx_hz"], c["tx_hz"] = lcn_hz(p, c["lcn"]) or (0, 0)
+
+
+def off_plan(c, rx, tx):
+    """A channel taken off the plan keeps rx and tx only where they are valid (t3_profile.c off_plan)"""
+    c["rx_hz"] = rx if in_band(rx) else 0
+    c["tx_hz"] = tx if c["rx_hz"] and TX_MIN <= tx <= TX_MAX else 0
+    c["from_plan"] = False
 
 
 def in_band(hz):
@@ -264,6 +285,8 @@ def check_store(p):
             e.append("plan: spacing %d Hz not one of %s" % (pl["spacing_hz"], ", ".join(map(str, SEP_HZ))))
         if not 1 <= pl["first_lcn"] <= LCN_MAX:
             e.append("plan: first LCN %d, must be 1-%d" % (pl["first_lcn"], LCN_MAX))
+        if not plan_base_ok(pl["base_tx_hz"]):
+            e.append("plan: base TX %s MHz not valid (100-1000 MHz)" % mhz(pl["base_tx_hz"]))
     if len(p["channels"]) > CHANS:
         e.append("channels: %d, the radio reads at most %d" % (len(p["channels"]), CHANS))
     if len(p["sites"]) > SITES_MAX:
@@ -290,8 +313,10 @@ def check_store(p):
         if not 1 <= c["lcn"] <= LCN_MAX:
             e.append("%s: LCN must be 1-%d" % (tag, LCN_MAX))
         if c["from_plan"] and lcn_hz(p, c["lcn"]) is None:
-            e.append("%s: marked from the plan, but %s" % (tag, "there is no calculated plan" if pl is None else
-                                                          "the LCN is below the plan's first"))
+            e.append("%s: marked from the plan, but %s" % (
+                tag, "there is no calculated plan" if pl is None else
+                "the LCN is below the plan's first" if 1 <= c["lcn"] < pl["first_lcn"] else
+                "the plan gives it no valid frequency (base, split or spacing)"))
         if c["rx_hz"] and not in_band(c["rx_hz"]):
             e.append("%s: RX %s MHz outside 136-174 / 400-480 MHz" % (tag, mhz(c["rx_hz"])))
         if c["tx_hz"] and not 100000000 <= c["tx_hz"] <= 1000000000:
@@ -460,9 +485,12 @@ def from_records(recs, system=0):
             have = g in site_by_group if site_by_group else g < len(p["sites"])
             if cls == CLASS_PARKED and not have:
                 continue                                    # orphan: t3p_settle drops it, the next save deletes it
-            p["channels"].append({"lcn": lcn, "rx_hz": rx, "tx_hz": tx, "control": bool(fl & (EF_CONTROL | EF_CAND)),
-                                  "cc": cc, "site": None if g == GROUP_SYSTEM else site_by_group.get(g, "group %d" % g),
-                                  "from_plan": bool(fl & EF_PLAN)})
+            c = {"lcn": lcn, "rx_hz": rx, "tx_hz": tx, "control": bool(fl & (EF_CONTROL | EF_CAND)),
+                 "cc": cc, "site": None if g == GROUP_SYSTEM else site_by_group.get(g, "group %d" % g),
+                 "from_plan": bool(fl & EF_PLAN)}
+            if c["from_plan"] and lcn_hz(p, lcn) is None:
+                off_plan(c, rx, tx)                         # t3p_settle: the plan is gone, what the entry holds if valid
+            p["channels"].append(c)
         elif not (e[1] == 1 and len(e) >= 6 and e[2] < SITES_MAX):
             p["kept_entries"] += 1
     return p

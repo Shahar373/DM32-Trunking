@@ -34,7 +34,7 @@ These are the owner's reports. This repository holds no logs of them. The rollba
 | Capability | Radio (overlay 0004) | PC (`dm32-t3-profile.py`) |
 |---|---|---|
 | Calculated plan (base TX, first LCN, spacing, split, TX below RX) | kept from Phase 9 | yes |
-| Table only (no plan) | Plan base TX: hold OK = "None (table only)"; plan rows show "Not used" | `"plan": null` |
+| Table only (no plan) | Plan base TX: hold OK = remove the plan; with plan channels it asks first (Keep frequencies / Set RX unknown / Keep the plan, Phase 10.2, [29b](29b_PHASE10_2_PLAN_BUG.md)); plan rows show "Not used" | `"plan": null` |
 | Direct RX entry | Channel → RX frequency, typed in kHz steps | `rx_mhz` |
 | Manual LCN → frequency | LCN, RX, TX per channel | yes |
 | Control / traffic role | Role row | `role` |
@@ -45,7 +45,8 @@ These are the owner's reports. This repository holds no logs of them. The rollba
 | Invalid frequency | RX outside 136-174 / 400-480 MHz refused; TX outside 100-1000 MHz refused | the same |
 | Channels per profile | 8 (`RADIO_T3_CHANS`, the engine's table) | 8 |
 
-Nothing is filled in for the user. A channel from the plan without a plan is refused (`Channel not on the plan`).
+Nothing is filled in for the user. A channel from the plan that the plan cannot resolve shows "Unresolved (no plan)"
+and makes the profile a draft; it is never given a computed out-of-range value (Phase 10.2, [29b](29b_PHASE10_2_PLAN_BUG.md)).
 An unknown RX makes the profile a draft. No default frequency is ever substituted.
 
 Records: each channel is one codeplug entry (class CHANNEL), with this body:
@@ -180,7 +181,7 @@ stays within upstream's 6 levels.
 | Edit a value | OK, then 0-9 types; out-of-range input gives a toast and no change |
 | Delete a record | OK twice ("OK again: delete"); moving away disarms |
 | Mark unknown | hold OK on Model / Network / Category / Color code, a channel's RX or TX; a channel's color code: hold OK = the system's |
-| Table only | hold OK on Plan base TX |
+| Table only | hold OK on Plan base TX (asks first if channels use the plan; Phase 10.2) |
 | Errors | short toasts in plain English (`That LCN is already in the table`, `RX outside 136-174 / 400-480 MHz`, `At most 4 control channels`, `Table full: the radio reads 8 channels`) |
 
 The screens are in [`docs/sysmgr-screens`](../docs/sysmgr-screens/README.md): 30 host renders at 240×320.

@@ -1,0 +1,2066 @@
+From 116f1a987cbf9887309e79e0892aa1fd67024a0a Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] System Manager: plan removal, no wrapped frequencies, DM-32UV
+ labels
+
+The physical DM-32UV (firmware 928a40b9) showed a calculated control channel as "Not valid: Channel not on the plan",
+RX 4289.9673 MHz, TX 0.00001 MHz after Category unknown and hold OK on Plan base TX. Cause: Plan base took any typed
+value, so a "1" kept by OK (or by the hold that follows it) became a 10 Hz base; t3p_lcn_hz worked the plan out in 32
+bits, 10 Hz less the 5 MHz split wrapped to 4289967306 Hz, and t3p_apply_plan wrote it into the channel. Holding OK
+then set the base to 0 and left those values behind, with the channel still marked from the plan (From plan: On, dim,
+and not changeable). Nothing reached storage or the receiver: t3p_check_store refused the profile.
+
+- t3p_lcn_hz: 64-bit arithmetic; false for a base outside 100-1000 MHz, LCN 0 / past 4094 / below the plan, a TX past
+  1000 MHz, a split at or past the TX below it, an RX past 32 bits. New check T3P_ERR_PLAN_BASE.
+- t3p_apply_plan: a channel the plan gives no frequency is unresolved (0), never its older or a wrapped value.
+- Hold OK on Plan base asks (t3-noplan) what becomes of the plan's channels: keep their frequencies as a table
+  (only valid ones), set their RX unknown (a draft, valid to store), or keep the plan. t3p_drop_plan.
+- A stored record whose plan is gone or not valid (another tool): t3p_settle takes its channels off the plan, keeping
+  what their entries hold only where valid; the editor says so on opening (t3p_t.unplanned).
+- Channel screen: "Unresolved (no plan)" for such a channel; From plan can always be turned off (recovery).
+- Plan base refuses a typed value outside 100-1000 MHz; frequency fields take 8 digits (the VFO's entry), and a typed
+  number is held below 32 bits.
+- radio_sm t3_retune: never tunes a receive frequency outside the board's bands (counted in t3_tune_refused).
+- DM-32UV labels: the host tests now run on its own geometry (240x320i10x5, big font) and fail on any shortened text.
+  Values got shorter alternates ("Unknown (needed)", "None (table only)", "Never (listen only)", "Unknown (not
+  used)"), the editor hint keeps "Hold unknown", the monitor's CRC and grants labels and two messages are shorter.
+- Tests: plan edges, unresolved channels, plan removal both ways, recovery of removed or slipped plans, draft
+  persistence, the reported key sequence, and the radio core's band guard.
+---
+ core/radio/radio_sm.c      |   7 +
+ core/radio/radio_sm.h      |   1 +
+ core/radio/t3_profile.c    |  92 ++++++++--
+ core/radio/t3_profile.h    |  31 +++-
+ core/ui/lang/es.po         | 105 ++++++++++--
+ core/ui/lang/fr.po         | 105 ++++++++++--
+ core/ui/lang/it.po         | 105 ++++++++++--
+ core/ui/lang/zh.po         | 105 ++++++++++--
+ core/ui/ui_menus.c         |   1 +
+ core/ui/ui_nav.h           |   7 +-
+ core/ui/ui_t3mgr.c         | 207 ++++++++++++++++++-----
+ tests/host/radioCoreTest.c |  37 ++++
+ tests/host/t3mgrTest.c     | 334 +++++++++++++++++++++++++++++++++++--
+ 13 files changed, 1002 insertions(+), 135 deletions(-)
+
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index cae038e8..b7ec269b 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -3480,6 +3480,13 @@ static void t3_rx_sleep(radio_sm_t *sm, bool off, uint32_t now_ms)
+ static void t3_retune(radio_sm_t *sm, const t3_chan_t *c, uint8_t slot, uint32_t now_ms)
+ {
+ 	sm->t3_tune_held = false;
++	// DM32-Trunking overlay: never a receive frequency outside the board's bands. A value no editor check let through
++	// (another tool's record, a learned or a calculated one gone wrong: a plan's split past its base wrapped to
++	// 4289.9673 MHz) stops here, the receiver left where it was; the engine hunts on as for a channel with nothing on it
++	if (!board_in_band(c->rx_hz, false)) {
++		sm->t3_tune_refused++;
++		return;
++	}
+ 	sm->t3_tx_end_ms = 0;	// the turnaround counts on the channel transmitted on only
+ 	t3_rx_sleep(sm, false, now_ms);
+ 	channel_t *ch = &sm->view.ch;
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index fd8cc6fb..ee8e8f63 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -575,6 +575,7 @@ typedef struct {
+ 	bool t3_send_udt;
+ 	bool t3_sending;		// a burst list is with the stack: a retune would drop it, so it waits
+ 	bool t3_tune_held;		// a retune waiting for it: t3_tune_chan, t3_tune_slot, since t3_tune_ms
++	uint32_t t3_tune_refused;	// tunes refused: a receive frequency outside the board's bands (t3_retune)
+ 	uint8_t t3_tune_slot;
+ 	t3_chan_t t3_tune_chan;
+ 	uint32_t t3_tune_ms;
+diff --git a/core/radio/t3_profile.c b/core/radio/t3_profile.c
+index 7586f84c..5ad96a59 100644
+--- a/core/radio/t3_profile.c
++++ b/core/radio/t3_profile.c
+@@ -79,26 +79,86 @@ void t3p_default(t3p_t *p, uint8_t n)
+ 	t3p_apply_plan(p);
+ }
+ 
++bool t3p_plan_base_ok(uint32_t hz)
++{
++	return hz >= T3P_TX_MIN && hz <= T3P_TX_MAX;
++}
++
++static bool tx_ok(uint32_t hz)
++{
++	return hz >= T3P_TX_MIN && hz <= T3P_TX_MAX;
++}
++
+ bool t3p_lcn_hz(const t3p_t *p, uint16_t lcn, uint32_t *rx_hz, uint32_t *tx_hz)
+ {
+-	if (p->base_hz == 0 || lcn == 0 || lcn < p->first_lcn || p->sep > 7u) {
++	if (!t3p_plan_base_ok(p->base_hz) || lcn == 0 || lcn > T3P_LCN_MAX || lcn < p->first_lcn || p->sep > 7u) {
++		return false;
++	}
++	// 64 bits: the Phase 10 image worked this out in 32, and a 10 Hz base less a 5 MHz split wrapped to 4289.9673 MHz
++	uint64_t tx = (uint64_t)p->base_hz + (uint64_t)(lcn - p->first_lcn) * sep_hz[p->sep];
++	uint64_t split = p->split_hz;
++	if (tx > T3P_TX_MAX || (!p->tx_low && split >= tx)) {
++		return false;
++	}
++	uint64_t rx = p->tx_low ? tx + split : tx - split;
++	if (rx > UINT32_MAX) {
+ 		return false;
+ 	}
+-	uint32_t tx = p->base_hz + (uint32_t)(lcn - p->first_lcn) * sep_hz[p->sep];
+-	*tx_hz = tx;
+-	*rx_hz = p->tx_low ? tx + p->split_hz : tx - p->split_hz;
++	*tx_hz = (uint32_t)tx;
++	*rx_hz = (uint32_t)rx;
+ 	return true;
+ }
+ 
+ void t3p_apply_plan(t3p_t *p)
+ {
+ 	for (uint8_t i = 0; i < p->nchan; i++) {
++		t3p_chan_t *c = &p->chan[i];
+ 		uint32_t rx, tx;
+-		if (p->chan[i].plan && t3p_lcn_hz(p, p->chan[i].lcn, &rx, &tx)) {
+-			p->chan[i].rx_hz = rx;
+-			p->chan[i].tx_hz = tx;
++		if (!c->plan) {
++			continue;
++		}
++		if (!t3p_lcn_hz(p, c->lcn, &rx, &tx)) {
++			rx = tx = 0;	// unresolved: what the plan gave before is not its frequency now
+ 		}
++		c->rx_hz = rx;
++		c->tx_hz = tx;
++	}
++}
++
++uint8_t t3p_plan_count(const t3p_t *p)
++{
++	uint8_t k = 0;
++	for (uint8_t i = 0; i < p->nchan; i++) {
++		k += p->chan[i].plan ? 1u : 0u;
+ 	}
++	return k;
++}
++
++// A channel taken off the plan keeps rx and tx only where they are valid; the rest is unknown
++static void off_plan(t3p_chan_t *c, uint32_t rx, uint32_t tx)
++{
++	c->rx_hz = t3p_in_band(rx) ? rx : 0u;
++	c->tx_hz = c->rx_hz != 0 && tx_ok(tx) ? tx : 0u;
++	c->plan = false;
++}
++
++uint8_t t3p_drop_plan(t3p_t *p, bool keep)
++{
++	uint8_t k = 0;
++	for (uint8_t i = 0; i < p->nchan; i++) {
++		t3p_chan_t *c = &p->chan[i];
++		uint32_t rx = 0, tx = 0;
++		if (!c->plan) {
++			continue;
++		}
++		if (!keep || !t3p_lcn_hz(p, c->lcn, &rx, &tx)) {
++			rx = tx = 0;
++		}
++		off_plan(c, rx, tx);
++		k++;
++	}
++	p->base_hz = 0;
++	return k;
+ }
+ 
+ int t3p_site_of(const t3p_t *p, uint8_t group)
+@@ -224,6 +284,9 @@ t3p_err_t t3p_check_store(const t3p_t *p, uint8_t *at)
+ 	if (p->own_id > ID_MAX) {
+ 		return T3P_ERR_ID;
+ 	}
++	if (p->base_hz != 0 && !t3p_plan_base_ok(p->base_hz)) {
++		return T3P_ERR_PLAN_BASE;
++	}
+ 	if (p->base_hz != 0 && p->sep > 7u) {
+ 		return T3P_ERR_SEP;
+ 	}
+@@ -259,7 +322,7 @@ t3p_err_t t3p_check_store(const t3p_t *p, uint8_t *at)
+ 		if (c->rx_hz != 0 && !t3p_in_band(c->rx_hz)) {
+ 			return err_at(T3P_ERR_BAND, i, at);
+ 		}
+-		if (c->tx_hz != 0 && (c->tx_hz < 100000000u || c->tx_hz > 1000000000u)) {
++		if (c->tx_hz != 0 && !tx_ok(c->tx_hz)) {
+ 			return err_at(T3P_ERR_TX_FREQ, i, at);
+ 		}
+ 		if (c->cc > 15u && c->cc != T3P_CC_SYSTEM) {
+@@ -511,12 +574,19 @@ void t3p_settle(t3p_t *p)
+ {
+ 	uint8_t i = 0;
+ 	while (i < p->nchan) {
+-		const t3p_chan_t *c = &p->chan[i];
++		t3p_chan_t *c = &p->chan[i];
++		uint32_t rx, tx;
+ 		if (c->parked && t3p_site_of(p, c->group) < 0) {
+ 			t3p_del_chan(p, i);
+-		} else {
+-			i++;
++			continue;
++		}
++		if (c->plan && !t3p_lcn_hz(p, c->lcn, &rx, &tx)) {
++			off_plan(c, c->rx_hz, c->tx_hz);	// the plan is gone: what its entry holds, if valid
++			if (p->unplanned < 0xFFu) {
++				p->unplanned++;
++			}
+ 		}
++		i++;
+ 	}
+ }
+ #endif
+diff --git a/core/radio/t3_profile.h b/core/radio/t3_profile.h
+index 0e4e9fc5..c5a86fb2 100644
+--- a/core/radio/t3_profile.h
++++ b/core/radio/t3_profile.h
+@@ -50,6 +50,10 @@
+ #define T3P_AT_NEW		0xFFu	// a record not stored yet
+ #define T3P_AT_BLOCK		0xFEu	// a site only the record's site list names (no site entry yet)
+ #define T3P_LCN_MAX		4094u
++// A known transmit frequency, and the calculated plan's base (the MS transmit frequency of its first LCN): 100-1000 MHz.
++// A base outside it is a typing slip (a "1" typed as 10 Hz), never a plan: refused before any frequency is worked out
++#define T3P_TX_MIN		100000000u
++#define T3P_TX_MAX		1000000000u
+ #define T3P_EF_CONTROL		0x01u	// CODEPLUG_ENTRY_CONTROL
+ #define T3P_EF_CAND		0x10u
+ #define T3P_EF_PLAN		0x20u
+@@ -110,6 +114,7 @@ typedef struct {
+ 	uint8_t gone[T3P_GONE_MAX];	// entries of records deleted in the editor: removed by the save
+ 	uint8_t kept;		// the system's entries this editor does not hold (plan rows, channels past T3P_CHANS, short
+ 				// ones): shown, never touched; a save keeps them as they are
++	uint8_t unplanned;	// channels t3p_settle took off a plan the record no longer has (the editor says so once)
+ } t3p_t;
+ 
+ typedef enum {
+@@ -124,7 +129,9 @@ typedef enum {
+ 	T3P_ERR_SEP,
+ 	T3P_ERR_LCN,		// a channel's LCN 0 or past 4094, or the plan's first LCN
+ 	T3P_ERR_BAND,		// a channel's receive frequency outside the DM-32UV's bands
+-	T3P_ERR_PLAN,		// a channel from the plan with no plan, or below its first LCN
++	T3P_ERR_PLAN,		// a channel from the plan the plan gives no frequency (no plan, below its first LCN, a
++				// split past the transmit frequency, past 1000 MHz)
++	T3P_ERR_PLAN_BASE,	// a plan base outside T3P_TX_MIN-T3P_TX_MAX
+ 	T3P_ERR_TX_FREQ,	// a known transmit frequency outside 100-1000 MHz
+ 	T3P_ERR_CHAN_CC,
+ 	T3P_ERR_DUP_LCN,	// two channels of one site (or of the system) with one LCN
+@@ -152,9 +159,13 @@ typedef enum { T3P_F_MODEL, T3P_F_NET, T3P_F_PAR, T3P_F_CC, T3P_F_OWN_ID, T3P_F_
+ // A new profile: the defaults of tools/dm32-t3-lab.py (made-up frequencies: edit before use), monitor and private on,
+ // one control channel at LCN 1 from the plan
+ void t3p_default(t3p_t *p, uint8_t n);
+-// The MS receive and transmit Hz of a logical channel on the profile's calculated plan; false with no plan or when lcn
+-// is below the plan
++// The MS receive and transmit Hz of a logical channel on the profile's calculated plan; false (nothing written) with no
++// plan, a base outside T3P_TX_MIN-T3P_TX_MAX, lcn 0, past T3P_LCN_MAX or below the plan, or when the arithmetic leaves
++// the range (a transmit frequency past T3P_TX_MAX, a split at or past it below, a receive frequency past 32 bits). Worked
++// out in 64 bits: never a wrapped value
+ bool t3p_lcn_hz(const t3p_t *p, uint16_t lcn, uint32_t *rx_hz, uint32_t *tx_hz);
++// Whether hz may be a calculated plan's base
++bool t3p_plan_base_ok(uint32_t hz);
+ // Whether hz is in the radio's receive bands (136-174, 400-480 MHz)
+ bool t3p_in_band(uint32_t hz);
+ // The model's network bits (9, 7, 4, 2) and site bits (12 less them)
+@@ -164,8 +175,16 @@ uint8_t t3p_site_bits(uint8_t model);
+ t3p_err_t t3p_check_store(const t3p_t *p, uint8_t *at);
+ t3p_err_t t3p_check(const t3p_t *p, uint8_t *at);
+ t3p_status_t t3p_field(const t3p_t *p, t3p_field_t f);
+-// Channels marked from the plan take the plan's frequencies (no plan or off the plan: left as they are)
++// Channels marked from the plan take the plan's frequencies. One the plan gives no frequency (no plan, a plan not
++// valid, off the plan) is left unresolved (0, "unknown"), never with an older or a wrapped value
+ void t3p_apply_plan(t3p_t *p);
++// The channels marked from the plan (how many)
++uint8_t t3p_plan_count(const t3p_t *p);
++// Remove the calculated plan (base 0), the editor's explicit choice for its channels. keep: each channel from the plan
++// keeps the frequencies the plan gives it now, as typed ones, where they are valid (receive in band, transmit
++// 100-1000 MHz), else unknown. !keep: their frequencies become unknown (a draft until typed). Either way they are no
++// longer from the plan, and no frequency is made up. How many channels changed
++uint8_t t3p_drop_plan(t3p_t *p, bool keep);
+ // Whether a channel's group is read by the radio (the system's, or an enabled site's)
+ bool t3p_group_on(const t3p_t *p, uint8_t group);
+ // Counts: control channels, and the channels of group (T3P_GROUP_SYSTEM: the system's)
+@@ -197,7 +216,9 @@ bool t3p_decode(const uint8_t *sys, int len, t3p_t *p, bool *tx);
+ // editor holds, or counted in kept. Call in entry order, after t3p_decode
+ void t3p_add_entry(t3p_t *p, uint8_t at, const uint8_t *e, int len);
+ // After the entries are read: a parked channel whose site is gone (its system deleted by an image that knows no
+-// parked class, then made again) is dropped, its entry removed by the next save
++// parked class, then made again) is dropped, its entry removed by the next save. A channel marked from the plan that the
++// record's plan gives no frequency (the plan removed by another tool, or not valid) is taken off the plan: it keeps the
++// frequencies its entry holds where they are valid, else they are unknown; counted in unplanned
+ void t3p_settle(t3p_t *p);
+ // Whether a stored record would let the radio transmit (its header's CODEPLUG_SYS_TX)
+ bool t3p_record_tx(const uint8_t *sys, int len);
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 6c433700..a343b06b 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -5832,6 +5832,11 @@ msgctxt "T3M_VALUE_READY"
+ msgid "Ready"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_UNPLANNED"
++msgid "No plan: channels off it"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_TITLE_SYSTEMS"
+ msgid "Trunked systems"
+@@ -5868,8 +5873,8 @@ msgid "Stopped listening"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_TX_RECORD"
+-msgid "Its record may transmit: not started here"
++msgctxt "T3M_WHY_TX_RECORD2"
++msgid "May transmit: not started"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5904,7 +5909,7 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_UNKNOWN_NEEDED"
+-msgid "Unknown (needed)"
++msgid "{Unknown (needed)|Unknown}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5943,8 +5948,13 @@ msgid "RX outside 136-174 / 400-480 MHz"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_PLAN_CHAN"
+-msgid "Channel not on the plan"
++msgctxt "T3M_ERR_PLAN_NOFREQ"
++msgid "Plan gives no frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN_BASE"
++msgid "Plan base not 100-1000 MHz"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6159,7 +6169,7 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_TABLE_ONLY"
+-msgid "None (table only)"
++msgid "{None (table only)|Table only|None}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6169,7 +6179,12 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_NEVER"
+-msgid "Never (listen only)"
++msgid "{Never (listen only)|Never}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_BASE"
++msgid "Base: 100-1000 MHz, 8 digits"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6197,6 +6212,16 @@ msgctxt "T3M_TOAST_UNKNOWN"
+ msgid "Set to unknown: a draft until known"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_PLAN_YET"
++msgid "No plan: a table only"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_REMOVED"
++msgid "Plan removed"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_READY"
+ msgid "Every needed field is known"
+@@ -6212,14 +6237,49 @@ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_EDIT3"
++msgid "{OK change  0-9 type  Hold unknown|OK  0-9 type  Hold unknown|OK  0-9  Hold unknown}"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_TITLE_EDIT"
+ msgid "Edit"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_HINT_EDIT2"
+-msgid "OK change  0-9 type  Hold unknown"
++msgctxt "T3M_NOPLAN_KEEP"
++msgid "Keep frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NOPLAN_UNKNOWN"
++msgid "Set RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NOPLAN_CANCEL"
++msgid "Keep the plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_AS_TABLE"
++msgid "{As a table|Table}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_KEPT"
++msgid "Plan removed: kept"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_UNKNOWN"
++msgid "Plan removed: RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_NOPLAN"
++msgid "Remove plan"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6297,14 +6357,24 @@ msgctxt "T3M_ROW_APPLY"
+ msgid "Apply"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNRESOLVED"
++msgid "{Unresolved (no plan)|Unresolved}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN_NA"
++msgid "{Unknown (not used)|Unknown}"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_UNKNOWN"
+ msgid "Unknown"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_UNKNOWN_NA"
+-msgid "Unknown (not used)"
++msgctxt "T3M_VALUE_PLAN_NONE"
++msgid "{On, no plan|No plan}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6322,6 +6392,11 @@ msgctxt "T3M_HINT_FREQ"
+ msgid "Type MHz with 5 decimals; hold OK: unknown"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_TYPE_RX"
++msgid "Off the plan: type its RX"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_NO_PLAN"
+ msgid "No calculated plan: type the frequencies"
+@@ -6453,13 +6528,13 @@ msgid "RSSI"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_CRC"
+-msgid "CSBK CRC ok / bad"
++msgctxt "T3M_MON_CRC2"
++msgid "CRC ok / bad"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_GRANTS"
+-msgid "Grants / followed"
++msgctxt "T3M_MON_GRANTS2"
++msgid "Grants/followed"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index 81e6bfcd..8cc4af08 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -5832,6 +5832,11 @@ msgctxt "T3M_VALUE_READY"
+ msgid "Ready"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_UNPLANNED"
++msgid "No plan: channels off it"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_TITLE_SYSTEMS"
+ msgid "Trunked systems"
+@@ -5868,8 +5873,8 @@ msgid "Stopped listening"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_TX_RECORD"
+-msgid "Its record may transmit: not started here"
++msgctxt "T3M_WHY_TX_RECORD2"
++msgid "May transmit: not started"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5904,7 +5909,7 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_UNKNOWN_NEEDED"
+-msgid "Unknown (needed)"
++msgid "{Unknown (needed)|Unknown}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5943,8 +5948,13 @@ msgid "RX outside 136-174 / 400-480 MHz"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_PLAN_CHAN"
+-msgid "Channel not on the plan"
++msgctxt "T3M_ERR_PLAN_NOFREQ"
++msgid "Plan gives no frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN_BASE"
++msgid "Plan base not 100-1000 MHz"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6159,7 +6169,7 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_TABLE_ONLY"
+-msgid "None (table only)"
++msgid "{None (table only)|Table only|None}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6169,7 +6179,12 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_NEVER"
+-msgid "Never (listen only)"
++msgid "{Never (listen only)|Never}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_BASE"
++msgid "Base: 100-1000 MHz, 8 digits"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6197,6 +6212,16 @@ msgctxt "T3M_TOAST_UNKNOWN"
+ msgid "Set to unknown: a draft until known"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_PLAN_YET"
++msgid "No plan: a table only"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_REMOVED"
++msgid "Plan removed"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_READY"
+ msgid "Every needed field is known"
+@@ -6212,14 +6237,49 @@ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_EDIT3"
++msgid "{OK change  0-9 type  Hold unknown|OK  0-9 type  Hold unknown|OK  0-9  Hold unknown}"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_TITLE_EDIT"
+ msgid "Edit"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_HINT_EDIT2"
+-msgid "OK change  0-9 type  Hold unknown"
++msgctxt "T3M_NOPLAN_KEEP"
++msgid "Keep frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NOPLAN_UNKNOWN"
++msgid "Set RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NOPLAN_CANCEL"
++msgid "Keep the plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_AS_TABLE"
++msgid "{As a table|Table}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_KEPT"
++msgid "Plan removed: kept"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_UNKNOWN"
++msgid "Plan removed: RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_NOPLAN"
++msgid "Remove plan"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6297,14 +6357,24 @@ msgctxt "T3M_ROW_APPLY"
+ msgid "Apply"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNRESOLVED"
++msgid "{Unresolved (no plan)|Unresolved}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN_NA"
++msgid "{Unknown (not used)|Unknown}"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_UNKNOWN"
+ msgid "Unknown"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_UNKNOWN_NA"
+-msgid "Unknown (not used)"
++msgctxt "T3M_VALUE_PLAN_NONE"
++msgid "{On, no plan|No plan}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6322,6 +6392,11 @@ msgctxt "T3M_HINT_FREQ"
+ msgid "Type MHz with 5 decimals; hold OK: unknown"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_TYPE_RX"
++msgid "Off the plan: type its RX"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_NO_PLAN"
+ msgid "No calculated plan: type the frequencies"
+@@ -6453,13 +6528,13 @@ msgid "RSSI"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_CRC"
+-msgid "CSBK CRC ok / bad"
++msgctxt "T3M_MON_CRC2"
++msgid "CRC ok / bad"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_GRANTS"
+-msgid "Grants / followed"
++msgctxt "T3M_MON_GRANTS2"
++msgid "Grants/followed"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 7ccb06ca..c151e862 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -5832,6 +5832,11 @@ msgctxt "T3M_VALUE_READY"
+ msgid "Ready"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_UNPLANNED"
++msgid "No plan: channels off it"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_TITLE_SYSTEMS"
+ msgid "Trunked systems"
+@@ -5868,8 +5873,8 @@ msgid "Stopped listening"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_TX_RECORD"
+-msgid "Its record may transmit: not started here"
++msgctxt "T3M_WHY_TX_RECORD2"
++msgid "May transmit: not started"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5904,7 +5909,7 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_UNKNOWN_NEEDED"
+-msgid "Unknown (needed)"
++msgid "{Unknown (needed)|Unknown}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5943,8 +5948,13 @@ msgid "RX outside 136-174 / 400-480 MHz"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_PLAN_CHAN"
+-msgid "Channel not on the plan"
++msgctxt "T3M_ERR_PLAN_NOFREQ"
++msgid "Plan gives no frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN_BASE"
++msgid "Plan base not 100-1000 MHz"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6159,7 +6169,7 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_TABLE_ONLY"
+-msgid "None (table only)"
++msgid "{None (table only)|Table only|None}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6169,7 +6179,12 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_NEVER"
+-msgid "Never (listen only)"
++msgid "{Never (listen only)|Never}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_BASE"
++msgid "Base: 100-1000 MHz, 8 digits"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6197,6 +6212,16 @@ msgctxt "T3M_TOAST_UNKNOWN"
+ msgid "Set to unknown: a draft until known"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_PLAN_YET"
++msgid "No plan: a table only"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_REMOVED"
++msgid "Plan removed"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_READY"
+ msgid "Every needed field is known"
+@@ -6212,14 +6237,49 @@ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_EDIT3"
++msgid "{OK change  0-9 type  Hold unknown|OK  0-9 type  Hold unknown|OK  0-9  Hold unknown}"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_TITLE_EDIT"
+ msgid "Edit"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_HINT_EDIT2"
+-msgid "OK change  0-9 type  Hold unknown"
++msgctxt "T3M_NOPLAN_KEEP"
++msgid "Keep frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NOPLAN_UNKNOWN"
++msgid "Set RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NOPLAN_CANCEL"
++msgid "Keep the plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_AS_TABLE"
++msgid "{As a table|Table}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_KEPT"
++msgid "Plan removed: kept"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_UNKNOWN"
++msgid "Plan removed: RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_NOPLAN"
++msgid "Remove plan"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6297,14 +6357,24 @@ msgctxt "T3M_ROW_APPLY"
+ msgid "Apply"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNRESOLVED"
++msgid "{Unresolved (no plan)|Unresolved}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN_NA"
++msgid "{Unknown (not used)|Unknown}"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_UNKNOWN"
+ msgid "Unknown"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_UNKNOWN_NA"
+-msgid "Unknown (not used)"
++msgctxt "T3M_VALUE_PLAN_NONE"
++msgid "{On, no plan|No plan}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6322,6 +6392,11 @@ msgctxt "T3M_HINT_FREQ"
+ msgid "Type MHz with 5 decimals; hold OK: unknown"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_TYPE_RX"
++msgid "Off the plan: type its RX"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_NO_PLAN"
+ msgid "No calculated plan: type the frequencies"
+@@ -6453,13 +6528,13 @@ msgid "RSSI"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_CRC"
+-msgid "CSBK CRC ok / bad"
++msgctxt "T3M_MON_CRC2"
++msgid "CRC ok / bad"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_GRANTS"
+-msgid "Grants / followed"
++msgctxt "T3M_MON_GRANTS2"
++msgid "Grants/followed"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index 5526aeaf..0eec0bd5 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -5834,6 +5834,11 @@ msgctxt "T3M_VALUE_READY"
+ msgid "Ready"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_UNPLANNED"
++msgid "No plan: channels off it"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_TITLE_SYSTEMS"
+ msgid "Trunked systems"
+@@ -5870,8 +5875,8 @@ msgid "Stopped listening"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_TX_RECORD"
+-msgid "Its record may transmit: not started here"
++msgctxt "T3M_WHY_TX_RECORD2"
++msgid "May transmit: not started"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5906,7 +5911,7 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_UNKNOWN_NEEDED"
+-msgid "Unknown (needed)"
++msgid "{Unknown (needed)|Unknown}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5945,8 +5950,13 @@ msgid "RX outside 136-174 / 400-480 MHz"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_PLAN_CHAN"
+-msgid "Channel not on the plan"
++msgctxt "T3M_ERR_PLAN_NOFREQ"
++msgid "Plan gives no frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN_BASE"
++msgid "Plan base not 100-1000 MHz"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6161,7 +6171,7 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_TABLE_ONLY"
+-msgid "None (table only)"
++msgid "{None (table only)|Table only|None}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6171,7 +6181,12 @@ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_NEVER"
+-msgid "Never (listen only)"
++msgid "{Never (listen only)|Never}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_BASE"
++msgid "Base: 100-1000 MHz, 8 digits"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6199,6 +6214,16 @@ msgctxt "T3M_TOAST_UNKNOWN"
+ msgid "Set to unknown: a draft until known"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_PLAN_YET"
++msgid "No plan: a table only"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_REMOVED"
++msgid "Plan removed"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_READY"
+ msgid "Every needed field is known"
+@@ -6214,14 +6239,49 @@ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_EDIT3"
++msgid "{OK change  0-9 type  Hold unknown|OK  0-9 type  Hold unknown|OK  0-9  Hold unknown}"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_TITLE_EDIT"
+ msgid "Edit"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_HINT_EDIT2"
+-msgid "OK change  0-9 type  Hold unknown"
++msgctxt "T3M_NOPLAN_KEEP"
++msgid "Keep frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NOPLAN_UNKNOWN"
++msgid "Set RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NOPLAN_CANCEL"
++msgid "Keep the plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_AS_TABLE"
++msgid "{As a table|Table}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_KEPT"
++msgid "Plan removed: kept"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_PLAN_UNKNOWN"
++msgid "Plan removed: RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_NOPLAN"
++msgid "Remove plan"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6299,14 +6359,24 @@ msgctxt "T3M_ROW_APPLY"
+ msgid "Apply"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNRESOLVED"
++msgid "{Unresolved (no plan)|Unresolved}"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN_NA"
++msgid "{Unknown (not used)|Unknown}"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_UNKNOWN"
+ msgid "Unknown"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_UNKNOWN_NA"
+-msgid "Unknown (not used)"
++msgctxt "T3M_VALUE_PLAN_NONE"
++msgid "{On, no plan|No plan}"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6324,6 +6394,11 @@ msgctxt "T3M_HINT_FREQ"
+ msgid "Type MHz with 5 decimals; hold OK: unknown"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_TYPE_RX"
++msgid "Off the plan: type its RX"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_NO_PLAN"
+ msgid "No calculated plan: type the frequencies"
+@@ -6455,13 +6530,13 @@ msgid "RSSI"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_CRC"
+-msgid "CSBK CRC ok / bad"
++msgctxt "T3M_MON_CRC2"
++msgid "CRC ok / bad"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_GRANTS"
+-msgid "Grants / followed"
++msgctxt "T3M_MON_GRANTS2"
++msgid "Grants/followed"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index 677f3aab..34d3e27b 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8287,6 +8287,7 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+ 	[SCR_T3_CHAN] = &ui_t3m_chan_screen,
+ 	[SCR_T3_SITES] = &ui_t3m_sites_screen,
+ 	[SCR_T3_SITE] = &ui_t3m_site_screen,
++	[SCR_T3_NOPLAN] = &ui_t3m_noplan_screen,
+ #endif
+ #if CONFIG_REF_TRIM
+ 	[SCR_REF_TRIM] = &trim_screen,
+diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
+index 5d9ba6a2..cf32d105 100644
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -51,9 +51,9 @@ typedef enum {
+ #endif
+ #if CONFIG_T3_MGR && CONFIG_DMR_TRUNK
+ 	// DM32-Trunking overlay: Tools > Trunked systems (ui_t3mgr.c): the profiles, one's actions (arg = its slot), its
+-	// editor, its delete, the monitor; the editor's channel table, one channel, the sites, one site
++	// editor, its delete, the monitor; the editor's channel table, one channel, the sites, one site; removing the plan
+ 	SCR_T3_SYSTEMS, SCR_T3_SYSTEM, SCR_T3_EDIT, SCR_T3_DELETE, SCR_T3_MONITOR,
+-	SCR_T3_CHANS, SCR_T3_CHAN, SCR_T3_SITES, SCR_T3_SITE,
++	SCR_T3_CHANS, SCR_T3_CHAN, SCR_T3_SITES, SCR_T3_SITE, SCR_T3_NOPLAN,
+ #endif
+ 	SCR_COUNT
+ } ui_scr_t;
+@@ -132,7 +132,8 @@ typedef struct {
+ extern const ui_scr_def_t *const ui_scr[SCR_COUNT];
+ #if CONFIG_T3_MGR && CONFIG_DMR_TRUNK
+ extern const ui_scr_def_t ui_t3m_systems_screen, ui_t3m_system_screen, ui_t3m_edit_screen, ui_t3m_delete_screen,
+-	ui_t3m_monitor_screen, ui_t3m_chans_screen, ui_t3m_chan_screen, ui_t3m_sites_screen, ui_t3m_site_screen;
++	ui_t3m_monitor_screen, ui_t3m_chans_screen, ui_t3m_chan_screen, ui_t3m_sites_screen, ui_t3m_site_screen,
++	ui_t3m_noplan_screen;
+ #if CONFIG_CHANNEL_EDIT
+ // The keypad text entry (SCR_TEXT) for a name of at most max characters, kept into target on OK
+ void ui_menus_text_name(char *target, uint8_t max);
+diff --git a/core/ui/ui_t3mgr.c b/core/ui/ui_t3mgr.c
+index 6df3344c..6954f722 100644
+--- a/core/ui/ui_t3mgr.c
++++ b/core/ui/ui_t3mgr.c
+@@ -8,7 +8,7 @@
+ //   System (t3-system)             Listen / Stop listening, Edit (opens in its place), Delete, Monitor
+ //   Edit (t3-edit)                 Status (Ready / Draft), then one row a field. OK on a choice or a switch steps it;
+ //                                  digits type a number (OK keeps it, BACK drops it); hold OK marks Model, Network,
+-//                                  Category or Color code unknown (Plan base: no plan); Name opens the keypad text
++//                                  Category or Color code unknown (Plan base: remove the plan); Name opens the keypad text
+ //                                  entry. Save stores the profile (t3_profile.h) as a storage job, as a draft while a
+ //                                  needed field is unknown; BACK without saving drops the edit
+ //   Channels (t3-chans)            the channel table (in place of the editor): each channel, then Add channel
+@@ -18,6 +18,8 @@
+ //   Site (t3-site)                 Name, Site ID, Enabled, its channels, Apply, Delete (OK twice; not while it has
+ //                                  channels). In place of the sites
+ //   Delete (t3-delete)             Delete / Keep
++//   Remove plan (t3-noplan)        above the editor, when the plan has channels: keep their frequencies as a table, or
++//                                  set them unknown (a draft), or keep the plan. Never assumed, never made up
+ //   Monitor (t3-monitor)           state, profile, TSCC, call (talkgroup only), RSSI and the engine's counters, RX
+ //                                  only and TX counters, redrawn at the fast rate
+ //
+@@ -36,12 +38,14 @@
+ 
+ #define SLOTS		T3P_SYSTEMS
+ #define NUM_MAX		9	// digits typed into a number field
++#define FREQ_DIGITS	8	// into a frequency: MHz with 5 decimals, as the VFO's entry (8 digits: never past 32 bits)
+ 
+ static t3p_t ed;		// the profile being edited
+ static uint8_t ed_n;		// its slot
+ static bool ed_new;		// a new profile (nothing stored yet)
+ static char num[NUM_MAX + 1];	// digits typed into the focused number field ("" none)
+ static uint8_t num_row;		// the row they are for
++static char toast_text[64];	// a toast keeps the pointer: built here
+ 
+ // ======================= Trunked systems =======================
+ 
+@@ -89,6 +93,16 @@ static void edit_open(uint8_t n)
+ 	}
+ 	num[0] = '\0';
+ 	ui_push(SCR_T3_EDIT, n);
++	if (ed.unplanned != 0) {
++		// Channels from a plan the record no longer has: taken off it as they were stored, said, never silently
++		sbuf_t b;
++		sb_init(&b, toast_text, sizeof toast_text);
++		sb_str(&b, TR(T3M_TOAST_UNPLANNED, "No plan: channels off it"));
++		sb_str(&b, " (");
++		sb_u32(&b, ed.unplanned, 1);
++		sb_chr(&b, ')');
++		ui_toast(toast_text);
++	}
+ }
+ 
+ static void sys_select(uint16_t i, bool hold)
+@@ -153,7 +167,7 @@ static void act_select(uint16_t i, bool hold)
+ 			ui_svc_t3m_stop();
+ 			ui_toast(TR(T3M_TOAST_STOPPED, "Stopped listening"));
+ 		} else if (s.tx) {
+-			ui_toast(TR(T3M_WHY_TX_RECORD, "Its record may transmit: not started here"));
++			ui_toast(TR(T3M_WHY_TX_RECORD2, "May transmit: not started"));
+ 		} else if (!s.usable) {
+ 			ui_toast(TR(T3M_WHY_DRAFT, "A draft: complete it in Edit first"));
+ 		} else if (ui_svc_t3m_select(n)) {
+@@ -241,7 +255,6 @@ enum {
+ 
+ static const uint32_t sep_hz[8] = { 5000u, 6250u, 10000u, 12500u, 15000u, 20000u, 25000u, 30000u };
+ static const char *const models[4] = { "Tiny", "Small", "Large", "Huge" };
+-static char toast_text[64];	// a toast keeps the pointer: built here
+ static t3p_t trial;		// a change checked before it is taken (static: the UI stack is short)
+ 
+ static bool is_number(uint16_t r)
+@@ -252,11 +265,12 @@ static bool is_number(uint16_t r)
+ // A number typed: a frequency as MHz with 5 decimals (the VFO's entry: 8 digits, 45500000 = 455.00000 MHz)
+ static uint32_t typed(const char *s, bool freq)
+ {
+-	uint32_t v = 0;
++	uint64_t v = 0;		// 9 digits as a frequency pass 32 bits: held at the top, which every check refuses
+ 	for (; *s; s++) {
+-		v = v * 10u + (uint32_t)(*s - '0');
++		v = v * 10u + (uint64_t)(*s - '0');
+ 	}
+-	return freq ? v * 10u : v;
++	v = freq ? v * 10u : v;
++	return v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
+ }
+ 
+ static uint16_t clamp16(uint32_t v)
+@@ -270,16 +284,17 @@ static void on_off(sbuf_t *b, bool on)
+ }
+ 
+ // Digits typed into the focused row of a screen with number rows: true when the key was used
+-static bool num_key(const input_event_t *ev, bool number_row)
++static bool num_key(const input_event_t *ev, uint8_t max)
+ {
+ 	uint16_t r = ui_frame()->focus;
++	bool number_row = max != 0;
+ 	if (ev->action >= ACT_DIGIT_0 && ev->action <= ACT_DIGIT_9 && number_row) {
+ 		if (num[0] == '\0' || num_row != r) {
+ 			num[0] = '\0';
+ 			num_row = (uint8_t)r;
+ 		}
+ 		size_t l = strlen(num);
+-		if (l < NUM_MAX) {
++		if (l < max) {
+ 			num[l] = (char)('0' + (ev->action - ACT_DIGIT_0));
+ 			num[l + 1u] = '\0';
+ 		}
+@@ -308,7 +323,7 @@ static bool num_shown(uint16_t i, ui_item_t *it, sbuf_t *b)
+ // A field not known yet: "Unknown", marked as needed before the profile can start
+ static void unknown(sbuf_t *b, ui_item_t *it)
+ {
+-	sb_str(b, TR(T3M_VALUE_UNKNOWN_NEEDED, "Unknown (needed)"));
++	sb_str(b, TR(T3M_VALUE_UNKNOWN_NEEDED, TEXT_ALT_OPEN "Unknown (needed)" TEXT_ALT_NEXT "Unknown" TEXT_ALT_CLOSE));
+ 	it->flags |= UI_ITEM_WARN;
+ }
+ 
+@@ -322,7 +337,8 @@ static tr_id_t check_text(t3p_err_t e)
+ 	case T3P_ERR_SEP: return TRN(T3M_ERR_SEP, "Spacing not valid");
+ 	case T3P_ERR_LCN: return TRN(T3M_ERR_LCN_RANGE, "LCN must be 1-4094");
+ 	case T3P_ERR_BAND: return TRN(T3M_ERR_RX_BAND, "RX outside 136-174 / 400-480 MHz");
+-	case T3P_ERR_PLAN: return TRN(T3M_ERR_PLAN_CHAN, "Channel not on the plan");
++	case T3P_ERR_PLAN: return TRN(T3M_ERR_PLAN_NOFREQ, "Plan gives no frequency");
++	case T3P_ERR_PLAN_BASE: return TRN(T3M_ERR_PLAN_BASE, "Plan base not 100-1000 MHz");
+ 	case T3P_ERR_TX_FREQ: return TRN(T3M_ERR_TX_FREQ, "TX frequency not valid");
+ 	case T3P_ERR_CHAN_CC: return TRN(T3M_ERR_CHAN_CC, "Channel color code is 0-15");
+ 	case T3P_ERR_DUP_LCN: return TRN(T3M_ERR_DUP_LCN, "That LCN is already in the table");
+@@ -463,8 +479,11 @@ static void ed_item(uint16_t i, ui_item_t *it)
+ 	case E_BASE:
+ 		if (plan) {
+ 			sb_freq(&b, ed.base_hz);
++			if (!t3p_plan_base_ok(ed.base_hz)) {
++				it->flags |= UI_ITEM_WARN;	// another tool's record: shown as stored, refused on Save
++			}
+ 		} else {
+-			sb_str(&b, TR(T3M_VALUE_TABLE_ONLY, "None (table only)"));
++			sb_str(&b, TR(T3M_VALUE_TABLE_ONLY, TEXT_ALT_OPEN "None (table only)" TEXT_ALT_NEXT "Table only" TEXT_ALT_NEXT "None" TEXT_ALT_CLOSE));
+ 		}
+ 		break;
+ 	case E_FIRST: case E_SEP: case E_SPLIT: case E_TXLOW:
+@@ -488,7 +507,7 @@ static void ed_item(uint16_t i, ui_item_t *it)
+ 	case E_ALLCALL: on_off(&b, (ed.opts & T3P_OPT_ALLCALL) != 0); break;
+ 	case E_NOROAM: on_off(&b, (ed.opts & T3P_OPT_NO_ROAM) != 0); break;
+ 	case E_TX:
+-		sb_str(&b, TR(T3M_VALUE_NEVER, "Never (listen only)"));
++		sb_str(&b, TR(T3M_VALUE_NEVER, TEXT_ALT_OPEN "Never (listen only)" TEXT_ALT_NEXT "Never" TEXT_ALT_CLOSE));
+ 		it->flags |= UI_ITEM_DIM;
+ 		break;
+ 	default: break;
+@@ -501,7 +520,14 @@ static void ed_num_keep(void)
+ 	uint32_t v = typed(num, r == E_BASE || r == E_SPLIT);
+ 	num[0] = '\0';
+ 	switch (r) {
+-	case E_BASE: ed.base_hz = v; break;
++	case E_BASE:
++		// A base is a frequency of the band plan or nothing: a slip ("1", 10 Hz) never becomes one. Hold OK removes it
++		if (!t3p_plan_base_ok(v)) {
++			ui_toast(TR(T3M_WHY_BASE, "Base: 100-1000 MHz, 8 digits"));
++			return;
++		}
++		ed.base_hz = v;
++		break;
+ 	case E_FIRST: ed.first_lcn = clamp16(v); break;
+ 	case E_SPLIT: ed.split_hz = v; break;
+ 	case E_NET: ed.net = clamp16(v); ed.unknown &= (uint8_t)~T3P_UNK_NET; break;
+@@ -558,7 +584,15 @@ static void ed_select(uint16_t i, bool hold)
+ 			return;
+ 		}
+ 		if (i == E_BASE) {
+-			ed.base_hz = 0;
++			// What becomes of the plan's channels is asked (t3-noplan), never assumed
++			if (ed.base_hz == 0) {
++				ui_toast(TR(T3M_WHY_NO_PLAN_YET, "No plan: a table only"));
++			} else if (t3p_plan_count(&ed) == 0) {
++				(void)t3p_drop_plan(&ed, true);
++				ui_toast(TR(T3M_TOAST_PLAN_REMOVED, "Plan removed"));
++			} else {
++				ui_push(SCR_T3_NOPLAN, ed_n);
++			}
+ 			return;
+ 		}
+ 	}
+@@ -611,7 +645,8 @@ static bool ed_key(const input_event_t *ev)
+ 	if (ev->gesture != GESTURE_PRESS) {
+ 		return false;
+ 	}
+-	return num_key(ev, is_number(ui_frame()->focus));
++	uint16_t r = ui_frame()->focus;
++	return num_key(ev, !is_number(r) ? 0u : r == E_BASE || r == E_SPLIT ? FREQ_DIGITS : NUM_MAX);
+ }
+ 
+ static const char *ed_title(void)
+@@ -619,12 +654,78 @@ static const char *ed_title(void)
+ 	return ed.name;
+ }
+ 
++// The hint of the editor and the channel's: the DM-32UV's big font has no room for the long one ("Hold unknown" went)
++#define HINT_EDIT	TRN(T3M_HINT_EDIT3, TEXT_ALT_OPEN "OK change  0-9 type  Hold unknown" TEXT_ALT_NEXT "OK  0-9 type  Hold unknown" TEXT_ALT_NEXT "OK  0-9  Hold unknown" TEXT_ALT_CLOSE)
++
+ const ui_scr_def_t ui_t3m_edit_screen = {
+ 	.name = "t3-edit", .flags = SF_LIST, .prefix = TRN(T3M_TITLE_EDIT, "Edit"),
+-	.hint = TRN(T3M_HINT_EDIT2, "OK change  0-9 type  Hold unknown"),
++	.hint = HINT_EDIT,
+ 	.count = ed_count, .item = ed_item, .select = ed_select, .key = ed_key, .title = ed_title,
+ };
+ 
++// ======================= Remove the plan (above the editor) =======================
++
++enum { N_KEEP, N_UNKNOWN, N_CANCEL, N_COUNT };
++
++static uint16_t np_count(void)
++{
++	return N_COUNT;
++}
++
++static void np_item(uint16_t i, ui_item_t *it)
++{
++	static const tr_id_t labels[N_COUNT] = {
++		TRN(T3M_NOPLAN_KEEP, "Keep frequencies"), TRN(T3M_NOPLAN_UNKNOWN, "Set RX unknown"),
++		TRN(T3M_NOPLAN_CANCEL, "Keep the plan"),
++	};
++	str_copy(it->label, sizeof it->label, tr(labels[i]));
++	sbuf_t b;
++	sb_init(&b, it->value, sizeof it->value);
++	if (i == N_KEEP) {
++		sb_str(&b, TR(T3M_VALUE_AS_TABLE, TEXT_ALT_OPEN "As a table" TEXT_ALT_NEXT "Table" TEXT_ALT_CLOSE));
++	} else if (i == N_UNKNOWN) {
++		sb_str(&b, TR(T3M_VALUE_DRAFT, "Draft"));
++		it->flags |= UI_ITEM_WARN;
++	}
++}
++
++static void np_select(uint16_t i, bool hold)
++{
++	(void)hold;
++	if (i == N_CANCEL) {
++		ui_pop();
++		return;
++	}
++	uint8_t k = t3p_drop_plan(&ed, i == N_KEEP);
++	ui_pop();
++	sbuf_t b;
++	sb_init(&b, toast_text, sizeof toast_text);
++	sb_str(&b, i == N_KEEP ? TR(T3M_TOAST_PLAN_KEPT, "Plan removed: kept") :
++	       TR(T3M_TOAST_PLAN_UNKNOWN, "Plan removed: RX unknown"));
++	sb_str(&b, " (");
++	sb_u32(&b, k, 1);
++	sb_chr(&b, ')');
++	ui_toast(toast_text);
++}
++
++static char np_name[24];
++
++static const char *np_title(void)
++{
++	sbuf_t b;
++	sb_init(&b, np_name, sizeof np_name);
++	sb_chr(&b, '(');
++	sb_u32(&b, t3p_plan_count(&ed), 1);	// the channels from the plan
++	sb_chr(&b, ')');
++	return np_name;
++}
++
++const ui_scr_def_t ui_t3m_noplan_screen = {
++	.name = "t3-noplan", .flags = SF_LIST, .prefix = TRN(T3M_TITLE_NOPLAN, "Remove plan"),
++	.hint = TRN(T3M_HINT_SYSTEM, "OK do  Back"),
++	.count = np_count, .item = np_item, .select = np_select, .title = np_title,
++};
++
+ // ======================= Channels (in place of the editor) =======================
+ 
+ static uint16_t chans_count(void)
+@@ -721,7 +822,7 @@ static void chan_open(uint8_t i)
+ 		for (uint8_t k = 0; k < ed.nchan; k++) {
+ 			lcn = ed.chan[k].lcn >= lcn ? (uint16_t)(ed.chan[k].lcn + 1u) : lcn;
+ 		}
+-		ch = (t3p_chan_t){ .lcn = lcn, .cc = T3P_CC_SYSTEM, .group = T3P_GROUP_SYSTEM, .plan = ed.base_hz != 0,
++		ch = (t3p_chan_t){ .lcn = lcn, .cc = T3P_CC_SYSTEM, .group = T3P_GROUP_SYSTEM, .plan = t3p_plan_base_ok(ed.base_hz),
+ 				   .at = T3P_AT_NEW };
+ 	} else {
+ 		ch = ed.chan[i];
+@@ -739,14 +840,17 @@ static uint16_t chan_count(void)
+ 	return ch_i == T3P_AT_NEW ? C_DELETE : C_COUNT;
+ }
+ 
+-// The channel's frequencies as they will be: the plan's when it follows the plan
+-static void chan_hz(uint32_t *rx, uint32_t *tx)
++// The channel's frequencies as they will be: the plan's when it follows the plan. False: it follows a plan that gives it
++// no frequency (none, or not valid): unresolved, both 0, never what it held before or a wrapped value
++static bool chan_hz(uint32_t *rx, uint32_t *tx)
+ {
+ 	*rx = ch.rx_hz;
+ 	*tx = ch.tx_hz;
+-	if (ch.plan) {
+-		(void)t3p_lcn_hz(&ed, ch.lcn, rx, tx);
++	if (ch.plan && !t3p_lcn_hz(&ed, ch.lcn, rx, tx)) {
++		*rx = *tx = 0;
++		return false;
+ 	}
++	return true;
+ }
+ 
+ static void chan_item(uint16_t i, ui_item_t *it)
+@@ -763,28 +867,35 @@ static void chan_item(uint16_t i, ui_item_t *it)
+ 		return;
+ 	}
+ 	uint32_t rx, tx;
+-	chan_hz(&rx, &tx);
++	bool resolved = chan_hz(&rx, &tx);
+ 	switch (i) {
+ 	case C_LCN: sb_u32(&b, ch.lcn, 1); break;
+-	case C_RX:
+-		if (rx != 0) {
++	case C_RX: case C_TX:
++		if (!resolved) {
++			sb_str(&b, TR(T3M_VALUE_UNRESOLVED, TEXT_ALT_OPEN "Unresolved (no plan)" TEXT_ALT_NEXT "Unresolved" TEXT_ALT_CLOSE));
++			it->flags |= UI_ITEM_WARN;
++		} else if (i == C_TX) {
++			if (tx != 0) {
++				sb_freq(&b, tx);
++			} else {
++				sb_str(&b, TR(T3M_VALUE_UNKNOWN_NA, TEXT_ALT_OPEN "Unknown (not used)" TEXT_ALT_NEXT "Unknown" TEXT_ALT_CLOSE));
++			}
++		} else if (rx != 0) {
+ 			sb_freq(&b, rx);
+ 		} else {
+ 			sb_str(&b, TR(T3M_VALUE_UNKNOWN, "Unknown"));
+ 			it->flags |= UI_ITEM_WARN;
+ 		}
+ 		break;
+-	case C_TX:
+-		if (tx != 0) {
+-			sb_freq(&b, tx);
+-		} else {
+-			sb_str(&b, TR(T3M_VALUE_UNKNOWN_NA, "Unknown (not used)"));
+-		}
+-		break;
+ 	case C_PLAN:
+-		on_off(&b, ch.plan);
+-		if (ed.base_hz == 0) {
+-			it->flags |= UI_ITEM_DIM;
++		if (ch.plan && !resolved) {
++			sb_str(&b, TR(T3M_VALUE_PLAN_NONE, TEXT_ALT_OPEN "On, no plan" TEXT_ALT_NEXT "No plan" TEXT_ALT_CLOSE));	// OK takes it off
++			it->flags |= UI_ITEM_WARN;
++		} else {
++			on_off(&b, ch.plan);
++			if (!ch.plan && !t3p_plan_base_ok(ed.base_hz)) {
++				it->flags |= UI_ITEM_DIM;	// nothing to follow
++			}
+ 		}
+ 		break;
+ 	case C_ROLE: sb_str(&b, ch.ctrl ? TR(T3M_ROLE_CONTROL, "Control") : TR(T3M_ROLE_TRAFFIC, "Traffic")); break;
+@@ -823,8 +934,8 @@ static void chan_num_keep(void)
+ static void chan_apply(void)
+ {
+ 	trial = ed;
+-	if (ch.plan) {
+-		(void)t3p_lcn_hz(&ed, ch.lcn, &ch.rx_hz, &ch.tx_hz);
++	if (ch.plan && !t3p_lcn_hz(&ed, ch.lcn, &ch.rx_hz, &ch.tx_hz)) {
++		ch.rx_hz = ch.tx_hz = 0;	// refused below: the plan gives it no frequency
+ 	}
+ 	if (ch_i == T3P_AT_NEW) {
+ 		trial.chan[trial.nchan++] = ch;
+@@ -864,10 +975,21 @@ static void chan_select(uint16_t i, bool hold)
+ 		}
+ 		break;
+ 	case C_PLAN:
+-		if (ed.base_hz == 0) {
++		if (ch.plan) {
++			// Off the plan: it keeps what the plan gives it now; with no plan (removed, not valid) nothing, to type.
++			// Always allowed, so a channel of a plan that is gone can be recovered
++			uint32_t rx, tx;
++			bool resolved = chan_hz(&rx, &tx);
++			ch.plan = false;
++			ch.rx_hz = rx;
++			ch.tx_hz = tx;
++			if (!resolved) {
++				ui_toast(TR(T3M_WHY_TYPE_RX, "Off the plan: type its RX"));
++			}
++		} else if (!t3p_plan_base_ok(ed.base_hz)) {
+ 			ui_toast(TR(T3M_WHY_NO_PLAN, "No calculated plan: type the frequencies"));
+ 		} else {
+-			ch.plan = !ch.plan;
++			ch.plan = true;
+ 		}
+ 		break;
+ 	case C_ROLE: ch.ctrl = !ch.ctrl; break;
+@@ -912,7 +1034,8 @@ static bool chan_key(const input_event_t *ev)
+ 	if (ev->action == ACT_NAV_UP || ev->action == ACT_NAV_DOWN || ev->action == ACT_BACK) {
+ 		armed = false;
+ 	}
+-	return num_key(ev, chan_is_number(ui_frame()->focus));
++	uint16_t r = ui_frame()->focus;
++	return num_key(ev, !chan_is_number(r) ? 0u : r == C_RX || r == C_TX ? FREQ_DIGITS : NUM_MAX);
+ }
+ 
+ static char chan_name[24];
+@@ -932,7 +1055,7 @@ static const char *chan_title(void)
+ 
+ const ui_scr_def_t ui_t3m_chan_screen = {
+ 	.name = "t3-chan", .flags = SF_LIST, .prefix = TRN(T3M_TITLE_CHANNEL, "Channel"),
+-	.hint = TRN(T3M_HINT_EDIT2, "OK change  0-9 type  Hold unknown"),
++	.hint = HINT_EDIT,
+ 	.count = chan_count, .item = chan_item, .select = chan_select, .key = chan_key, .title = chan_title,
+ };
+ 
+@@ -1127,7 +1250,7 @@ static bool site_key(const input_event_t *ev)
+ 	if (ev->action == ACT_NAV_UP || ev->action == ACT_NAV_DOWN) {
+ 		armed = false;
+ 	}
+-	if (num_key(ev, ui_frame()->focus == S_ID)) {
++	if (num_key(ev, ui_frame()->focus == S_ID ? NUM_MAX : 0u)) {
+ 		return true;
+ 	}
+ 	if (ev->action == ACT_BACK) {
+@@ -1188,7 +1311,7 @@ static void mon_item(uint16_t i, ui_item_t *it)
+ 	static const tr_id_t labels[M_COUNT] = {
+ 		TRN(T3M_MON_STATE, "State"), TRN(T3M_MON_PROFILE, "Profile"), TRN(T3M_MON_TSCC, "Control ch"),
+ 		TRN(T3M_MON_TUNED, "Tuned"), TRN(T3M_MON_CALL, "Call"), TRN(T3M_MON_RSSI, "RSSI"),
+-		TRN(T3M_MON_CRC, "CSBK CRC ok / bad"), TRN(T3M_MON_GRANTS, "Grants / followed"),
++		TRN(T3M_MON_CRC2, "CRC ok / bad"), TRN(T3M_MON_GRANTS2, "Grants/followed"),
+ 		TRN(T3M_MON_UNMAPPED, "Unmapped grants"), TRN(T3M_MON_RETURNS, "Returns to control"),
+ 		TRN(T3M_MON_HUNTS2, "Hunts"), TRN(T3M_MON_FOREIGN, "Other systems"), TRN(T3M_MON_RXONLY, "RX only"),
+ 		TRN(T3M_MON_TX, "TX sent"), TRN(T3M_ACT_STOP, "Stop listening"),
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 12f5a524..6889b267 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -9760,6 +9760,42 @@ static void test_t3_at(void)
+ 	CHECK(t3_at_case(true, 2));
+ }
+ 
++// DM32-Trunking overlay: a control channel outside the board's bands (the 4289.9673 MHz a 32-bit plan wrapped to on the
++// radio, in a record another tool wrote) is never tuned: the receiver stays where it was, the refusal is counted, and a
++// valid system started next is tuned as usual. (The simulated site's CSBKs reach the engine on any frequency, so its
++// state says nothing here: the board's receive frequency does)
++static void test_t3_band_guard(void)
++{
++	dmr_start(true);
++	sim.repeater = true;
++	radio_t3_setup_t *s = radio_t3_staged();
++	radio_t3_reset(s);
++	s->cfg.own_id = T3_OWN;
++	s->cfg.auth.model = T3_MODEL_SMALL;
++	s->cfg.auth.net = 5;
++	s->cfg.auth.category = T3_PAR_A;
++	s->cfg.opts = T3_OPT_PRIVATE;
++	s->cc = 2;
++	s->cfg.ctrl[0] = (t3_chan_t){ .lcn = 1, .rx_hz = 4289967306u, .tx_hz = 10u, .cc = 2 };
++	s->cfg.nctrl = 1;
++	s->chans[0] = s->cfg.ctrl[0];
++	s->nchans = 1;
++	radio_t3_fix(s);
++	uint32_t refused = sm.t3_tune_refused;
++	hw.rx_hz = 0;
++	req(RREQ_T3, RADIO_T3_START);
++	t3_site_run(600);
++	CHECK(sm.t3_tune_refused > refused);
++	CHECK(hw.rx_hz != 4289967306u && sm.view.ch.rx_hz != 4289967306u);
++	req(RREQ_T3, RADIO_T3_STOP);
++	run(100);
++	t3_stage_start();	// a valid one camps
++	CHECK(hw.rx_hz == T3_RX_HZ);
++	req(RREQ_T3, RADIO_T3_STOP);
++	run(100);
++	sim.repeater = false;
++}
++
+ // A refused send is counted under its reason (t3.send_* view keys), nothing goes on the air and send_fail counts every
+ // one: here the board refuses to key for each of the engine's tries at a call request
+ static void test_t3_send_refused(void)
+@@ -12022,6 +12058,7 @@ int main(void)
+ 	test_dmr_tx_end();
+ #if CONFIG_DMR_TRUNK_TX
+ 	test_t3_at();
++	test_t3_band_guard();
+ 	test_t3_talk();
+ 	test_t3_send_refused();
+ 	test_t3_foacsu_ptt_release();
+diff --git a/tests/host/t3mgrTest.c b/tests/host/t3mgrTest.c
+index 79e9d088..fe00bb7d 100644
+--- a/tests/host/t3mgrTest.c
++++ b/tests/host/t3mgrTest.c
+@@ -6,7 +6,9 @@
+ // the stand-in engine's counters. Nothing here can transmit: the checks include that no row offers it.
+ //
+ //   ./t3mgrTest                 the flows; "# N flows run, M failed"; exit 1 on a failure
+-//   ./t3mgrTest --shots DIR     the flows, and a PNG of each screen (240x320, as the DM-32UV) into DIR
++//   ./t3mgrTest --shots DIR     the flows, and a PNG of each screen into DIR, at the DM-32UV's own geometry
++//                               (240x320i10x5: its bezel, its big font). The flows run there too, and there no label,
++//                               value or message may be shortened (Phase 10.2: the radio showed "Pla... TX")
+ //   ./t3mgrTest --records       the records the editor's defaults encode to, as JSON (tests/sysmgr/check_records.py)
+ //   ./t3mgrTest --roundtrip F   records "KEY HEX" lines (tools/dm32-t3-profile.py records): read as the radio reads them,
+ //                               saved again as its editor saves them; prints the records written, then whether the
+@@ -56,7 +58,13 @@ typedef struct {
+ #define TO_CC		D5
+ #define TO_CHANS	D7
+ #define TO_SITES	D8
++#define TO_PAR		D4
+ #define TO_BASE		D8 "down "
++#define TO_SPLIT	TO_BASE D3
++// From Plan base: its channel (the first), Status, Save
++#define BASE_CHAN	U2 "ok ok "
++#define BASE_STATUS	U8 "up "
++#define BASE_SAVE	U8 "up up ok "
+ #define SAVE_FROM_CC	U6 "ok "	// CC (5) up 6: Status, then Save (the list wraps)
+ #define SAVE_FROM_CHANS	U8 "ok "
+ // Open the editor of slot 1 (stored), from the systems: actions, Edit
+@@ -156,6 +164,48 @@ static void sites2_legacy(void)
+ 		}
+ 	}
+ }
++// Phase 10.2 (the bug the physical radio showed): the lab profile as the editor makes it, its control channel LCN 1
++// from the calculated plan (455.000 MHz base, 5 MHz split: RX 450.000)
++static void planlab(void) { t3p_t p; t3p_default(&p, 0); snprintf(p.name, sizeof p.name, "LAB P"); t3m_sim_put(0, &p, false); }
++// The stored channel entry of LCN lcn in slot 0, NULL none
++static uint8_t *entry_of(uint16_t lcn)
++{
++	for (uint8_t at = 0; at < 16; at++) {
++		int len;
++		const uint8_t *e = t3m_sim_entry(at, &len);
++		if (e != NULL && len >= (int)T3P_ENTRY_LEN && e[1] == 0 && (e[4] | e[5] << 8) == (int)lcn)
++			return (uint8_t *)e;
++	}
++	return NULL;
++}
++static void wr32le(uint8_t *b, uint32_t v)
++{
++	for (int i = 0; i < 4; i++)
++		b[i] = (uint8_t)(v >> (8 * i));
++}
++// The plan removed by another tool (base 0 in the record), its channel still marked from the plan with its frequencies
++static void plan_gone(void)
++{
++	planlab();
++	int len;
++	wr32le(&t3m_sim_record(0, &len)[T3P_SYS_HDR + 8], 0);
++}
++// As plan_gone, the channel's stored frequencies the wrapped values the Phase 10 image showed: nothing valid to keep
++static void plan_gone_garbage(void)
++{
++	plan_gone();
++	uint8_t *e = entry_of(1);
++	wr32le(&e[6], 4289967306u);
++	wr32le(&e[10], 10u);
++}
++// A record whose plan base is a slip: 10 Hz (what "1" typed into Plan base became)
++static void base_10hz(void)
++{
++	planlab();
++	int len;
++	wr32le(&t3m_sim_record(0, &len)[T3P_SYS_HDR + 8], 10u);
++}
++
+ // A parked channel left by a system an older image deleted: its group names no site of the profile now in the slot
+ static void orphan_parked(void)
+ {
+@@ -379,6 +429,35 @@ static bool pc_kept(void)
+ 	       tail[17] == 0xCC && row[7] == 4 && got.chan[0].rx_hz == PC_CTRL_HZ && !got.chan[0].plan;
+ }
+ 
++// Phase 10.2: what a save stored for LCN 1 of slot 0
++static bool stored1(uint32_t rx, uint32_t tx, bool ready)
++{
++	const uint8_t *e = entry_of(1);
++	int len;
++	const uint8_t *sys = t3m_sim_record(0, &len);
++	if (e == NULL || sys == NULL || !read0(0) || t3m_sim.saves != 1)
++		return false;
++	uint32_t erx = (uint32_t)(e[6] | e[7] << 8 | e[8] << 16 | (uint32_t)e[9] << 24);
++	uint32_t etx = (uint32_t)(e[10] | e[11] << 8 | e[12] << 16 | (uint32_t)e[13] << 24);
++	uint32_t base = (uint32_t)(sys[T3P_SYS_HDR + 8] | sys[T3P_SYS_HDR + 9] << 8 | sys[T3P_SYS_HDR + 10] << 16 |
++				   (uint32_t)sys[T3P_SYS_HDR + 11] << 24);
++	uint16_t lcn;
++	uint32_t hz;
++	bool usable = t3m_sim_usable(0, &lcn, &hz);
++	return erx == rx && etx == tx && (e[3] & T3P_EF_PLAN) == 0 && base == 0 && got.unplanned == 0 && !got.chan[0].plan &&
++	       usable == ready && (!usable || hz == rx) && (sys[1] & 0x03u) == 0;
++}
++static bool kept_as_table(void) { return stored1(450000000u, 455000000u, true); }
++static bool unknown_draft(void) { return stored1(0, 0, false); }
++static bool recovered(void) { return stored1(450000000u, 455000000u, true); }
++static bool garbage_dropped(void) { return stored1(0, 0, false); }
++// Nothing changed: the plan and its channel as stored
++static bool plan_kept(void)
++{
++	return read0(0) && got.base_hz == 455000000u && got.chan[0].plan && got.chan[0].rx_hz == 450000000u &&
++	       t3m_sim.saves == 0;
++}
++
+ static const flow_t flows[] = {
+ 	{ "Tools lists Trunked systems", none, TOOLS, "screen=tools focus=Trunked_systems", NULL, "tools" },
+ 	{ "Systems: 8 slots and Monitor", none, SYSTEMS, "screen=t3-systems count=9 focus=(empty)", NULL, "systems-empty" },
+@@ -433,7 +512,7 @@ static const flow_t flows[] = {
+ 	  EDIT1 TO_CHANS "ok down ok down 4 5 1 0 1 2 5 0 ok " D6 "ok back " SAVE_FROM_CHANS,
+ 	  "screen=t3-systems toast=Saved", chan_added, "chan-saved" },
+ 	{ "Channel: a new one shows its TX unknown", one, EDIT1 TO_CHANS "ok down ok down 4 5 1 0 1 2 5 0 ok down",
+-	  "screen=t3-chan focus=TX_frequency shows=Unknown_(not_used) shows=451.0125", NULL, "chan-typed" },
++	  "screen=t3-chan focus=TX_frequency shows=Unknown shows=451.0125", NULL, "chan-typed" },
+ 	{ "Channel: a second control channel", one, EDIT1 TO_CHANS "ok down ok " D4 "ok " D3 "ok back " SAVE_FROM_CHANS,
+ 	  "toast=Saved", ctrl_added, NULL },
+ 	{ "Channel: duplicate LCN refused", one, EDIT1 TO_CHANS "ok down ok 3 ok " D7 "ok",
+@@ -455,15 +534,81 @@ static const flow_t flows[] = {
+ 	{ "Channel: a fifth control channel refused", full_table, EDIT1 TO_CHANS "ok " D4 "ok " D4 "ok " D3 "ok",
+ 	  "screen=t3-chan toast=At_most_4", nothing_saved, NULL },
+ 	{ "Table only: no plan", table_only, EDIT1 TO_BASE "down",
+-	  "screen=t3-edit focus=First_LCN shows=None_(table_only) shows=Not_used", NULL, "edit-table" },
++	  "screen=t3-edit focus=First_LCN shows=able_only shows=Not_used", NULL, "edit-table" },
+ 	{ "Table only: ready", table_only, EDIT1, "screen=t3-edit focus=Status shows=Ready", NULL, NULL },
+ 	{ "Table only: kept on save", table_only, EDIT1 "up ok", "screen=t3-systems toast=Saved", table_kept, NULL },
+ 	{ "Table only: a channel from the plan is refused", table_only, EDIT1 TO_CHANS "ok ok " D3 "ok",
+ 	  "screen=t3-chan toast=No_calculated_plan", nothing_saved, NULL },
+-	{ "Hold OK on the plan base: table only", one, EDIT1 TO_BASE "long:ok " U8 "up up ok",
+-	  "screen=t3-edit toast=Not_saved:_Channel_not_on_the_plan", nothing_saved, NULL },
+-	{ "Status: not valid says why", one, EDIT1 TO_BASE "long:ok " U8 "up ok", "focus=Status shows=Not_valid toast=Not_valid:_Channel_not_on",
+-	  nothing_saved, "edit-invalid" },
++	// Phase 10.2: the bug the physical radio showed (Category unknown, hold OK on Plan base TX, open the channel:
++	// "Not valid", RX 4289.9673 MHz, TX 0.00001 MHz). A "1" typed into Plan base became a 10 Hz base, the 32-bit plan
++	// wrapped 10 Hz less the 5 MHz split, and taking the plan off left those values behind
++	{ "P10.2: a slip typed into Plan base is refused, never 10 Hz", planlab, EDIT1 TO_PAR "long:ok " D5 "1 ok",
++	  "screen=t3-edit focus=Plan_base_TX toast=Base:_100-1000_MHz", nothing_saved, NULL },
++	{ "P10.2: a slip kept by hold OK is refused too", planlab, EDIT1 TO_PAR "long:ok " D5 "1 long:ok",
++	  "screen=t3-edit focus=Plan_base_TX toast=Base:_100-1000_MHz", nothing_saved, NULL },
++	{ "P10.2: after the slip the plan is as it was", planlab, EDIT1 TO_PAR "long:ok " D5 "1 long:ok " BASE_CHAN,
++	  "screen=t3-chan shows=450.000 shows=455.000 hides=4289 hides=0.00001", nothing_saved, "p102-slip" },
++	{ "P10.2: the reported sequence, its channel", planlab, EDIT1 TO_PAR "long:ok " D5 "1 long:ok long:ok ok " BASE_CHAN,
++	  "screen=t3-chan shows=450.000 shows=455.000 hides=4289 hides=0.00001 hides=Unresolved", nothing_saved,
++	  "p102-chan-kept" },
++	{ "P10.2: the reported sequence, the status", planlab, EDIT1 TO_PAR "long:ok " D5 "1 long:ok long:ok ok " BASE_STATUS,
++	  "screen=t3-edit focus=Status shows=Draft hides=Not_valid", nothing_saved, NULL },
++	{ "Remove plan: asked, never assumed", planlab, EDIT1 TO_BASE "long:ok",
++	  "screen=t3-noplan focus=Keep_frequencies shows=Remove_plan shows=(1) shows=Set_RX_unknown shows=Keep_the_plan",
++	  nothing_saved, "noplan" },
++	{ "Remove plan: keep the frequencies as a table", planlab, EDIT1 TO_BASE "long:ok ok",
++	  "screen=t3-edit focus=Plan_base_TX toast=Plan_removed:_kept_(1) shows=able_only", nothing_saved, "edit-plan-removed" },
++	{ "Remove plan: kept, the profile is ready", planlab, EDIT1 TO_BASE "long:ok ok " BASE_STATUS,
++	  "screen=t3-edit focus=Status shows=Ready", nothing_saved, NULL },
++	{ "Remove plan: the channel keeps its frequencies, off the plan", planlab, EDIT1 TO_BASE "long:ok ok " BASE_CHAN,
++	  "screen=t3-chan shows=450.000 shows=455.000 shows=Off", nothing_saved, NULL },
++	{ "Remove plan: kept, saved, ready", planlab, EDIT1 TO_BASE "long:ok ok " BASE_SAVE,
++	  "screen=t3-systems toast=Saved shows=Ready", kept_as_table, NULL },
++	{ "Remove plan: RX unknown", planlab, EDIT1 TO_BASE "long:ok down ok",
++	  "screen=t3-edit focus=Plan_base_TX toast=Plan_removed:_RX_unknown_(1)", nothing_saved, NULL },
++	{ "Remove plan: RX unknown makes a draft", planlab, EDIT1 TO_BASE "long:ok down ok " BASE_STATUS,
++	  "screen=t3-edit focus=Status shows=Draft hides=Not_valid", nothing_saved, NULL },
++	{ "Remove plan: the channel's RX unknown", planlab, EDIT1 TO_BASE "long:ok down ok " BASE_CHAN,
++	  "screen=t3-chan shows=Unknown hides=450.000 hides=4289", nothing_saved, NULL },
++	{ "Remove plan: RX unknown saves as a valid draft", planlab, EDIT1 TO_BASE "long:ok down ok " BASE_SAVE,
++	  "screen=t3-systems toast=Saved_as_draft:_A_channel's_RX_unknown shows=Draft", unknown_draft, NULL },
++	{ "Remove plan: Keep the plan changes nothing", planlab, EDIT1 TO_BASE "long:ok down down ok",
++	  "screen=t3-edit focus=Plan_base_TX shows=455.000", plan_kept, NULL },
++	{ "Remove plan: BACK changes nothing", planlab, EDIT1 TO_BASE "long:ok back",
++	  "screen=t3-edit focus=Plan_base_TX shows=455.000", plan_kept, NULL },
++	{ "Remove plan: none to remove says so", table_only, EDIT1 TO_BASE "long:ok",
++	  "screen=t3-edit toast=No_plan:_a_table_only", nothing_saved, NULL },
++	// A plan the record no longer has (another tool removed it): the editor opens, says so, keeps what is valid
++	{ "Plan gone: said on opening", plan_gone, EDIT1,
++	  "screen=t3-edit focus=Status toast=No_plan:_channels_off_it_(1) shows=Ready", nothing_saved, NULL },
++	{ "Plan gone: the channel kept off it", plan_gone, EDIT1 TO_BASE BASE_CHAN,
++	  "screen=t3-chan shows=450.000 shows=Off hides=Unresolved", nothing_saved, NULL },
++	{ "Plan gone: recovered by a save", plan_gone, EDIT1 "up ok", "screen=t3-systems toast=Saved", recovered, NULL },
++	{ "Plan gone, wrapped values stored: never kept", plan_gone_garbage, EDIT1 TO_BASE BASE_CHAN,
++	  "screen=t3-chan shows=Unknown hides=4289 hides=0.00001", nothing_saved, "chan-plan-gone" },
++	{ "Plan gone, wrapped values stored: saved as a draft", plan_gone_garbage, EDIT1 "up ok",
++	  "screen=t3-systems toast=Saved_as_draft", garbage_dropped, NULL },
++	{ "A 10 Hz base in a record: not valid, says why", base_10hz, EDIT1 TO_BASE BASE_STATUS "ok",
++	  "focus=Status shows=Not_valid toast=Not_valid:_Plan_base_not_100-1000_MHz", nothing_saved, "edit-invalid" },
++	{ "A 10 Hz base in a record: hold OK removes it", base_10hz, EDIT1 TO_BASE "long:ok",
++	  "focus=Plan_base_TX toast=Plan_removed shows=able_only", nothing_saved, NULL },
++	{ "A 10 Hz base in a record: removed, ready", base_10hz, EDIT1 TO_BASE "long:ok " BASE_STATUS,
++	  "focus=Status shows=Ready", nothing_saved, NULL },
++	// A plan that gives a channel no frequency (a split past its base): unresolved, never wrapped; taken off by OK
++	{ "Split past the base: unresolved, never wrapped", planlab, EDIT1 TO_SPLIT "9 9 9 9 9 9 9 9 ok up up up " BASE_CHAN,
++	  "screen=t3-chan shows=Unresolved shows=On,_no_plan hides=4289", nothing_saved, "chan-unresolved" },
++	{ "Split past the base: not valid, says why", planlab, EDIT1 TO_SPLIT "9 9 9 9 9 9 9 9 ok " U8 "up up up up ok",
++	  "focus=Status shows=Not_valid toast=Not_valid:_Plan_gives_no_frequency", nothing_saved, NULL },
++	{ "Split past the base: From plan off recovers the channel", planlab,
++	  EDIT1 TO_SPLIT "9 9 9 9 9 9 9 9 ok up up up " BASE_CHAN D3 "ok",
++	  "screen=t3-chan focus=From_plan shows=Off shows=Unknown toast=Off_the_plan:_type_its_RX", nothing_saved, NULL },
++	{ "Channel: a frequency takes 8 digits", planlab, EDIT1 TO_CHANS "ok down ok down 9 9 9 9 9 9 9 9 9",
++	  "screen=t3-chan shows=<99999999 hides=999999999", nothing_saved, NULL },
++	{ "Channel: the largest typed RX never wraps, is refused", planlab,
++	  EDIT1 TO_CHANS "ok down ok down 9 9 9 9 9 9 9 9 9 ok " D6 "ok", "screen=t3-chan toast=RX_outside", nothing_saved, NULL },
++	{ "Editor hint shows Hold on every geometry", planlab, EDIT1, "screen=t3-edit shows=Hold", NULL, NULL },
++	{ "Channel hint shows Hold on every geometry", planlab, EDIT1 TO_CHANS "ok ok", "screen=t3-chan shows=Hold", NULL,
++	  NULL },
+ 	// Sites
+ 	{ "Sites: none set", one, EDIT1 TO_SITES, "screen=t3-edit focus=Sites shows=Any_(none_set)", NULL, NULL },
+ 	{ "Sites: the list", sites2, EDIT1 TO_SITES "ok", "screen=t3-sites shows=NORTH shows=SOUTH shows=Add_site", NULL,
+@@ -519,7 +664,7 @@ static const flow_t flows[] = {
+ 	  deleted0, NULL },
+ 	{ "Listen starts it and opens the monitor", one, SYSTEMS "ok ok", "screen=t3-monitor shows=On_control_channel",
+ 	  started0, NULL },
+-	{ "A record that may transmit is not started", tx_record, SYSTEMS "2 up ok", "toast=Its_record_may_transmit",
++	{ "A record that may transmit is not started", tx_record, SYSTEMS "2 up ok", "toast=May_transmit:_not_started",
+ 	  not_started, NULL },
+ 	{ "Busy store refuses Listen", busy, SYSTEMS "ok ok", "screen=t3-system toast=Busy", not_started, NULL },
+ 	{ "Listening shows in the list", listening, SYSTEMS, "shows=Listening", NULL, NULL },
+@@ -528,7 +673,7 @@ static const flow_t flows[] = {
+ 	{ "Monitor: counters (scrolled to the end)", listening, SYSTEMS "up ok up",
+ 	  "screen=t3-monitor focus=Stop_listening shows=Yes shows=0_/_0", NULL, "monitor-counters" },
+ 	{ "Monitor: CRC and grants", listening, SYSTEMS "up ok " D6 "down",
+-	  "focus=Grants_/_followed shows=1234_/_7 shows=42_/_40", NULL, NULL },
++	  "focus=Grants/followed shows=1234_/_7 shows=42_/_40", NULL, NULL },
+ 	{ "Monitor: unmapped, returns, other systems", listening, SYSTEMS "up ok " D8 "down",
+ 	  "focus=Returns_to_control shows=40 shows=Unmapped_grants", NULL, "monitor-stats" },
+ 	{ "Monitor: following a call", following, SYSTEMS "up ok",
+@@ -546,14 +691,30 @@ static const flow_t flows[] = {
+ // The geometries a DM-32UV build draws (240x320) and the smaller classes, so a row that only fits the big screen shows
+ static const struct { sim_map_t map; const char *name, *geom; } runs[] = {
+ 	{ SIM_MAP_K, "K 240x320", "240x320" },
++	{ SIM_MAP_K, "DM-32UV 240x320i10x5", "240x320i10x5" },
+ 	{ SIM_MAP_K, "K 160x120i5", "160x120i5" },
+ };
+ 
++// Texts the screen shortened with an ellipsis in this flow (the DM-32UV's own geometry: none allowed)
++static char cut[8][80];
++static int ncut;
++static void fit_hook(const char *src, const char *out)
++{
++	(void)out;
++	for (int i = 0; i < ncut; i++)
++		if (strncmp(cut[i], src, sizeof cut[0] - 1) == 0)
++			return;
++	if (ncut < 8)
++		snprintf(cut[ncut++], sizeof cut[0], "%s", src);
++}
++
+ static void run_flow(const flow_t *f, int r)
+ {
+ 	char err[300], exp[600], keys[600];
+ 	sim_reset(sim_geom_find(runs[r].geom), runs[r].map);
+ 	t3m_sim_reset();
++	ncut = 0;
++	sim_set_fit_hook(fit_hook);
+ 	f->setup();
+ 	flows_run++;
+ 	snprintf(keys, sizeof keys, "%s", f->keys);
+@@ -590,8 +751,12 @@ static void run_flow(const flow_t *f, int r)
+ 	for (int i = 0; i < nl; i++)
+ 		printf("LAYOUT %s [%s]: %s\n", f->name, runs[r].name, lay[i]);
+ 	if (r == 0 && nl > 0)
+-		fails++;	// the DM-32UV's own screen must lay out clean; smaller classes are reported only
+-	if (r == 0 && shot_dir != NULL && f->shot != NULL) {
++		fails++;
++	for (int i = 0; i < ncut; i++)
++		printf("CUT %s [%s]: \"%s\"\n", f->name, runs[r].name, cut[i]);
++	if (r == 1 && ncut > 0)
++		fails++;	// the DM-32UV (its big font, its bezel) shows every label whole (Phase 10.2: "Pla... TX")	// the DM-32UV's own screen must lay out clean; smaller classes are reported only
++	if (r == 1 && shot_dir != NULL && f->shot != NULL) {
+ 		char path[512];
+ 		snprintf(path, sizeof path, "%s/t3m-%s.png", shot_dir, f->shot);
+ 		if (!sim_save_png(path, 2)) {
+@@ -683,7 +848,7 @@ static void checks(void)
+ 		{ "below the plan", T3P_ERR_PLAN }, { "tx freq", T3P_ERR_TX_FREQ }, { "chan cc", T3P_ERR_CHAN_CC },
+ 		{ "dup lcn", T3P_ERR_DUP_LCN }, { "5 control", T3P_ERR_CTRL_MAX }, { "missing site", T3P_ERR_GROUP },
+ 		{ "site id", T3P_ERR_SITE_ID }, { "site dup", T3P_ERR_SITE_DUP }, { "site name", T3P_ERR_SITE_NAME },
+-		{ "9 channels", T3P_ERR_COUNT },
++		{ "9 channels", T3P_ERR_COUNT }, { "plan base 10 Hz", T3P_ERR_PLAN_BASE },
+ 	};
+ 	for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+ 		t3p_default(&p, 0);
+@@ -717,7 +882,8 @@ static void checks(void)
+ 		case 17: p.site[1].id = 32; break;	// small: 5 site bits
+ 		case 18: p.site[1].id = 1; break;
+ 		case 19: p.site[1].name[0] = 0; break;
+-		default: p.nchan = 9; break;
++		case 20: p.nchan = 9; break;
++		default: p.base_hz = 10u; break;
+ 		}
+ 		uint8_t at;
+ 		t3p_err_t e = t3p_check_store(&p, &at);
+@@ -814,6 +980,146 @@ static void checks(void)
+ 		ok = ok && t3p_check(&p, NULL) == T3P_OK && t3p_field(&p, T3P_F_PLAN) == T3P_NA;
+ 		result(ok, "plan channels follow the plan; a table-only profile is ready");
+ 	}
++	// Phase 10.2: the plan's arithmetic at its edges. Never a wrapped value: false where the plan gives no frequency
++	{
++		static const struct { uint32_t base, split; uint8_t sep; bool low; uint16_t first, lcn; bool ok; uint32_t rx, tx; } k[] = {
++			{ 10u, 5000000u, 3, false, 1, 1, false, 0, 0 },			// the radio's bug: 10 Hz less 5 MHz
++			{ 99999999u, 0, 3, false, 1, 1, false, 0, 0 },			// base just under 100 MHz
++			{ 100000000u, 0, 3, false, 1, 1, true, 100000000u, 100000000u },	// 100 MHz: the lowest base
++			{ 1000000000u, 0, 3, false, 1, 1, true, 1000000000u, 1000000000u },	// 1000 MHz: the highest
++			{ 1000000010u, 0, 3, false, 1, 1, false, 0, 0 },		// past it
++			{ 455000000u, 5000000u, 3, false, 1, 1, true, 450000000u, 455000000u },	// the lab plan
++			{ 455000000u, 455000000u, 3, false, 1, 1, false, 0, 0 },	// split equal to the TX: RX 0
++			{ 455000000u, 455000001u, 3, false, 1, 1, false, 0, 0 },	// split past it: would wrap
++			{ 455000000u, 454999999u, 3, false, 1, 1, true, 1u, 455000000u },	// 1 Hz: arithmetic, refused by the band
++			{ 1000000000u, 0xFFFFFFFFu, 3, true, 1, 1, false, 0, 0 },	// above: past 32 bits
++			{ 1000000000u, 3294967295u, 3, true, 1, 1, true, 0xFFFFFFFFu, 1000000000u },	// exactly 32 bits
++			{ 900000000u, 0, 7, false, 1, 4094, false, 0, 0 },		// LCN 4094 at 30 kHz: TX past 1000 MHz
++			{ 400000000u, 0, 7, false, 1, 4094, true, 522790000u, 522790000u },	// LCN 4094 at 30 kHz: 522.79
++			{ 455000000u, 0, 3, false, 1, 4095, false, 0, 0 },		// LCN past 4094
++			{ 455000000u, 0, 3, false, 1, 0, false, 0, 0 },			// LCN 0
++			{ 455000000u, 0, 3, false, 5, 4, false, 0, 0 },			// below the first LCN
++			{ 0u, 0, 3, false, 1, 1, false, 0, 0 },				// no plan
++		};
++		int nbad = 0;
++		for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
++			t3p_default(&p, 0);
++			p.base_hz = k[i].base;
++			p.split_hz = k[i].split;
++			p.sep = k[i].sep;
++			p.tx_low = k[i].low;
++			p.first_lcn = k[i].first;
++			uint32_t rx = 7, tx = 7;
++			bool ok = t3p_lcn_hz(&p, k[i].lcn, &rx, &tx);
++			if (ok != k[i].ok || (ok && (rx != k[i].rx || tx != k[i].tx)) || (!ok && (rx != 7 || tx != 7))) {
++				printf("  plan edge %zu: %d rx %u tx %u\n", i, ok, rx, tx);
++				nbad++;
++			}
++		}
++		result(nbad == 0, "P10.2: plan arithmetic at its edges never wraps (64 bits, 100-1000 MHz base)");
++	}
++	// A channel from a plan that gives it no frequency is unresolved (0), never left with an older or a wrapped value;
++	// such a profile cannot be stored, and nothing it would store passes t3p_encode
++	{
++		uint8_t sys[T3P_SYS_MAX];
++		t3p_default(&p, 0);
++		p.base_hz = 10u;
++		t3p_apply_plan(&p);
++		bool ok = p.chan[0].plan && p.chan[0].rx_hz == 0 && p.chan[0].tx_hz == 0 &&
++			  t3p_check_store(&p, NULL) == T3P_ERR_PLAN_BASE && t3p_encode(&p, 0, sys) == 0;
++		t3p_default(&p, 0);
++		p.base_hz = 0;
++		t3p_apply_plan(&p);
++		ok = ok && p.chan[0].rx_hz == 0 && t3p_check_store(&p, NULL) == T3P_ERR_PLAN && t3p_encode(&p, 0, sys) == 0;
++		t3p_default(&p, 0);
++		p.chan[0].plan = false;
++		p.chan[0].rx_hz = 4289967306u;	// the wrapped value itself, typed as a table channel: refused
++		ok = ok && t3p_check_store(&p, NULL) == T3P_ERR_BAND && t3p_encode(&p, 0, sys) == 0;
++		p.chan[0].rx_hz = 450000000u;
++		p.chan[0].tx_hz = 10u;
++		ok = ok && t3p_check_store(&p, NULL) == T3P_ERR_TX_FREQ && t3p_encode(&p, 0, sys) == 0;
++		result(ok, "P10.2: unresolved plan channels are 0; wrapped or slipped values never reach storage");
++	}
++	// Removing the plan: the editor's explicit choice. Keep: the plan's valid frequencies as a table, ready. Unknown: a
++	// draft, valid to store. A value the plan gives that is not valid is never kept. Table channels are not touched
++	{
++		uint8_t sys[T3P_SYS_MAX];
++		t3p_default(&p, 0);
++		p.nchan = 3;
++		p.chan[1] = chan(9, 451012500u, 0, false, T3P_GROUP_SYSTEM);	// typed: stays as it is
++		p.chan[2] = (t3p_chan_t){ .lcn = 2, .cc = T3P_CC_SYSTEM, .group = T3P_GROUP_SYSTEM, .plan = true, .at = T3P_AT_NEW };
++		t3p_apply_plan(&p);
++		q = p;
++		uint8_t n = t3p_drop_plan(&q, true);
++		bool ok = n == 2 && q.base_hz == 0 && t3p_plan_count(&q) == 0 && q.chan[0].rx_hz == 450000000u &&
++			  q.chan[0].tx_hz == 455000000u && q.chan[2].rx_hz == 450012500u && q.chan[1].rx_hz == 451012500u &&
++			  t3p_check(&q, NULL) == T3P_OK && t3p_encode(&q, 0, sys) > 0;
++		q = p;
++		n = t3p_drop_plan(&q, false);
++		ok = ok && n == 2 && q.base_hz == 0 && q.chan[0].rx_hz == 0 && q.chan[0].tx_hz == 0 && q.chan[2].rx_hz == 0 &&
++		     q.chan[1].rx_hz == 451012500u && t3p_check_store(&q, NULL) == T3P_OK &&
++		     t3p_check(&q, NULL) == T3P_ERR_RX_UNKNOWN && t3p_encode(&q, 0, sys) > 0;
++		// a plan giving an out-of-band value (base 300 MHz less 5 MHz: 295) keeps nothing
++		q = p;
++		q.base_hz = 300000000u;
++		t3p_apply_plan(&q);
++		n = t3p_drop_plan(&q, true);
++		ok = ok && n == 2 && q.chan[0].rx_hz == 0 && q.chan[0].tx_hz == 0 && t3p_check_store(&q, NULL) == T3P_OK;
++		// no plan channels: nothing changed but the base
++		q = p;
++		q.chan[0].plan = q.chan[2].plan = false;
++		ok = ok && t3p_drop_plan(&q, true) == 0 && q.base_hz == 0 && q.chan[0].rx_hz == 450000000u;
++		result(ok, "P10.2: removing the plan keeps valid frequencies or marks them unknown, never invents one");
++	}
++	// Migration (records the radio or a PC tool stored): a plan removed under its channels, a plan base slip, and the
++	// Phase 10 records as they are, read and settled as ui_svc_t3m_read does
++	{
++		uint8_t sys[T3P_SYS_MAX], e[T3P_ENTRY_LEN];
++		bool tx;
++		int nbad = 0;
++		for (int cs = 0; cs < 4; cs++) {
++			t3p_default(&p, 0);
++			int len = t3p_encode(&p, 0, sys);
++			t3p_encode_chan(&p, 0, 0, true, e);
++			if (cs == 1 || cs == 2)
++				sys[T3P_SYS_HDR + 8] = sys[T3P_SYS_HDR + 9] = sys[T3P_SYS_HDR + 10] = sys[T3P_SYS_HDR + 11] = 0;
++			if (cs == 2) {	// the wrapped values stored in the entry
++				e[6] = 0xCA; e[7] = 0xB4; e[8] = 0xB3; e[9] = 0xFF;	// 4289967306
++				e[10] = 10; e[11] = e[12] = e[13] = 0;
++			}
++			if (cs == 3) {
++				sys[T3P_SYS_HDR + 8] = 10;	// base 10 Hz
++				sys[T3P_SYS_HDR + 9] = sys[T3P_SYS_HDR + 10] = sys[T3P_SYS_HDR + 11] = 0;
++			}
++			t3p_decode(sys, len, &q, &tx);
++			t3p_add_entry(&q, 0, e, sizeof e);
++			t3p_settle(&q);
++			bool ok;
++			switch (cs) {
++			case 0:		// a Phase 10 record with its plan: as it was
++				ok = q.unplanned == 0 && q.chan[0].plan && q.chan[0].rx_hz == 450000000u && t3p_check(&q, NULL) == T3P_OK;
++				break;
++			case 1:		// plan removed: the channel kept off it, ready
++				ok = q.unplanned == 1 && !q.chan[0].plan && q.chan[0].rx_hz == 450000000u &&
++				     q.chan[0].tx_hz == 455000000u && t3p_check(&q, NULL) == T3P_OK;
++				break;
++			case 2:		// plan removed, garbage stored: unknown, a valid draft
++				ok = q.unplanned == 1 && !q.chan[0].plan && q.chan[0].rx_hz == 0 && q.chan[0].tx_hz == 0 &&
++				     t3p_check_store(&q, NULL) == T3P_OK && t3p_check(&q, NULL) == T3P_ERR_RX_UNKNOWN;
++				break;
++			default:	// base 10 Hz: the channel kept off it; the base itself refused until removed or typed again
++				ok = q.unplanned == 1 && !q.chan[0].plan && q.chan[0].rx_hz == 450000000u &&
++				     t3p_check_store(&q, NULL) == T3P_ERR_PLAN_BASE && t3p_drop_plan(&q, true) == 0 &&
++				     t3p_check(&q, NULL) == T3P_OK;
++				break;
++			}
++			if (!ok) {
++				printf("  migration case %d: unplanned %u plan %d rx %u\n", cs, q.unplanned, q.chan[0].plan, q.chan[0].rx_hz);
++				nbad++;
++			}
++		}
++		result(nbad == 0, "P10.2: stored records with a removed or slipped plan read back recoverable, never wrapped");
++	}
+ 	// Field status (known / unknown / not applicable)
+ 	{
+ 		t3p_default(&p, 0);
+@@ -1014,7 +1320,7 @@ int main(int argc, char **argv)
+ 	if (argc > 3 && strcmp(argv[1], "--run") == 0) {	// --run SETUP KEYS: one script, then the screen's texts
+ 		static const struct { const char *n; void (*f)(void); } st[] = {
+ 			{ "none", none }, { "one", one }, { "two", two }, { "tx", tx_record }, { "listening", listening },
+-			{ "draft", draft }, { "table", table_only }, { "sites2", sites2 }, { "sites2on", sites2_on }, { "legacy", sites2_legacy }, { "full", full_table }, { "pc", pc },
++			{ "draft", draft }, { "table", table_only }, { "sites2", sites2 }, { "sites2on", sites2_on }, { "legacy", sites2_legacy }, { "full", full_table }, { "pc", pc }, { "planlab", planlab }, { "base10", base_10hz }, { "gone", plan_gone },
+ 		};
+ 		sim_reset(sim_geom_find(runs[0].geom), runs[0].map);
+ 		t3m_sim_reset();
+-- 
+2.43.0
+

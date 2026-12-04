@@ -4,7 +4,8 @@
 # System Manager screens (host renders)
 
 Rendered by `tests/host/t3mgrTest --shots` on the `rx-only-sysmgr` overlay (`make test-sysmgr` writes them to
-`build/sysmgr/shots`). 240×320, the DM-32UV's display. The systems and values are made up. These are host renders, not
+`build/sysmgr/shots`). 240×320 with the big font and the 10 px bezel (`240x320i10x5`), as on the DM-32UV, rendered
+at 2×. Since Phase 10.2 the tests fail on any cut text at this geometry. The systems and values are made up. These are host renders, not
 photos. The Phase 9 screens ran on the owner's radio (Physical System Manager UI: PASS); the Phase 10 screens (channel
 table, sites, drafts, the new monitor rows) have **not** run on a radio (research/29).
 
@@ -24,3 +25,8 @@ table, sites, drafts, the new monitor rows) have **not** run on a radio (researc
 | `t3m-chan.png`, `t3m-chan-typed.png`, `t3m-chan-delete.png`, `t3m-chan-saved.png` | Phase 10: one channel; a new one with RX typed and TX unknown; delete asks twice; saved |
 | `t3m-sites.png`, `t3m-site.png`, `t3m-site-named.png`, `t3m-site-delete.png`, `t3m-site-saved.png` | Phase 10: sites (one disabled); the site editor; a name typed; delete asks twice; saved |
 | `t3m-monitor-stats.png` | Phase 10: the monitor's counters (CSBK CRC ok/bad, grants/followed, unmapped, returns, hunts, other systems) |
+| `t3m-p102-slip.png` | Phase 10.2: a Plan base of "1" is refused ("Base: 100-1000 MHz, 8 digits") |
+| `t3m-noplan.png` | Phase 10.2: hold OK on Plan base with a channel from the plan asks: keep frequencies, set RX unknown, keep the plan |
+| `t3m-edit-plan-removed.png`, `t3m-p102-chan-kept.png` | Phase 10.2: the plan removed; the channel kept its frequencies as a typed channel |
+| `t3m-chan-unresolved.png` | Phase 10.2: a plan channel the plan cannot resolve: "Unresolved", never a number |
+| `t3m-chan-plan-gone.png` | Phase 10.2: a stored profile whose plan was removed by another tool, loaded with the channel off the plan |
