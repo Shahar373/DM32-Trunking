@@ -134,6 +134,7 @@ All NOT RUN.
 | `tools/check-repo.sh` | ok |
 | CI `host` job | PASS |
 | CI `windows-ps` job, Windows PowerShell 5.1.20348.5773 (run 47329064461, commit `8e1d80a`) | **PASS**: `Invoke-PsKitTests.ps1` 78 of 78; unit tests 68 of 68; `Invoke-SysmgrUpdateTests.ps1` **91 of 91** |
+| Pre-flight review (commit `d71e589`, run 47332043097) | **PASS**: `Invoke-SysmgrUpdateTests.ps1` **120 of 120**; kit 78 of 78; unit 68 of 68; host PASS |
 | `make-sysmgr-package.sh --update` | `dm32-rx-only-sysmgr-p10-4e1d0140.zip`: image, manifest, layout, no-RF, stack, the kit and its documents, `kit-commit.txt`, `SHA256SUMS.txt` over every file |
 | On a radio | **NOT RUN** |
 
@@ -151,3 +152,29 @@ Memory of `4e1d0140` (linker map, `stack-check.txt`): FLASH 449,576 B (49.89 %),
 | Approval helper | IMPLEMENTED_NOT_TESTED with real evidence (none exists yet) |
 | Tool check (`Test-Dm32Tools.ps1`) in CI | skipped (`-SkipToolCheck`): it needs the lab PC's toolchain |
 | Tier III interoperability | **NOT VERIFIED**; Capacity Max and Capacity Plus never claimed |
+
+## 8. Pre-flight review (after `5755176`)
+
+An independent review of the kit, patch 0005, the manifests, the package and CI found one gate bug, now fixed:
+- **runtime-before evidence.** The approval accepted any PASS log of `Test-Dm32CodecRuntime.ps1`: a `-FromLog`
+  re-evaluation of a capture, or a run on another image. CI's own evidence was the lab fixture (`git=a8941a69`).
+  `Test-Dm32InstalledRuntimeLog` now requires the radio's own `version` answer in the log, `git=4dd4e9d4`
+  (`baseline-firmware-git`). The helper and the installer share it.
+
+Tests added (Windows CI, 91 → 120):
+- the live (`-Port`) paths of the run-time checks, through a fake `rfoundry_debug.py` that answers from a capture;
+- approval refusals: re-evaluated or other-image runtime logs, a non-export, future and malformed dates, NO-GO, a
+  wrong rollback image, missing evidence files, an empty name; LF and UTF-8 BOM files are read as the installer
+  reads them;
+- install refusals: an update image changed after the prep, another `keep-from`, no PREP file, a bad port name;
+- rollback refusals: a file that is not an export (no verdict), a changed rollback image even with `-Emergency`.
+
+Documents corrected:
+- the Hebrew guide and the acceptance plan compared profiles with `--system 0`, which is refused when slot 0 holds no
+  profile: they now compare the exports' `records-sha256` (all systems) and use `--system N` as the export lists it;
+- the acceptance plan now stops at once on a FAIL of A, B, E, H or L, or a crash record (L, transmit, was missing).
+
+Checked and unchanged: the image `4e1d0140…` against the build and the manifest; patch hashes; the upstream pin
+`a8941a69`; `--keep-from 0x7A000` sees the whole sector list in one call (upstream `write_image`); no boot ROM flag
+write on the DM-32 (no `rom_entry`); the parked class read in key order and settled; RAM and stacks as §6.
+
