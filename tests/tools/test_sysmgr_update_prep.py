@@ -44,11 +44,15 @@ def sha(b):
 
 
 def standin(seed, size, built=None):
-    if built and os.path.exists(os.path.join(ROOT, "build", built)):
+    if built and os.environ.get("DM32_STANDINS_ONLY") != "1" and os.path.exists(os.path.join(ROOT, "build", built)):
         with open(os.path.join(ROOT, "build", built), "rb") as f:
             return f.read()
     r = random.Random(seed)       # RadioFoundry's start word and board name, then random bytes
     return bytes.fromhex("80c02070") + b"RadioFoundry\0DM-32UV\0" + bytes(r.randrange(256) for _ in range(size))
+
+
+def window(p9, p10):
+    return 0xC000 + -(-max(len(p9), len(p10)) // 0x1000) * 0x1000
 
 
 def make_world():
@@ -74,7 +78,8 @@ def make_world():
     cman = {"codec-image-sha256": sha(codec_img), "codec-code-sha256": sha(code), "codec-tables-sha256": sha(tables)}
     sman = {"image-sha256": sha(p9), "image-size": str(len(p9))}
     uman = {"image-sha256": sha(p10), "image-size": str(len(p10)), "baseline-app-sha256": sha(p9),
-            "baseline-merged-sha256": sha(installed), "keep-from": "0xE8000"}
+            "baseline-merged-sha256": sha(installed), "keep-from": "0x%X" % window(p9, p10),
+            "update-sectors-max": str((window(p9, p10) - 0xC000) // 0x1000)}
     return dict(backup=backup, p9=p9, p10=p10, codec_img=codec_img, installed=installed, p10_merged=p10_merged,
                 codec_state=codec_state, now=now, cman=cman, sman=sman, uman=uman)
 
@@ -103,12 +108,12 @@ class UpdatePrep(unittest.TestCase):
         self.assertEqual(fails, 0, "\n".join(out))
         out = []
         n = up.rehearse(stubtool, w, self.w["backup"], self.w["now"], self.w["installed"], self.w["backup"][0xC000:],
-                        files, 0xE8000, (self.w["codec_img"], self.w["codec_state"]), out.append)
+                        files, int(self.w["uman"]["keep-from"], 0), (self.w["codec_img"], self.w["codec_state"]), out.append)
         text = "\n".join(out)
         self.assertEqual(n, 0, text)
         for r in "abcdefghi":
             self.assertIn("rehearsal %s" % r, text)
-        self.assertEqual(text.count("rehearsal d:"), 2)
+        self.assertEqual(text.count("rehearsal d:"), 3)
         self.assertNotIn("[SKIP]", text)
 
     def test_update_touches_only_the_application(self):
@@ -116,7 +121,10 @@ class UpdatePrep(unittest.TestCase):
         after = files[up.OUT_EXPECTED]
         self.assertEqual(after[:0xC000], self.w["backup"][:0xC000])
         self.assertEqual(after[0xE8000:], self.w["now"][0xE8000:])
-        self.assertTrue(all(0xC000 <= a < 0xE8000 for a in files["diff"]))
+        win = int(self.w["uman"]["keep-from"], 0)
+        self.assertTrue(all(0xC000 <= a < win for a in files["diff"]))
+        self.assertLessEqual(len(files["diff"]), int(self.w["uman"]["update-sectors-max"]))
+        self.assertEqual(after[win:], self.w["now"][win:])
         self.assertEqual(after[0xC000:0xC000 + len(self.w["p10"])], self.w["p10"])
 
     def test_refusals(self):
@@ -127,6 +135,8 @@ class UpdatePrep(unittest.TestCase):
         self.assertGreater(self.do_check(uman=dict(self.w["uman"], **{"image-sha256": "0" * 64}))[0], 0)
         self.assertGreater(self.do_check(uman=dict(self.w["uman"], **{"baseline-merged-sha256": "0" * 64}))[0], 0)
         self.assertGreater(self.do_check(uman=dict(self.w["uman"], **{"keep-from": "0xE7000"}))[0], 0)
+        self.assertGreater(self.do_check(uman=dict(self.w["uman"], **{"keep-from": "0xE8000"}))[0], 0)
+        self.assertGreater(self.do_check(uman=dict(self.w["uman"], **{"update-sectors-max": "111"}))[0], 0)
         self.assertGreater(self.do_check(sman=dict(self.w["sman"], **{"image-sha256": "0" * 64}))[0], 0)
         self.assertGreater(self.do_check(now=self.w["codec_state"])[0], 0)       # the radio not at the installed image
         self.assertGreater(self.do_check(app_from_dump=self.w["backup"][0xD000:])[0], 0)

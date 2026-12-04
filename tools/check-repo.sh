@@ -46,6 +46,15 @@ bad=$(git ls-files 'hardware/sysmgr-kit/*.ps1' | grep -v 'Dm32Sysmgr\.ps1$' | xa
 	-e "'(claim|clear|detour)'" -e "(Loader|serial_loader)[^#]*'--stock'" \
 	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
 [ -z "$bad" ] || { echo "a sysmgr-kit script names a write outside Dm32Sysmgr.ps1:" >&2; echo "$bad" >&2; fail=1; }
+# The Phase 10 update kit (research/29a) the same: writes only through its guard Dm32SysmgrUpdate.ps1 (built on the
+# Phase 9 kit's guard); its other scripts may not name a write flag, a keep- option or a debug-link set or remove
+bad=$(git ls-files 'hardware/sysmgr-update-kit/*.ps1' | grep -v 'Dm32SysmgrUpdate\.ps1$' | xargs -r grep -n -E -i \
+	-e "'--(write|erase|flash|boot|rfoundry-enter|attach|yes|force|replace-stage|stub|load-base|legacy-stub|keep-)" \
+	-e "'(claim|clear|detour|set|remove)'" -e "cpkv_(set|remove)" -e "(Loader|serial_loader)[^#]*'--stock'" \
+	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[ -z "$bad" ] || { echo "a sysmgr-update-kit script names a write outside Dm32SysmgrUpdate.ps1:" >&2; echo "$bad" >&2; fail=1; }
+# The profile export reads only: CPKV GET, never a set or a remove
+grep -n -E "cpkv_(set|remove)|CPKV_(SET|REMOVE)|\.request\(" tools/dm32-t3-export.py >&2 && { echo "dm32-t3-export.py may only use cpkv_get" >&2; fail=1; }
 # PowerShell 5.1 reads a file without a BOM as ANSI: every kit script stays ASCII
 bad=$(git ls-files 'hardware/*/*.ps1' | xargs -r grep -l -P '[^\x00-\x7F]' || true)
 [ -z "$bad" ] || { echo "non-ASCII PowerShell script (5.1 misreads it):" >&2; echo "$bad" >&2; fail=1; }

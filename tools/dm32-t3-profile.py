@@ -15,6 +15,8 @@ those of t3_profile.c, checked by tests/sysmgr/check_records.py), decodes record
   dm32-t3-profile.py records   PROFILE [--first-entry N]   the records, as JSON ({"0x0100": "hex", ...} and decoded)
   dm32-t3-profile.py readback  RECORDS [--system N] [--out FILE]   records read back -> the profile (JSON)
   dm32-t3-profile.py compare   A B                     two profiles or read-backs: exit 0 same, 1 different
+  dm32-t3-profile.py compat    RECORDS                 rollback check of an export: what the Phase 9 image (af98e843)
+                                                       would hunt and show; exit 0 safe, 1 warnings, 2 a hazard
   dm32-t3-profile.py limits                            the limits the radio enforces
 
 Nothing here talks to a radio or writes one: every command reads and writes local files only. Writing records to a
@@ -39,6 +41,7 @@ SITE_NAME = 12
 LCN_MAX = 4094
 ID_MAX = 16776415
 CPKV_SYSTEM, CPKV_SYS_CHAN = 0x0100, 0x0200
+CLASS_CHANNEL, CLASS_SITE, CLASS_PLAN, CLASS_PARKED = 0, 1, 2, 0x80   # CLASS_PARKED: a disabled site's channel
 SYS_HDR = 28
 BLOCK = struct.Struct("<BHBBHBIHBBIbBB")
 HEADER = struct.Struct("<BBBBIHH")
@@ -385,7 +388,10 @@ def chan_entry(p, c, ready):
     g = GROUP_SYSTEM if c["site"] is None else groups(p)[c["site"]]
     flags = (EF_CONTROL if ready else EF_CAND) if c["control"] else 0
     flags |= EF_PLAN if c["from_plan"] else 0
-    return CHAN.pack(p["system"], 0, g, flags, c["lcn"], c["rx_hz"], c["tx_hz"], c["cc"])
+    # a disabled site's channel is parked (class 0x80): no loader reads it, Phase 9's included (t3p_encode_chan)
+    parked = c["site"] is not None and not p["sites"][g]["enabled"]
+    return CHAN.pack(p["system"], CLASS_PARKED if parked else CLASS_CHANNEL, g, flags, c["lcn"], c["rx_hz"],
+                     c["tx_hz"], c["cc"])
 
 
 def site_entry(p, i):
@@ -417,7 +423,8 @@ def records(p, first_entry=0):
 
 def from_records(recs, system=0):
     """Records read back ({key: bytes}) -> the profile of one system, as the radio reads it (t3p_decode,
-    t3p_add_entry): entries in key order, channels then sites; entries it does not hold are counted"""
+    t3p_add_entry, t3p_settle): entries in key order, channels (parked or not) then sites; a parked channel whose
+    site is gone is dropped; entries it does not hold are counted"""
     b = recs.get(CPKV_SYSTEM + system)
     if b is None:
         raise ProfileError("no system record 0x%04X in the read-back" % (CPKV_SYSTEM + system))
@@ -448,8 +455,11 @@ def from_records(recs, system=0):
     if not p["sites"]:
         p["sites"] = [{"name": "SITE %d" % i, "id": i, "enabled": True} for i in block_ids]
     for at, e in ents:
-        if e[1] == 0 and len(e) >= CHAN.size and len(p["channels"]) < CHANS:
-            _, _, g, fl, lcn, rx, tx, cc = CHAN.unpack_from(e, 0)
+        if e[1] in (CLASS_CHANNEL, CLASS_PARKED) and len(e) >= CHAN.size and len(p["channels"]) < CHANS:
+            _, cls, g, fl, lcn, rx, tx, cc = CHAN.unpack_from(e, 0)
+            have = g in site_by_group if site_by_group else g < len(p["sites"])
+            if cls == CLASS_PARKED and not have:
+                continue                                    # orphan: t3p_settle drops it, the next save deletes it
             p["channels"].append({"lcn": lcn, "rx_hz": rx, "tx_hz": tx, "control": bool(fl & (EF_CONTROL | EF_CAND)),
                                   "cc": cc, "site": None if g == GROUP_SYSTEM else site_by_group.get(g, "group %d" % g),
                                   "from_plan": bool(fl & EF_PLAN)})
@@ -593,6 +603,95 @@ def compare(a, b):
     return out
 
 
+# ---------------------------------------------------------------- rollback to Phase 9 (research/29a)
+
+def phase9_channels(recs, n):
+    """What the Phase 9 loader (radio_t3_load) takes for system n: class 0 entries in key order, the first CHANS
+    with a whole body, whatever their site; a control channel is the CONTROL flag only (a draft's candidate is not)"""
+    out = []
+    for k in sorted(recs):
+        e = recs[k]
+        if CPKV_SYS_CHAN <= k < CPKV_SYS_CHAN + 0xFF and len(e) >= CHAN.size and e[0] == n and e[1] == CLASS_CHANNEL:
+            _, _, g, fl, lcn, rx, _, _ = CHAN.unpack_from(e, 0)
+            out.append({"key": k, "group": g, "lcn": lcn, "rx_hz": rx, "control": bool(fl & EF_CONTROL)})
+            if len(out) == CHANS:
+                break
+    return out
+
+
+def compat(recs, out):
+    """Rollback check of exported records: for each system, what Phase 9 would hunt against what Phase 10 does.
+    Returns 0 (safe), 1 (warnings: Phase 9 shows or keeps something differently, nothing starts that should not)
+    or 2 (a hazard: Phase 9 would hunt or map a channel Phase 10 keeps off)"""
+    rc = 0
+    systems = sorted(k - CPKV_SYSTEM for k in recs if CPKV_SYSTEM <= k < CPKV_SYSTEM + SYSTEMS)
+    known = set(CPKV_SYSTEM + n for n in systems)
+    for n in systems:
+        b = recs[CPKV_SYSTEM + n]
+        if len(b) < SYS_HDR + BLOCK.size or b[0] != 1:
+            continue            # not a Tier III record: neither image's System Manager reads it
+        p = from_records(recs, n)
+        tag = "system %d %r" % (n, p["name"])
+        off_groups, on_groups = set(), set()
+        ents = {k: v for k, v in recs.items() if CPKV_SYS_CHAN <= k < CPKV_SYS_CHAN + 0xFF and len(v) >= 4
+                and v[0] == n}
+        for v in ents.values():
+            if v[1] == CLASS_SITE and len(v) >= 6:
+                (off_groups if v[3] & EF_OFF else on_groups).add(v[2])
+        p9 = phase9_channels(recs, n)
+        p9_ctrl = [c for c in p9 if c["control"]]
+        hazard, warn = [], []
+        for c in p9:
+            if c["group"] in off_groups:
+                hazard.append("entry 0x%04X LCN %d %s MHz: a disabled site's channel stored unparked (class 0): Phase 9"
+                              " would %s it" % (c["key"], c["lcn"], mhz(c["rx_hz"]),
+                                                "hunt on" if c["control"] else "map"))
+        draft = [k for k, v in ents.items() if v[1] == CLASS_CHANNEL and len(v) >= CHAN.size and v[3] & EF_CAND]
+        unknown = [f for f in ("model", "net", "category", "cc") if p[f] is None]
+        if unknown or draft:
+            warn.append("a draft (%s): Phase 9 never starts it (no control channel) and shows coerced values for "
+                        "unknown fields; do not edit or save it from Phase 9" %
+                        ", ".join((["unknown " + "/".join(unknown)] if unknown else []) +
+                                  (["%d candidate control channel(s)" % len(draft)] if draft else [])))
+        parked = sorted(k for k, v in ents.items() if v[1] == CLASS_PARKED)
+        if parked:
+            warn.append("%d parked channel entr%s (a disabled site's): Phase 9 ignores them (safe); a delete from "
+                        "Phase 9 leaves them, Phase 10 drops them on its next save" %
+                        (len(parked), "y" if len(parked) == 1 else "ies"))
+        if on_groups or off_groups:
+            lcns = [c["lcn"] for c in p9]
+            dup = sorted(set(l for l in lcns if lcns.count(l) > 1))
+            warn.append("%d site(s), %d disabled: Phase 9 ignores sites and hunts the enabled sites' channels as one "
+                        "table%s" % (len(on_groups | off_groups), len(off_groups),
+                                     "; LCN %s in more than one site: Phase 9 maps only the first" %
+                                     ", ".join(map(str, dup)) if dup else ""))
+        other = sorted(set(v[1] for v in ents.values()) - {CLASS_CHANNEL, CLASS_SITE, CLASS_PLAN, CLASS_PARKED})
+        if other:
+            warn.append("entry class(es) %s: neither image's editor reads them; Phase 9 keeps them" %
+                        ", ".join("0x%02X" % c for c in other))
+        out("%s: Phase 9 would load %d channel(s), %d control (%s); Phase 10 holds %d channel(s), %d site(s)" %
+            (tag, len(p9), len(p9_ctrl), "starts" if p9_ctrl else "never starts", len(p["channels"]),
+             len(p["sites"])))
+        for h in hazard:
+            out("  HAZARD %s" % h)
+        for w_ in warn:
+            out("  WARN %s" % w_)
+        rc = max(rc, 2 if hazard else 1 if warn else 0)
+    orphans = sorted(k for k, v in recs.items() if CPKV_SYS_CHAN <= k < CPKV_SYS_CHAN + 0xFF and len(v) >= 1
+                     and CPKV_SYSTEM + v[0] not in known)
+    if orphans:
+        out("  WARN %d entr%s of systems without a record (%s): ignored by both images" %
+            (len(orphans), "y" if len(orphans) == 1 else "ies", ", ".join("0x%04X" % k for k in orphans[:8])))
+        rc = max(rc, 1)
+    if not systems:
+        out("no Tier III system records in the export")
+    out("RESULT: %s" % {0: "SAFE: Phase 9 reads these profiles as Phase 10 does",
+                        1: "SAFE WITH WARNINGS: nothing Phase 10 keeps off would start under Phase 9",
+                        2: "HAZARD: Phase 9 would hunt or map a disabled site's channels. Open each such profile in "
+                           "Phase 10 and save it (parks them), export again, then roll back"}[rc])
+    return rc
+
+
 def report(p, out):
     errs, draft = check(p)
     for e in errs:
@@ -612,13 +711,15 @@ def report(p, out):
 
 def main(argv=None, out=print):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=("validate", "fields", "convert", "records", "readback", "compare", "limits"))
+    ap.add_argument("command", choices=("validate", "fields", "convert", "records", "readback", "compare", "compat",
+                                           "limits"))
     ap.add_argument("files", nargs="*")
     ap.add_argument("--first-entry", type=int, default=0)
     ap.add_argument("--system", type=int)
     ap.add_argument("--out")
     a = ap.parse_args(argv)
-    need = {"validate": 1, "fields": 1, "convert": 2, "records": 1, "readback": 1, "compare": 2, "limits": 0}[a.command]
+    need = {"validate": 1, "fields": 1, "convert": 2, "records": 1, "readback": 1, "compare": 2, "compat": 1,
+            "limits": 0}[a.command]
     if len(a.files) != need:
         out("dm32-t3-profile: %s takes %d file(s)" % (a.command, need))
         return 2
@@ -627,6 +728,8 @@ def main(argv=None, out=print):
             for k, v in LIMITS:
                 out("%-30s %s" % (k, v))
             return 0
+        if a.command == "compat":
+            return compat(read_records(a.files[0]), out)
         if a.command == "compare":
             pa, pb = load_any(a.files[0], a.system), load_any(a.files[1], a.system)
             lines = compare(pa, pb)

@@ -161,6 +161,8 @@ class Records(unittest.TestCase):
         ch = r[0x0200]
         self.assertEqual((ch[0], ch[1], ch[2], ch[3]), (2, 0, 0, 0x01))   # NORTH's group 0, control
         self.assertEqual(r[0x0202][2], 1)                    # SOUTH's channel in group 1
+        self.assertEqual(r[0x0202][1], 0x80)                 # SOUTH is off: its channel is parked
+        self.assertEqual(r[0x0200][1], 0)
         site = r[0x0205]
         self.assertEqual((site[1], site[2], site[3]), (1, 1, 0x10))      # SOUTH: off
         self.assertEqual(site[6:11], b"SOUTH")
@@ -207,6 +209,83 @@ class Records(unittest.TestCase):
         r[0x0101] = bytes(b)
         with self.assertRaises(tp.ProfileError):
             tp.from_records(r, 1)
+
+
+def export(*profiles, first=0):
+    """records of several profiles, numbered on as a radio's saves would"""
+    recs = {}
+    for p in profiles:
+        r = tp.records(tp.normalize(p), first)
+        first += sum(1 for k in r if k >= 0x0200)
+        recs.update(r)
+    return recs
+
+
+class Rollback(unittest.TestCase):
+    """compat: what the Phase 9 loader would hunt (radio_t3_load, class 0 entries only) against Phase 10"""
+
+    def check(self, recs):
+        lines = []
+        return tp.compat(recs, lines.append), "\n".join(lines)
+
+    def test_ready_is_safe(self):
+        rc, text = self.check(export(example("table-only.json"), example("calculated.json")))
+        self.assertEqual(rc, 0, text)
+        self.assertIn("RESULT: SAFE:", text)
+
+    def test_parked_is_not_hunted_by_phase9(self):
+        recs = export(example("multisite.json"))
+        p9 = tp.phase9_channels(recs, 2)
+        self.assertTrue(all(c["group"] == 0 for c in p9))    # NORTH's only: SOUTH (off) is parked
+        rc, text = self.check(recs)
+        self.assertEqual(rc, 1, text)
+        self.assertIn("parked", text)
+        self.assertNotIn("HAZARD", text)
+
+    def test_unparked_disabled_site_is_a_hazard(self):
+        recs = export(example("multisite.json"))
+        for k, v in list(recs.items()):
+            if k >= 0x0200 and v[1] == 0x80:                 # as a PC tool of Phase 9's time would store it
+                recs[k] = v[:1] + b"\x00" + v[2:]
+        rc, text = self.check(recs)
+        self.assertEqual(rc, 2, text)
+        self.assertIn("HAZARD", text)
+        self.assertIn("RESULT: HAZARD", text)
+        # Phase 10 reads it the same either way: the profile shows the channel under its (disabled) site
+        self.assertEqual(tp.compare(tp.from_records(recs, 2), tp.from_records(export(example("multisite.json")), 2)),
+                         [])
+
+    def test_draft_never_starts_on_phase9(self):
+        recs = export(example("draft.json"))
+        self.assertFalse(any(c["control"] for c in tp.phase9_channels(recs, 3)))
+        rc, text = self.check(recs)
+        self.assertEqual(rc, 1, text)
+        self.assertIn("draft", text)
+        self.assertIn("never starts", text)
+
+    def test_orphan_parked_dropped(self):
+        recs = export(example("multisite.json"))
+        recs[0x0220] = bytes([2, 0x80, 6, 0x01]) + struct.pack("<HIIB", 99, 450000000, 455000000, 1)
+        p = tp.from_records(recs, 2)
+        self.assertNotIn(99, [c["lcn"] for c in p["channels"]])
+
+    def test_unknown_class_and_system_less_entries(self):
+        recs = export(example("table-only.json"))
+        recs[0x0230] = bytes([1, 0x81, 0, 0, 1, 2])
+        recs[0x0231] = bytes([7, 0, 0xFF, 0x01]) + struct.pack("<HIIB", 5, 450000000, 0, 1)
+        rc, text = self.check(recs)
+        self.assertEqual(rc, 1, text)
+        self.assertIn("0x81", text)
+        self.assertIn("without a record", text)
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "export.json")
+            with open(path, "w") as f:
+                json.dump({"0x%04X" % k: v.hex() for k, v in export(example("multisite.json")).items()}, f)
+            rc, lines = run("compat", path)
+            self.assertEqual(rc, 1)
+            self.assertTrue(lines[-1].startswith("RESULT: SAFE WITH WARNINGS"))
 
 
 class Commands(unittest.TestCase):

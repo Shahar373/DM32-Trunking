@@ -1,0 +1,416 @@
+From 928a40b91727af1dfb59f9ccd3214ae31ecce390 Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Fri, 4 Dec 2026 00:00:00 +0000
+Subject: [PATCH] System Manager: park a disabled site's channels for a safe
+ rollback
+
+A disabled site's channels are now stored as the Tier III type's own entry class 0x80 (channel-modes.md 7.2: classes
+128-255 are the type's), with the channel entry's layout. No loader reads this class: the Phase 9 image, which knows
+no sites, would otherwise hunt a disabled site's control channels and map its LCNs after a rollback. Enabling the site
+writes them back as channel entries at the same numbers; a parked channel whose site is gone is dropped by the next
+save; the table keeps entry order whatever the class. Delete removes parked entries too.
+
+Host tests: the Phase 9 loader beside this one's (t3m_sim_phase9/phase10), parking on store, on disable and on
+enable, an older unparked entry seen and then parked by a save, an orphan dropped, a draft without a control channel
+for Phase 9.
+---
+ core/radio/t3_profile.c  |  27 +++++++-
+ core/radio/t3_profile.h  |   9 +++
+ core/ui/ui_svc_t3m.c     |   8 ++-
+ tests/host/sim/t3m_sim.c |  45 ++++++++++++-
+ tests/host/sim/t3m_sim.h |   4 ++
+ tests/host/t3mgrTest.c   | 139 ++++++++++++++++++++++++++++++++++++++-
+ 6 files changed, 223 insertions(+), 9 deletions(-)
+
+diff --git a/core/radio/t3_profile.c b/core/radio/t3_profile.c
+index ec3b2a24..7586f84c 100644
+--- a/core/radio/t3_profile.c
++++ b/core/radio/t3_profile.c
+@@ -369,8 +369,9 @@ int t3p_encode(const t3p_t *p, uint8_t n, uint8_t *sys)
+ void t3p_encode_chan(const t3p_t *p, uint8_t i, uint8_t n, bool ready, uint8_t e[T3P_ENTRY_LEN])
+ {
+ 	const t3p_chan_t *c = &p->chan[i];
++	int s = t3p_site_of(p, c->group);
+ 	e[0] = n;
+-	e[1] = ENTRY_CHANNEL;
++	e[1] = s >= 0 && p->site[s].off ? T3P_CLASS_PARKED : ENTRY_CHANNEL;
+ 	e[2] = c->group;
+ 	e[3] = (uint8_t)((c->ctrl ? (ready ? T3P_EF_CONTROL : T3P_EF_CAND) : 0u) | (c->plan ? T3P_EF_PLAN : 0u));
+ 	wr16(&e[4], c->lcn);
+@@ -462,8 +463,15 @@ bool t3p_decode(const uint8_t *sys, int len, t3p_t *p, bool *tx)
+ 
+ void t3p_add_entry(t3p_t *p, uint8_t at, const uint8_t *e, int len)
+ {
+-	if (len >= (int)T3P_ENTRY_LEN && e[1] == ENTRY_CHANNEL && p->nchan < T3P_CHANS) {
+-		t3p_chan_t *c = &p->chan[p->nchan++];
++	if (len >= (int)T3P_ENTRY_LEN && (e[1] == ENTRY_CHANNEL || e[1] == T3P_CLASS_PARKED) && p->nchan < T3P_CHANS) {
++		// in entry order whatever the class: parking a site's channels does not move them in the table
++		uint8_t i = p->nchan;
++		while (i > 0 && p->chan[i - 1u].at > at) {
++			i--;
++		}
++		memmove(&p->chan[i + 1u], &p->chan[i], (size_t)(p->nchan - i) * sizeof p->chan[0]);
++		p->nchan++;
++		t3p_chan_t *c = &p->chan[i];
+ 		c->lcn = rd16(&e[4]);
+ 		c->rx_hz = rd32(&e[6]);
+ 		c->tx_hz = rd32(&e[10]);
+@@ -471,6 +479,7 @@ void t3p_add_entry(t3p_t *p, uint8_t at, const uint8_t *e, int len)
+ 		c->group = e[2];
+ 		c->ctrl = (e[3] & (T3P_EF_CONTROL | T3P_EF_CAND)) != 0;
+ 		c->plan = (e[3] & T3P_EF_PLAN) != 0;
++		c->parked = e[1] == T3P_CLASS_PARKED;
+ 		c->at = at;
+ 		return;
+ 	}
+@@ -498,4 +507,16 @@ void t3p_add_entry(t3p_t *p, uint8_t at, const uint8_t *e, int len)
+ 		p->kept++;
+ 	}
+ }
++void t3p_settle(t3p_t *p)
++{
++	uint8_t i = 0;
++	while (i < p->nchan) {
++		const t3p_chan_t *c = &p->chan[i];
++		if (c->parked && t3p_site_of(p, c->group) < 0) {
++			t3p_del_chan(p, i);
++		} else {
++			i++;
++		}
++	}
++}
+ #endif
+diff --git a/core/radio/t3_profile.h b/core/radio/t3_profile.h
+index 421612ed..0e4e9fc5 100644
+--- a/core/radio/t3_profile.h
++++ b/core/radio/t3_profile.h
+@@ -21,6 +21,10 @@
+ //                        flags bit 4 T3P_EF_OFF: disabled (radio_trunk_cp.c skips its channels; its ID leaves the
+ //                        record's site list)
+ //                        body: site ID (2), name (T3P_SITE_NAME, NUL padded)
++//   class 0x80           T3P_CLASS_PARKED (the type's own classes are 128-255, channel-modes.md 7.2): a channel of a
++//                        disabled site, the channel entry's layout. No loader reads this class, so an older image (the
++//                        Phase 9 System Manager after a rollback, which knows no sites) never hunts or maps it.
++//                        Enabling the site writes it back as a channel entry at the same number (research/29a)
+ #ifndef RFOUNDRY_T3_PROFILE_H
+ #define RFOUNDRY_T3_PROFILE_H
+ #include <stdint.h>
+@@ -50,6 +54,7 @@
+ #define T3P_EF_CAND		0x10u
+ #define T3P_EF_PLAN		0x20u
+ #define T3P_EF_OFF		0x10u	// on a site entry
++#define T3P_CLASS_PARKED	0x80u	// a disabled site's channel (see above)
+ // Options a lab profile may hold (dm32-t3-lab.py ALLOWED_OPTS less listen-only, which is the header's flag): all-call,
+ // emergency on any talkgroup, monitor (every talkgroup), private calls to the radio, no roaming
+ #define T3P_OPT_ALLCALL		0x0002u
+@@ -72,6 +77,7 @@ typedef struct {
+ 	uint8_t group;		// its site's group, T3P_GROUP_SYSTEM
+ 	bool ctrl;		// a control channel (else traffic)
+ 	bool plan;		// frequencies from the calculated plan
++	bool parked;		// read from a T3P_CLASS_PARKED entry
+ 	uint8_t at;		// its entry (CODEPLUG_KEY_SYS_CHAN + at), T3P_AT_NEW
+ } t3p_chan_t;
+ 
+@@ -190,6 +196,9 @@ bool t3p_decode(const uint8_t *sys, int len, t3p_t *p, bool *tx);
+ // One of the system's entries (e: header and body, len octets) stored at entry at, into p: a channel or a site the
+ // editor holds, or counted in kept. Call in entry order, after t3p_decode
+ void t3p_add_entry(t3p_t *p, uint8_t at, const uint8_t *e, int len);
++// After the entries are read: a parked channel whose site is gone (its system deleted by an image that knows no
++// parked class, then made again) is dropped, its entry removed by the next save
++void t3p_settle(t3p_t *p);
+ // Whether a stored record would let the radio transmit (its header's CODEPLUG_SYS_TX)
+ bool t3p_record_tx(const uint8_t *sys, int len);
+ #endif
+diff --git a/core/ui/ui_svc_t3m.c b/core/ui/ui_svc_t3m.c
+index 1fc420d4..e17d6111 100644
+--- a/core/ui/ui_svc_t3m.c
++++ b/core/ui/ui_svc_t3m.c
+@@ -47,10 +47,11 @@ static int read_rec(uint8_t n)
+ 	return len > (int)sizeof rec ? (int)sizeof rec : len;
+ }
+ 
+-// System n's entries into p, in the radio's order (channels, then sites, then plan rows) by entry number
++// System n's entries into p, in the radio's order (channels, then a disabled site's parked channels, then sites, then
++// plan rows) by entry number
+ static void read_entries(uint8_t n, t3p_t *p)
+ {
+-	static const uint8_t classes[] = { CODEPLUG_ENTRY_CHANNEL, CODEPLUG_ENTRY_SITE, CODEPLUG_ENTRY_PLAN };
++	static const uint8_t classes[] = { CODEPLUG_ENTRY_CHANNEL, T3P_CLASS_PARKED, CODEPLUG_ENTRY_SITE, CODEPLUG_ENTRY_PLAN };
+ 	codeplug_sys_entry_t e;
+ 	for (uint8_t c = 0; c < sizeof classes; c++) {
+ 		int at = -1;
+@@ -86,13 +87,14 @@ bool ui_svc_t3m_read(uint8_t n, t3p_t *p, bool *tx)
+ 		return false;
+ 	}
+ 	read_entries(n, p);
++	t3p_settle(p);
+ 	return true;
+ }
+ 
+ // The keys of system n's entries into keys, at most max; how many
+ static uint8_t entry_keys(uint8_t n, uint16_t *keys, uint8_t max)
+ {
+-	static const uint8_t classes[] = { CODEPLUG_ENTRY_CHANNEL, CODEPLUG_ENTRY_SITE, CODEPLUG_ENTRY_PLAN };
++	static const uint8_t classes[] = { CODEPLUG_ENTRY_CHANNEL, T3P_CLASS_PARKED, CODEPLUG_ENTRY_SITE, CODEPLUG_ENTRY_PLAN };
+ 	codeplug_sys_entry_t e;
+ 	uint8_t body[1];
+ 	uint8_t k = 0;
+diff --git a/tests/host/sim/t3m_sim.c b/tests/host/sim/t3m_sim.c
+index c7571988..d5c3f603 100644
+--- a/tests/host/sim/t3m_sim.c
++++ b/tests/host/sim/t3m_sim.c
+@@ -162,6 +162,45 @@ bool t3m_sim_usable(uint8_t n, uint16_t *lcn, uint32_t *rx_hz)
+ 	return false;
+ }
+ 
++// The Phase 9 image's loader (upstream radio_trunk_cp.c with no site patch: it knows no sites and no parked class):
++// the channels it would read for system n after a rollback, their LCNs into lcns (8), its control channels in *nctrl
++unsigned t3m_sim_phase9(uint8_t n, uint16_t *lcns, uint8_t *nctrl)
++{
++	unsigned k = 0;
++	*nctrl = 0;
++	if (n >= T3P_SYSTEMS || !store[n].used)
++		return 0;
++	for (unsigned i = 0; i < T3M_SIM_ENTRIES && k < T3P_CHANS; i++) {
++		const uint8_t *e = ent[i].b;
++		if (ent[i].len < (int)T3P_ENTRY_LEN || e[0] != n || e[1] != 0)
++			continue;
++		lcns[k++] = (uint16_t)(e[4] | (e[5] << 8));
++		*nctrl += (e[3] & T3P_EF_CONTROL) ? 1u : 0u;
++	}
++	return k;
++}
++
++// The same for this image's loader (radio_trunk_cp.c with the site patch)
++unsigned t3m_sim_phase10(uint8_t n, uint16_t *lcns, uint8_t *nctrl)
++{
++	unsigned k = 0;
++	*nctrl = 0;
++	if (n >= T3P_SYSTEMS || !store[n].used)
++		return 0;
++	uint8_t off = 0;
++	for (unsigned i = 0; i < T3M_SIM_ENTRIES; i++)
++		if (ent[i].len >= 4 && ent[i].b[0] == n && ent[i].b[1] == 1 && (ent[i].b[3] & T3P_EF_OFF) && ent[i].b[2] < 8)
++			off |= (uint8_t)(1u << ent[i].b[2]);
++	for (unsigned i = 0; i < T3M_SIM_ENTRIES && k < T3P_CHANS; i++) {
++		const uint8_t *e = ent[i].b;
++		if (ent[i].len < (int)T3P_ENTRY_LEN || e[0] != n || e[1] != 0 || (e[2] < 8 && (off & (1u << e[2]))))
++			continue;
++		lcns[k++] = (uint16_t)(e[4] | (e[5] << 8));
++		*nctrl += (e[3] & T3P_EF_CONTROL) ? 1u : 0u;
++	}
++	return k;
++}
++
+ static t3p_t slot_p;
+ 
+ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s)
+@@ -180,10 +219,12 @@ bool ui_svc_t3m_read(uint8_t n, t3p_t *p, bool *tx)
+ {
+ 	if (n >= T3P_SYSTEMS || !store[n].used || !t3p_decode(store[n].sys, store[n].len, p, tx))
+ 		return false;
+-	for (uint8_t cls = 0; cls < 3; cls++)
++	static const uint8_t classes[] = { 0, T3P_CLASS_PARKED, 1, 2 };	// ui_svc_t3m.c read_entries' order
++	for (uint8_t c = 0; c < sizeof classes; c++)
+ 		for (unsigned i = 0; i < T3M_SIM_ENTRIES; i++)
+-			if (ent[i].len >= 4 && ent[i].b[0] == n && ent[i].b[1] == cls)
++			if (ent[i].len >= 4 && ent[i].b[0] == n && ent[i].b[1] == classes[c])
+ 				t3p_add_entry(p, (uint8_t)i, ent[i].b, ent[i].len);
++	t3p_settle(p);
+ 	return true;
+ }
+ 
+diff --git a/tests/host/sim/t3m_sim.h b/tests/host/sim/t3m_sim.h
+index 527e2ca5..c462d0e8 100644
+--- a/tests/host/sim/t3m_sim.h
++++ b/tests/host/sim/t3m_sim.h
+@@ -37,4 +37,8 @@ void t3m_sim_entry_put(uint8_t at, const uint8_t *e, int len);
+ // What the radio's loader would take (radio_trunk_cp.c): whether system n is usable, and its first control channel's
+ // LCN and RX
+ bool t3m_sim_usable(uint8_t n, uint16_t *lcn, uint32_t *rx_hz);
++// The channels each image's loader reads for system n: this one (sites, parked class) and the Phase 9 image's after a
++// rollback (neither); their count, LCNs into lcns (T3P_CHANS), control channels in *nctrl
++unsigned t3m_sim_phase10(uint8_t n, uint16_t *lcns, uint8_t *nctrl);
++unsigned t3m_sim_phase9(uint8_t n, uint16_t *lcns, uint8_t *nctrl);
+ #endif
+diff --git a/tests/host/t3mgrTest.c b/tests/host/t3mgrTest.c
+index ffed61df..79e9d088 100644
+--- a/tests/host/t3mgrTest.c
++++ b/tests/host/t3mgrTest.c
+@@ -130,6 +130,40 @@ static void sites2(void)
+ 	p.chan[2] = chan(2, 451012500u, 0, false, 0);
+ 	t3m_sim_put(0, &p, false);
+ }
++// Two enabled sites with their own LCNs: a site can be disabled without a conflict
++static void sites2_on(void)
++{
++	sites2();
++	t3p_t p;
++	bool tx;
++	ui_svc_t3m_read(0, &p, &tx);
++	p.site[1].off = false;
++	p.chan[1].lcn = 5;
++	t3m_sim_put(0, &p, false);
++}
++// sites2 as a PC tool of Phase 10's first build wrote it: the disabled site's channel a plain channel entry
++static void sites2_legacy(void)
++{
++	sites2();
++	for (uint8_t at = 0; at < 8; at++) {
++		int len;
++		const uint8_t *e = t3m_sim_entry(at, &len);
++		if (e != NULL && len >= (int)T3P_ENTRY_LEN && e[1] == T3P_CLASS_PARKED) {
++			uint8_t b[T3P_ENTRY_LEN];
++			memcpy(b, e, sizeof b);
++			b[1] = 0;
++			t3m_sim_entry_put(at, b, len);
++		}
++	}
++}
++// A parked channel left by a system an older image deleted: its group names no site of the profile now in the slot
++static void orphan_parked(void)
++{
++	one();
++	const uint8_t e[T3P_ENTRY_LEN] = { 0, T3P_CLASS_PARKED, 5, T3P_EF_CONTROL, 9, 0, 0x20, 0xA1, 0xE5, 0x1A, 0, 0, 0, 0,
++					   T3P_CC_SYSTEM };
++	t3m_sim_entry_put(200, e, sizeof e);
++}
+ static void listening(void)
+ {
+ 	one();
+@@ -270,6 +304,63 @@ static bool south_usable_only(void)
+ 	uint32_t rx;
+ 	return t3m_sim_usable(0, &lcn, &rx) && rx == 451000000u;	// the disabled site's control channel is skipped
+ }
++// After a rollback the Phase 9 image's loader reads exactly what this image's does, and none of a disabled site
++static bool same_after_rollback(uint8_t n, unsigned want, uint8_t want_ctrl)
++{
++	uint16_t a[T3P_CHANS], b[T3P_CHANS];
++	uint8_t ca, cb;
++	unsigned na = t3m_sim_phase10(n, a, &ca), nb = t3m_sim_phase9(n, b, &cb);
++	return na == want && ca == want_ctrl && na == nb && ca == cb && memcmp(a, b, na * sizeof a[0]) == 0;
++}
++static unsigned class_count(uint8_t n, uint8_t cls)
++{
++	unsigned k = 0;
++	for (unsigned at = 0; at < T3M_SIM_ENTRIES; at++) {
++		int len;
++		const uint8_t *e = t3m_sim_entry((uint8_t)at, &len);
++		k += e != NULL && len >= 4 && e[0] == n && e[1] == cls ? 1u : 0u;
++	}
++	return k;
++}
++static bool parked_on_store(void)
++{
++	return class_count(0, T3P_CLASS_PARKED) == 1 && class_count(0, 0) == 2 && same_after_rollback(0, 2, 1);
++}
++static bool parked_when_disabled(void)
++{
++	return t3m_sim.saves == 1 && read0(0) && got.site[1].off && class_count(0, T3P_CLASS_PARKED) == 1 &&
++	       class_count(0, 0) == 2 && same_after_rollback(0, 2, 1) && got.nchan == 3;
++}
++static bool unparked_when_enabled(void)
++{
++	int len;
++	const uint8_t *e = t3m_sim_entry(1, &len);	// SOUTH's channel keeps its entry number
++	return t3m_sim.saves == 1 && class_count(0, T3P_CLASS_PARKED) == 0 && class_count(0, 0) == 3 && e != NULL &&
++	       e[1] == 0 && e[2] == 1;
++}
++static bool legacy_hazard_then_parked(void)
++{
++	return t3m_sim.saves == 1 && class_count(0, T3P_CLASS_PARKED) == 1 && same_after_rollback(0, 2, 1);
++}
++static bool legacy_hazard_seen(void)
++{
++	uint16_t l[T3P_CHANS];
++	uint8_t c9, c10;
++	// before any save from the radio: Phase 9 would read the disabled site's control channel; this image does not
++	return t3m_sim_phase9(0, l, &c9) == 3 && c9 == 2 && t3m_sim_phase10(0, l, &c10) == 2 && c10 == 1;
++}
++static bool orphan_dropped(void)
++{
++	int len;
++	t3m_sim_entry(200, &len);
++	return t3m_sim.saves == 1 && read0(0) && got.nchan == 1 && len < 0;
++}
++static bool draft_dead_after_rollback(void)
++{
++	uint16_t l[T3P_CHANS];
++	uint8_t c;
++	return t3m_sim_phase9(0, l, &c) >= 1 && c == 0;	// stored, but no control channel: Phase 9 never starts it
++}
+ static bool site_deleted(void) { return t3m_sim.saves == 1 && read0(0) && got.nsite == 1; }
+ static bool pc_kept(void)
+ {
+@@ -403,6 +494,21 @@ static const flow_t flows[] = {
+ 	  "up ok", "toast=Saved", site_deleted, NULL },
+ 	{ "Channel: its site picked", sites2, EDIT1 TO_CHANS "ok down down ok " D6, "screen=t3-chan focus=Site shows=NORTH",
+ 	  NULL, NULL },
++	// Rollback safety (research/29a): a disabled site's channels are parked, so the Phase 9 image never reads them
++	{ "Rollback: a disabled site's channels are parked", sites2, SYSTEMS, "screen=t3-systems", parked_on_store, NULL },
++	{ "Rollback: disabling a site parks its channels", sites2_on,
++	  EDIT1 TO_SITES "ok down ok " D2 "ok " D2 "ok back " U8 "up ok", "screen=t3-systems toast=Saved", parked_when_disabled,
++	  NULL },
++	{ "Rollback: enabling a site writes its channels back in place", sites2,
++	  EDIT1 TO_SITES "ok down ok " D2 "ok " D2 "ok back " U8 "up ok", "screen=t3-systems", unparked_when_enabled, NULL },
++	{ "Rollback: an unparked disabled site's channel is seen", sites2_legacy, SYSTEMS, "screen=t3-systems",
++	  legacy_hazard_seen, NULL },
++	{ "Rollback: a save from the radio parks it", sites2_legacy, EDIT1 "up ok", "screen=t3-systems toast=Saved",
++	  legacy_hazard_then_parked, NULL },
++	{ "Rollback: an orphan parked channel is dropped by the save", orphan_parked, EDIT1 "up ok",
++	  "screen=t3-systems toast=Saved", orphan_dropped, NULL },
++	{ "Rollback: a draft has no control channel for Phase 9", draft, SYSTEMS, "screen=t3-systems",
++	  draft_dead_after_rollback, NULL },
+ 	// What a PC tool wrote survives a save from the radio
+ 	{ "PC profile: a save keeps its other entries, tail, sites and hidden fields", pc,
+ 	  EDIT1 TO_CC "7 ok " SAVE_FROM_CC, "screen=t3-systems toast=Saved_(+1", pc_kept, NULL },
+@@ -787,6 +893,37 @@ static void checks(void)
+ 		result(neu[1] == 0 && neu[T3P_SYS_HDR + 8] != 0x77 && neu[T3P_SYS_HDR + 20] == 0xA0,
+ 		       "t3p_keep keeps hidden fields, never the flags");
+ 	}
++	// A disabled site's channels encode as the parked class, an enabled one's and the system's as plain channels; both
++	// read back as channels, and a parked one whose site is gone is dropped
++	{
++		uint8_t e[T3P_ENTRY_LEN];
++		t3p_default(&p, 0);
++		p.nsite = 2;
++		p.site[0] = (t3p_site_t){ .name = "A", .id = 1, .group = 0, .at = T3P_AT_NEW };
++		p.site[1] = (t3p_site_t){ .name = "B", .id = 2, .group = 1, .off = true, .at = T3P_AT_NEW };
++		p.chan[0].group = 0;
++		p.nchan = 3;
++		p.chan[1] = p.chan[0];
++		p.chan[1].group = 1;
++		p.chan[2] = p.chan[0];
++		p.chan[2].group = T3P_GROUP_SYSTEM;
++		bool ok = true;
++		t3p_encode_chan(&p, 0, 0, true, e);
++		ok = ok && e[1] == 0;
++		t3p_encode_chan(&p, 1, 0, true, e);
++		ok = ok && e[1] == T3P_CLASS_PARKED && e[2] == 1 && (e[3] & T3P_EF_CONTROL) != 0;
++		t3p_t r;
++		t3p_default(&r, 0);
++		r.nchan = 0;
++		r.nsite = 0;
++		t3p_add_entry(&r, 7, e, sizeof e);
++		ok = ok && r.nchan == 1 && r.chan[0].parked && r.chan[0].at == 7;
++		t3p_settle(&r);					// no site 1 here: dropped, its entry to remove
++		ok = ok && r.nchan == 0 && r.ngone == 1 && r.gone[0] == 7;
++		t3p_encode_chan(&p, 2, 0, true, e);
++		ok = ok && e[1] == 0;
++		result(ok, "a disabled site's channel encodes parked (class 0x80); an orphan parked one is dropped");
++	}
+ 	// Memory: what the editor holds (twice, static) and a save writes in one batch
+ 	{
+ 		char what[96];
+@@ -877,7 +1014,7 @@ int main(int argc, char **argv)
+ 	if (argc > 3 && strcmp(argv[1], "--run") == 0) {	// --run SETUP KEYS: one script, then the screen's texts
+ 		static const struct { const char *n; void (*f)(void); } st[] = {
+ 			{ "none", none }, { "one", one }, { "two", two }, { "tx", tx_record }, { "listening", listening },
+-			{ "draft", draft }, { "table", table_only }, { "sites2", sites2 }, { "full", full_table }, { "pc", pc },
++			{ "draft", draft }, { "table", table_only }, { "sites2", sites2 }, { "sites2on", sites2_on }, { "legacy", sites2_legacy }, { "full", full_table }, { "pc", pc },
+ 		};
+ 		sim_reset(sim_geom_find(runs[0].geom), runs[0].map);
+ 		t3m_sim_reset();
+-- 
+2.43.0
+

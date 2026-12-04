@@ -22,16 +22,19 @@ Checks (any FAIL: nothing is written):
      a codec slot whose code and tables have CODEC_MANIFEST.txt's SHA-256 values;
   3. the update image passes tools/dm32-codec-check.py against the Phase 10 image (application byte-identical, 0xFF
      padding, slot header, bounds, CRC, relocations, tag 49);
-  4. layout: the Phase 10 application ends below the codec slot with no shared sector; keep-from is the slot;
+  4. layout: the Phase 10 application ends below the codec slot with no shared sector; keep-from is the end of the
+     update window, the sector after the larger of the two applications (0x7A000: 110 sectors from 0xC000), so the
+     write front end refuses, before the first write, any change to the empty sectors above it or to the codec slot;
   5. expected_sysmgr_progmem.bin is the backup's bootloader + the installed image (the radio now);
   6. after the update: bootloader identical, the slot identical, only application sectors changed.
 Rehearsals with upstream's real stubtool.Radio on its FakeRadio, through tools/dm32-stubtool.py, with a random data
 flash (calibration page marked) that must come out unchanged:
-  a. the update (--keep-from 0xE8000) over the radio now -> exactly expected_p10_progmem.bin;
+  a. the update (--keep-from 0x7A000) over the radio now -> exactly expected_p10_progmem.bin;
   b. the update interrupted half-way -> bootloader and slot intact; the same update again completes it;
   c. the update interrupted, then the rollback instead -> exactly the radio now;
-  d. refused before any write: over a radio without the codec slot, over the stock flash;
-  e. the rollback (the installed image, --keep-from 0xE8000) from the updated state -> exactly the radio now;
+  d. refused before any write: over a radio without the codec slot, over the stock flash, over a radio with data in
+     the empty sectors between the application and the slot;
+  e. the rollback (the installed image, --keep-from 0x7A000) from the updated state -> exactly the radio now;
   f. the rollback interrupted, then run again -> exactly the radio now;
   g. return to stock (app_from_dump.bin) from the updated state -> exactly the backup;
   h. (with the optional files) the older fallback, the codec baseline, from the updated state -> exactly
@@ -121,8 +124,14 @@ def check(backup, now, app_from_dump, installed, p10, uman, sman, cman, lay, out
     res(last <= CODEC_SLOT, "layout: application 0x%X..0x%X (sectors to 0x%X), codec slot from 0x%X: no shared sector, "
         "%d bytes (%d sectors) between them" % (APP_START, app_end, last, CODEC_SLOT, CODEC_SLOT - app_end,
                                                (CODEC_SLOT - last) // SECTOR))
-    res(int(uman.get("keep-from", "0"), 0) == CODEC_SLOT,
-        "SYSMGR_UPDATE_MANIFEST.txt keep-from is the codec slot 0x%X" % CODEC_SLOT)
+    window = APP_START + max(sectors(len(p10)), sectors(p9_len))
+    res(int(uman.get("keep-from", "0"), 0) == window <= CODEC_SLOT,
+        "SYSMGR_UPDATE_MANIFEST.txt keep-from %s is the end of the update window 0x%X (%d sectors from 0x%X; the "
+        "empty sectors above it and the codec slot are never written)"
+        % (uman.get("keep-from"), window, (window - APP_START) // SECTOR, APP_START))
+    res(int(uman.get("update-sectors-max", "0")) == (window - APP_START) // SECTOR,
+        "SYSMGR_UPDATE_MANIFEST.txt update-sectors-max %s is the window's %d sectors"
+        % (uman.get("update-sectors-max"), (window - APP_START) // SECTOR))
     res(len(now) == sp.PROGMEM_SIZE and now[:APP_START] == backup[:APP_START]
         and now[APP_START:APP_START + len(installed)] == installed,
         "expected_sysmgr_progmem.bin (the radio now) is the backup's bootloader + the installed image")
@@ -131,7 +140,7 @@ def check(backup, now, app_from_dump, installed, p10, uman, sman, cman, lay, out
     diff = changed(now, after)
     res(after[:APP_START] == backup[:APP_START] and after[CODEC_SLOT:] == now[CODEC_SLOT:],
         "expected_p10_progmem.bin: bootloader 0x0000..0xBFFF and 0x%X..0x100000 identical to the radio now" % CODEC_SLOT)
-    res(bool(diff) and all(APP_START <= a < max(last, APP_START + sectors(p9_len)) for a in diff),
+    res(bool(diff) and all(APP_START <= a < window for a in diff) and after[window:] == now[window:],
         "the update changes %d application sector(s), 0x%X..0x%X, and nothing else"
         % (len(diff), min(diff or [0]), max(diff or [0]) + SECTOR))
     return fails, {"update": upd, OUT_EXPECTED: after, "diff": diff}
@@ -194,7 +203,10 @@ def rehearse(st, w, backup, now, installed, app_from_dump, files, keep_from, fal
 
     no_slot = bytearray(now)
     no_slot[CODEC_SLOT:] = b"\xff" * (sp.PROGMEM_SIZE - CODEC_SLOT)
-    for name, flash in (("a radio without the codec slot", bytes(no_slot)), ("the stock flash", backup)):
+    gap = bytearray(now)
+    gap[keep_from + 0x8000:keep_from + 0x8004] = b"\0\0\0\0"
+    for name, flash in (("a radio without the codec slot", bytes(no_slot)), ("the stock flash", backup),
+                        ("a radio with data in the empty sectors above 0x%X" % keep_from, bytes(gap))):
         fake, state, err = run(flash, upd, keep_from)
         res(err is not None and "keep-from" in err and not state.started and fake.images["progmem"] == bytes(flash),
             "rehearsal d: the update over %s is refused before any write (%s)" % (name, (err or "accepted!")[:110]))
@@ -281,7 +293,7 @@ def main(argv=None):
     if fallback and sha(fallback[0]) != cman.get("codec-image-sha256"):
         print("[FAIL] rfoundry_dm32_rx-only-lab_codec.bin is not CODEC_MANIFEST.txt's codec image")
         return 1
-    keep_from = int(uman.get("keep-from", "0xE8000"), 0)
+    keep_from = int(uman.get("keep-from", "0"), 0)
     lines = []
 
     def out(s):
@@ -305,6 +317,8 @@ def main(argv=None):
     out("p10-codec-image-sha256: %s" % sha(files["update"]))
     out("rollback-image-sha256: %s" % sha(data["installed"]))
     out("update-sectors: %d (0x%X..0x%X)" % (len(files["diff"]), min(files["diff"]), max(files["diff"]) + SECTOR))
+    out("keep-from: 0x%X (update window 0x%X..0x%X, %d sectors at most)" % (keep_from, APP_START, keep_from,
+                                                                          (keep_from - APP_START) // SECTOR))
     out("RESULT: sysmgr Phase 10 update ready (offline)")
     with open(os.path.join(a.out, "PREP-SYSMGR-P10.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")

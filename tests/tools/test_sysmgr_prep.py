@@ -246,8 +246,11 @@ class SysmgrPrep(unittest.TestCase):
         self.assertEqual(uman["older-fallback-codec-image-sha256"], cman["codec-image-sha256"])
         self.assertEqual(uman["baseline-merged-sha256"],
                          "af98e84331065369982bf93d9dc2cf8bb7840b61745340d26c105302a9716b9e")
-        self.assertEqual(int(uman["keep-from"], 0), 0xE8000)
-        self.assertLessEqual(0xC000 + sp.sectors(int(uman["image-size"])), 0xE8000)
+        win = 0xC000 + max(sp.sectors(int(uman["image-size"])), sp.sectors(int(sman["image-size"])))
+        self.assertEqual(int(uman["keep-from"], 0), win)              # the update window: 110 sectors, no more
+        self.assertEqual(win, 0x7A000)
+        self.assertEqual(int(uman["update-sectors-max"]), (win - 0xC000) // 0x1000)
+        self.assertEqual(int(uman["codec-slot"], 0), 0xE8000)
         self.assertNotEqual(uman["image-sha256"], sman["image-sha256"])
         p = os.path.join(V, "rx-only-sysmgr", "rfoundry_dm32.bin")
         if os.path.exists(p):

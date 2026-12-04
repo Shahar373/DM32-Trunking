@@ -4,14 +4,16 @@
 running them on Windows. Each script: ASCII; braces, brackets and parentheses balanced outside strings and comments;
 every Dm32 function it calls defined in the kit; every $p.<Name> it reads set by Get-Dm32Paths / Get-Dm32InstallPaths;
 every script it calls by path present; the codec route's write builders use --keep-below from CODEC_MANIFEST.txt; the
-System Manager route's (sysmgr-kit) use --keep-from 0xE8000 from SYSMGR_MANIFEST.txt and write the right image."""
+System Manager route's (sysmgr-kit) use --keep-from 0xE8000 from SYSMGR_MANIFEST.txt and write the right image; the
+Phase 10 update kit's (sysmgr-update-kit) use --keep-from 0x7A000 from SYSMGR_UPDATE_MANIFEST.txt, the update image
+for the update and af98e843 for the rollback, and only its guard names them."""
 import glob
 import os
 import re
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-KITS = [os.path.join(ROOT, "hardware", k) for k in ("windows-kit", "install-kit", "sysmgr-kit")]
+KITS = [os.path.join(ROOT, "hardware", k) for k in ("windows-kit", "install-kit", "sysmgr-kit", "sysmgr-update-kit")]
 SCRIPTS = sorted(f for k in KITS for f in glob.glob(os.path.join(k, "*.ps1")))
 
 
@@ -65,7 +67,7 @@ def path_props():
         src = read(f)
         props |= set(re.findall(r"^\s*(\w+)\s*=\s*Join-Path", src, flags=re.M))
         props |= set(re.findall(r"-NotePropertyName\s+(\w+)", src))
-    return props | {"Root"}
+    return props | {"Root", "PSObject"}
 
 
 class PsKit(unittest.TestCase):
@@ -100,7 +102,7 @@ class PsKit(unittest.TestCase):
     def test_path_properties(self):
         props = path_props()
         for f in SCRIPTS:
-            if not re.search(r"\$p = Get-Dm32(Install|Sysmgr)?Paths", read(f)):
+            if not re.search(r"\$p = Get-Dm32(Install|Sysmgr|Update)?Paths", read(f)):
                 continue            # $p is something else there (Find-Dm32Port.ps1: a port)
             for name in set(re.findall(r"\$p\.(\w+)", read(f))):
                 self.assertIn(name, props, "%s reads $p.%s, set by no paths function" % (os.path.basename(f), name))
@@ -161,6 +163,44 @@ class PsKit(unittest.TestCase):
         merge = read(os.path.join(kit, "New-Dm32SysmgrCodecImage.ps1"))
         self.assertIn("$Dm32StockNrf049Sha256", merge)
         self.assertIn("'--stock', $p.StockFile, '--board', 'dm32', '--image', $p.SysmgrImage, '-o', $m", merge)
+
+
+    def test_update_builders(self):
+        kit = os.path.join(ROOT, "hardware", "sysmgr-update-kit")
+        src = read(os.path.join(kit, "Dm32SysmgrUpdate.ps1"))
+        for fn, image in (("Get-Dm32P10UpdateArgs", "$p.P10CodecImage"), ("Get-Dm32P10RollbackArgs", "$p.SysmgrCodecImage")):
+            body = src[src.index("function " + fn):]
+            body = body[:body.index("\n}\n")]
+            self.assertIn("'--write-app', %s," % image, body)
+            self.assertIn("'--keep-from', $keep", body)
+            self.assertIn("Get-Dm32P10KeepFrom $p", body)
+            self.assertIn("Assert-Dm32InstallArgs", body)
+        keep = src[src.index("function Get-Dm32P10KeepFrom"):]
+        self.assertIn("'0x7A000'", keep[:keep.index("\n}\n")])
+        man = read(os.path.join(ROOT, "hardware", "sysmgr-kit", "SYSMGR_UPDATE_MANIFEST.txt"))
+        self.assertRegex(man, r"(?m)^keep-from: 0x7A000$")
+        self.assertRegex(man, r"(?m)^update-sectors-max: 110$")
+        self.assertRegex(man, r"(?m)^baseline-merged-sha256: af98e84331065369982bf93d9dc2cf8bb7840b61745340d26c105302a9716b9e$")
+        self.assertRegex(man, r"(?m)^baseline-firmware-git: 4dd4e9d4$")
+        # the rollback target is the installed Phase 9 image's path, under C:\dm32\fw
+        self.assertIn("(Join-Path $fw 'rfoundry_dm32_rx-only-sysmgr_codec.bin')",
+                      read(os.path.join(ROOT, "hardware", "sysmgr-kit", "Dm32Sysmgr.ps1")))
+        inst = read(os.path.join(kit, "Install-Dm32P10Image.ps1"))
+        self.assertIn("Get-Dm32P10UpdateArgs $p $Port", inst)
+        self.assertIn("Test-Dm32P10Approval", inst)
+        self.assertNotIn("RollbackArgs", inst)
+        self.assertIn('"WRITE $sha8"', inst)
+        rb = read(os.path.join(kit, "Restore-Dm32SysmgrBaseline.ps1"))
+        self.assertIn("Get-Dm32P10RollbackArgs $p $Port", rb)
+        self.assertNotIn("UpdateArgs", rb)
+        self.assertIn('"ROLLBACK $sha8"', rb)
+        self.assertIn("Test-Dm32ProfileCompat", rb)
+        for n in ("New-Dm32P10Image.ps1", "Test-Dm32P10Ready.ps1", "Test-Dm32P10Progmem.ps1", "Test-Dm32P10Runtime.ps1",
+                  "Export-Dm32Profiles.ps1", "New-Dm32ApprovalFile.ps1"):
+            code = strip_code(read(os.path.join(kit, n)))
+            self.assertNotIn("Invoke-Dm32Write", code, n)
+            self.assertNotIn("UpdateArgs", code, n)
+            self.assertNotIn("RollbackArgs", code, n)
 
 
 if __name__ == "__main__":
