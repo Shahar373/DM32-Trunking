@@ -1,9 +1,22 @@
-# Next steps (updated 2026-12-03, phase 8: offline System Manager work; the installed image is unchanged)
+# Next steps (updated 2026-12-04, phase 9: the System Manager upgrade kit is prepared offline; the installed image is unchanged)
 
 Where things stand (owner-reported, logs private): the tools, both backups, their offline checks, the stock file and
 the restore dry run all PASS (GO_NO_GO.md status table). **Nothing has been written to the radio.** The next work is
 the no-write stage 0 of [../FIRST_HARDWARE_EXPERIMENT.md](../FIRST_HARDWARE_EXPERIMENT.md), then the remaining
 decisions. **Nothing from `C:\dm32\backup`, `C:\dm32\fw` or the logs goes into any Git repository.**
+
+## Phase 9 (prepared offline; no flash without a new approval)
+
+Phase 9 prepared the upgrade from the installed codec image to the RX-only System Manager image with the same codec
+([../sysmgr-kit/README.md](../sysmgr-kit/README.md), Hebrew guide
+[../sysmgr-kit/INSTALL_GUIDE_HE.md](../sysmgr-kit/INSTALL_GUIDE_HE.md), research/28). **Keep running the installed
+codec image.** Offline steps the owner can do now, with no radio:
+
+1. Copy `rfoundry_dm32_rx-only-sysmgr.bin` from the package to `C:\dm32\fw` and check its SHA-256 (`bbcce04a…`).
+2. `.\New-Dm32SysmgrCodecImage.ps1`, then `.\Test-Dm32SysmgrReady.ps1` (everything but the approval should PASS).
+
+The upgrade itself stays blocked: its approval needs the external RF measurement (step 2 below, **NOT RUN**) and a PASS
+codec run-time check of the installed image. The Phase 8 notes below still hold.
 
 ## Phase 8 (offline, nothing to do on the radio)
 

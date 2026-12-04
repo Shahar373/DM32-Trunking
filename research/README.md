@@ -28,6 +28,7 @@
 | [25_MEMORY_PERFORMANCE_REVIEW.md](25_MEMORY_PERFORMANCE_REVIEW.md) | memory and performance with the codec (2,120 B audio stack, heap and watchdog unchanged) and the headroom |
 | [26_CAPACITY_MAX_MODES_AND_INTEROP.md](26_CAPACITY_MAX_MODES_AND_INTEROP.md) | Capacity Max Open System vs Advantage Mode from public sources; requirements CMX-R11..R15; the interop scenarios; Phase 8 gap review (§9) |
 | [27_PHASE8_TRUNKING_SYSTEM_MANAGER.md](27_PHASE8_TRUNKING_SYSTEM_MANAGER.md) | Phase 8: the soak miss, the end-to-end receive path, the replay converter, the System Manager on the radio (how it works), memory budget, what remains unverified |
+| [28_PHASE9_INTEGRATED_SYSMGR_CODEC.md](28_PHASE9_INTEGRATED_SYSMGR_CODEC.md) | Phase 9: the integrated System Manager + codec image, layout and no overlap, owner-side codec merge, upgrade and rollback design (`--keep-from`), offline rehearsals, the editor's plan/table assessment, voice LC over the simulated air, memory, what remains unverified |
 
 | Folder | Holds | In Git |
 |---|---|---|

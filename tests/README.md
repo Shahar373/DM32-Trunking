@@ -10,7 +10,7 @@
 | P1: independent ETSI vectors against the engine's PDU code | [`../simulation/vectors/`](../simulation/vectors/README.md) | `make sim` |
 | P2: synthetic Tier III sites: upstream's replay test, 13 scenarios against ground truth | [`../simulation/`](../simulation/README.md) | `make sim` |
 | P2: 24 simulated hours, every impairment, ASan + UBSan | the same | `make sim-soak` |
-| P3: the Tier III receive path through the radio core and simulated modem, lab and default builds, end to end per call: camp on the TSCC, retune, voice frames to the vocoder, return | [`simcore/`](simcore/) on the patched overlay | `make test-simcore` |
+| P3: the Tier III receive path through the radio core and simulated modem, lab and default builds, end to end per call: camp on the TSCC, retune, the voice LC heard on air (header, embedded, terminator), voice frames to the vocoder, return | [`simcore/`](simcore/) on the patched overlay | `make test-simcore` |
 | On-radio System Manager (`rx-only-sysmgr` overlay): its five screens in upstream's UI simulator (81 checks), `t3p_check`, the records byte-identical to `dm32-t3-records.py`, the RX-only tests and upstream's suite on that tree | [`sysmgr/`](sysmgr/) | `make test-sysmgr` |
 | Offline backup verifier: NRF-049 codec window, exactly one calibration page, `cal_page.bin` in the sums (synthetic files) | [`tools/`](tools/) | `make test-tools` |
 | Read-only data-flash probe: only read opcodes reach the stub, protection/SFDP/calibration-scan verdicts, and a run through upstream's real `stubtool.Radio` with no write op sent | [`tools/test_flash_probe.py`](tools/test_flash_probe.py) | `make test-tools` |

@@ -5,7 +5,7 @@ UP := upstream/RadioFoundry
 # A receive-only Tier III build: upstream's switch for a listen-only trunking receiver
 RX_ONLY := CONFIG_DMR_TRUNK_TX=n
 
-.PHONY: help bootstrap env check test test-all test-tier2 test-rxonly test-simcore test-sysmgr test-tools install-package sim sim-soak upstream-config upstream-fw-check upstream-fw-repro fw-variants fw-variants-repro fw-sweep toolchain docker-build docker-test docker-shell
+.PHONY: help bootstrap env check test test-all test-tier2 test-rxonly test-simcore test-sysmgr test-tools install-package sysmgr-package sim sim-soak upstream-config upstream-fw-check upstream-fw-repro fw-variants fw-variants-repro fw-sweep toolchain docker-build docker-test docker-shell
 
 help:
 	@echo "make bootstrap         fetch the pinned RadioFoundry submodule"
@@ -17,6 +17,7 @@ help:
 	@echo "make test-rxonly       the lab RX-only image's transmit-attempt tests, patched tree (research/09)"
 	@echo "make test-tools         unit tests of the offline tools: backup verifier, flash probe, cal decoder, install prep, stubtool front end, Tier III lab, watcher and records, codec check and install prep, PowerShell kit static checks, codec run-time and RF verdicts, baseline lock, offline System Manager, interop traceability, replay converter, on-radio System Manager records"
 	@echo "make install-package    zip the reproducible lab RX-only image for the Windows install kit (after fw-variants-repro)"
+	@echo "make sysmgr-package     zip the RX-only System Manager image for hardware/sysmgr-kit, layout check (after fw-variants-repro)"
 	@echo "make test-simcore      the Tier III receive path through the radio core end to end (camp, retune, voice, return), lab and default builds (research/12, 27)"
 	@echo "make test-sysmgr       the on-radio System Manager overlay: its screens, records, the RX-only tests, upstream's suite (research/27)"
 	@echo "make sim               ETSI vectors, upstream's replay test and the scenario suite (research/11, 12)"
@@ -70,6 +71,8 @@ fw-variants-repro:
 	tools/fw-variants.sh --repro
 install-package:
 	tools/make-install-package.sh
+sysmgr-package:
+	tools/make-sysmgr-package.sh
 fw-sweep:
 	tools/fw-sweep.sh
 toolchain:
