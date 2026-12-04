@@ -1,0 +1,19 @@
+{
+ "format": "dm32-t3-profile/1",
+ "comment": "SYNTHETIC lab profile: made-up identity and frequencies, not a real system",
+ "system": 0,
+ "name": "LAB CALC",
+ "own_id": 0,
+ "model": "small",
+ "net": 21,
+ "category": "A",
+ "cc": 5,
+ "options": ["monitor", "private"],
+ "plan": {"base_tx_mhz": "455.00000", "first_lcn": 1, "spacing_hz": 12500, "split_mhz": "5.00000", "tx_below_rx": false},
+ "sites": [],
+ "channels": [
+  {"lcn": 1, "role": "control", "from_plan": true},
+  {"lcn": 2, "role": "traffic", "from_plan": true},
+  {"lcn": 3, "role": "traffic", "from_plan": true}
+ ]
+}

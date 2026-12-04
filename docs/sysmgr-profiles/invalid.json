@@ -1,0 +1,16 @@
+{
+ "format": "dm32-t3-profile/1",
+ "comment": "SYNTHETIC, deliberately NOT VALID: a duplicate LCN, an RX outside the bands, a bad colour code",
+ "system": 4,
+ "name": "LAB BAD",
+ "model": "small",
+ "net": 25,
+ "category": "A",
+ "cc": 16,
+ "plan": null,
+ "channels": [
+  {"lcn": 7, "rx_mhz": "451.40000", "role": "control"},
+  {"lcn": 7, "rx_mhz": "451.41250", "role": "traffic"},
+  {"lcn": 8, "rx_mhz": "200.00000", "role": "traffic"}
+ ]
+}

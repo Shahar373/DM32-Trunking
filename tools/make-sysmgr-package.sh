@@ -5,15 +5,28 @@
 # manifest, the layout check against the installed lab image, the no-RF check, the stack check and SHA256SUMS, as
 # build/install-package/dm32-rx-only-sysmgr-<sha8>.zip. No codec, no stock bytes: the owner merges the codec on their
 # own PC (New-Dm32SysmgrCodecImage.ps1). Nothing here talks to a radio.
-#   tools/make-sysmgr-package.sh [--check]
+#   tools/make-sysmgr-package.sh [--update] [--check]
 # Needs build/fw-variants/rx-only-lab and rx-only-sysmgr from `make fw-variants-repro`, and csky-elf-nm on PATH for the
 # layout check. The image's SHA-256 must equal hardware/sysmgr-kit/SYSMGR_MANIFEST.txt; --check only checks.
+# --update: the Phase 10 update image instead (SYSMGR_UPDATE_MANIFEST.txt, research/29), packed as
+# dm32-rx-only-sysmgr-p10-<sha8>.zip with tools/dm32-sysmgr-update-prep.py's inputs named in the manifest.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 V=$ROOT/build/fw-variants
 B=$V/rx-only-sysmgr
 L=$V/rx-only-lab
 MAN=$ROOT/hardware/sysmgr-kit/SYSMGR_MANIFEST.txt
+LABKEY=baseline-app-sha256
+PFX=dm32-rx-only-sysmgr
+OUTIMG=rfoundry_dm32_rx-only-sysmgr.bin
+if [ "${1:-}" = --update ]; then
+	shift
+	MAN=$ROOT/hardware/sysmgr-kit/SYSMGR_UPDATE_MANIFEST.txt
+	LABKEY=lab-app-sha256
+	PFX=dm32-rx-only-sysmgr-p10
+	OUTIMG=rfoundry_dm32_rx-only-sysmgr-p10.bin
+fi
+MN=$(basename "$MAN")
 IMG=$B/rfoundry_dm32.bin
 die() { echo "make-sysmgr-package: $*" >&2; exit 1; }
 [ -f "$IMG" ] || { echo "make-sysmgr-package: no $IMG (make fw-variants-repro)" >&2; exit 3; }
@@ -23,11 +36,11 @@ grep -q "^rx-only-sysmgr rfoundry_dm32.bin: identical $sha\$" "$V/repro.txt" || 
 grep -q '^check-no-rf: PASS' "$B/no-rf-check.txt" || die "no-RF check did not pass"
 [ "$(tr -d ' \n\r' < "$B/warnings.txt")" = 0 ] || die "the build has warnings ($B/warnings.txt)"
 want=$(sed -n 's/^image-sha256: *//p' "$MAN")
-[ "$sha" = "$want" ] || die "image $sha differs from SYSMGR_MANIFEST.txt $want"
+[ "$sha" = "$want" ] || die "image $sha differs from $MN $want"
 size=$(wc -c < "$IMG" | tr -d ' ')
-[ "$size" = "$(sed -n 's/^image-size: *//p' "$MAN")" ] || die "image size $size differs from SYSMGR_MANIFEST.txt"
+[ "$size" = "$(sed -n 's/^image-size: *//p' "$MAN")" ] || die "image size $size differs from $MN"
 lab=$(sha256sum "$L/rfoundry_dm32.bin" | cut -d' ' -f1)
-[ "$lab" = "$(sed -n 's/^baseline-app-sha256: *//p' "$MAN")" ] || die "the lab image built here is not the installed baseline"
+[ "$lab" = "$(sed -n "s/^$LABKEY: *//p" "$MAN")" ] || die "the lab image built here is not the installed baseline"
 
 # Layout: the application ends in a sector below the codec slot, and the codec windows the firmware links (slot, run
 # window, table window, modem SRAM) are the same as in the installed lab image, so the owner's slot runs unchanged
@@ -51,18 +64,18 @@ printf 'application 0x00C000..0x%06X, sectors to 0x%06X; codec slot 0x0E8000..0x
 	"$end" "$last" $((0xE8000 - end)) $(( (0xE8000 - last) / 4096 )) >> "$LAY"
 echo "codec windows identical to the lab image; sectors end at 0x$(printf %X $last), slot at 0xE8000" >> "$LAY"
 tail -2 "$LAY"
-echo "image $sha matches hardware/sysmgr-kit/SYSMGR_MANIFEST.txt"
+echo "image $sha matches hardware/sysmgr-kit/$MN"
 [ "${1:-}" = --check ] && exit 0
 
-name=dm32-rx-only-sysmgr-$(echo "$sha" | cut -c1-8)
+name=$PFX-$(echo "$sha" | cut -c1-8)
 out=$ROOT/build/install-package/$name
 rm -rf "$out" "$out.zip"
 mkdir -p "$out"
-cp "$IMG" "$out/rfoundry_dm32_rx-only-sysmgr.bin"
-cp "$MAN" "$out/SYSMGR_MANIFEST.txt"
+cp "$IMG" "$out/$OUTIMG"
+cp "$MAN" "$out/$MN"
 cp "$B/no-rf-check.txt" "$B/switches.txt" "$B/version" "$B/memory.txt" "$B/stack-check.txt" "$LAY" "$out/"
 cp "$V/toolchain.txt" "$out/toolchain.txt"
-(cd "$out" && sha256sum rfoundry_dm32_rx-only-sysmgr.bin SYSMGR_MANIFEST.txt no-rf-check.txt switches.txt version \
+(cd "$out" && sha256sum "$OUTIMG" "$MN" no-rf-check.txt switches.txt version \
 	memory.txt stack-check.txt layout.txt toolchain.txt > SHA256SUMS.txt)
 (cd "$out/.." && rm -f "$name.zip" && python3 -c "
 import sys, zipfile, os

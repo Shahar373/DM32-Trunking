@@ -1,0 +1,27 @@
+# DM32-Trunking System Manager UPDATE, Phase 10 (research/29): the Phase 10 System Manager application image, the
+# installed integrated image it updates and rolls back to. SYSMGR_MANIFEST.txt (Phase 9) is unchanged and still
+# describes the installed application. This file is the Git copy; a copy inside a downloaded zip is not authoritative.
+# The update image holds the owner's codec slot and is NEVER in Git: tools/dm32-sysmgr-update-prep.py derives it on the
+# owner's PC from the Phase 10 image and the INSTALLED image's slot (no stock file), and rehearses update and rollback.
+# Reproduce the image: make bootstrap && tools/bootstrap.sh --firmware && make fw-variants-repro && tools/make-sysmgr-package.sh --update
+variant: rx-only-sysmgr: the rx-only-lab image (RFOUNDRY_LAB_NO_RF) + CONFIG_T3_MGR=y, firmware/configs/rx-only-sysmgr.cfg
+board: dm32 (Baofeng DM-32UV), make BOARD=dm32
+image: rfoundry_dm32_rx-only-sysmgr-p10.bin (raw application image linked at 0x0300C000; not BFUV32-V2-wrapped)
+image-sha256: d88f8bd54bf7f95a10dfed7b59deb6ad339634a6326dbadfb0685029f0a2e020
+image-size: 449416
+image-layout: 0x00C000..0x079B88, 110 sectors of 4 KB (0x00C000..0x07A000); codec slot 0x0E8000..0x100000 untouched (451,704 B, 110 free sectors between)
+ram: 152752 of 211456 B (+2264 against Phase 9); modem SRAM 6 KB of 12128 B; codec run window 0x00043A00..0x00058000 and table window 0x18000E48..0x18003E38, identical to the lab image's
+upstream: RadioFoundry a8941a69a2bf0f6846bae4a0739b6e55ff9772f4 (unmodified submodule)
+patch-queue: firmware/patches/rx-only-sysmgr/ 0001..0003 as in SYSMGR_MANIFEST.txt, 0004 (sha256 ec67b8cba5809f8c3e5a1974a8cd404537dee1191f718e43b5bfdb4835b37c17)
+toolchain: csky-elf-gcc 14.2.0, gcc sha256 bc2d15a13f79733d8e5d637a46da53a78324716514f50160c992062c4dcd5892
+no-rf: tools/check-no-rf.sh PASS on the linked ELF (no FM or DMR transmit path, tx() empty, burst_on() only PA off)
+lab-app-sha256: d66e63a6e986a276be690c563fe36a6a960fb95d634a0bc7d090fa87fb3c868f
+# The baseline: what the radio runs now and the rollback target (the owner's file, never in Git)
+baseline-app-sha256: bbcce04a8d79499df7a4ac4434aa232b843b00513a25494a0d39cd268b9b6a54
+baseline-merged-sha256: af98e84331065369982bf93d9dc2cf8bb7840b61745340d26c105302a9716b9e
+older-fallback-codec-image-sha256: 658c180f9d202866fa79b770952d4b52bcbe8c7f783f5b7d6589fb5dd43377b1
+codec-id: dm32-049
+# The update and the rollback write the whole image through write_image (only differing sectors), with --keep-from: any
+# sector at or above it to write is refused before the first write. Bootloader and data flash are never written.
+keep-from: 0xE8000
+radio-status: NEVER RUN ON A RADIO. The Windows write scripts for this update are NOT written (docs/sysmgr-update-plan.md); update only after they exist, every gate and a separate written flash approval.

@@ -225,12 +225,36 @@ class SysmgrPrep(unittest.TestCase):
         self.assertEqual(sman["baseline-codec-image-sha256"], cman["codec-image-sha256"])
         self.assertEqual(int(sman["keep-from"], 0), 0xE8000)
         self.assertLessEqual(0xC000 + sp.sectors(int(sman["image-size"])), 0xE8000)
-        p = os.path.join(V, "rx-only-sysmgr", "rfoundry_dm32.bin")
+        # this branch builds the Phase 10 image (SYSMGR_UPDATE_MANIFEST.txt); the Phase 9 one is in its package
+        p = os.path.join(ROOT, "build", "install-package", "dm32-rx-only-sysmgr-bbcce04a", "rfoundry_dm32_rx-only-sysmgr.bin")
         if os.path.exists(p):
             with open(p, "rb") as f:
                 b = f.read()
             self.assertEqual(sha(b), sman["image-sha256"])
             self.assertEqual(len(b), int(sman["image-size"]))
+
+    def test_update_manifest(self):
+        """SYSMGR_UPDATE_MANIFEST.txt (Phase 10) names the Phase 9 image as its baseline, the lab image, the older codec
+        fallback and the slot, and the built rx-only-sysmgr image when there is one."""
+        sman = sp.read_manifest(SMAN)
+        uman = sp.read_manifest(os.path.join(os.path.dirname(SMAN), "SYSMGR_UPDATE_MANIFEST.txt"))
+        kit = os.path.join(ROOT, "hardware", "install-kit")
+        man = sp.read_manifest(os.path.join(kit, "MANIFEST.txt"))
+        cman = sp.read_manifest(os.path.join(kit, "CODEC_MANIFEST.txt"))
+        self.assertEqual(uman["baseline-app-sha256"], sman["image-sha256"])
+        self.assertEqual(uman["lab-app-sha256"], man["image-sha256"])
+        self.assertEqual(uman["older-fallback-codec-image-sha256"], cman["codec-image-sha256"])
+        self.assertEqual(uman["baseline-merged-sha256"],
+                         "af98e84331065369982bf93d9dc2cf8bb7840b61745340d26c105302a9716b9e")
+        self.assertEqual(int(uman["keep-from"], 0), 0xE8000)
+        self.assertLessEqual(0xC000 + sp.sectors(int(uman["image-size"])), 0xE8000)
+        self.assertNotEqual(uman["image-sha256"], sman["image-sha256"])
+        p = os.path.join(V, "rx-only-sysmgr", "rfoundry_dm32.bin")
+        if os.path.exists(p):
+            with open(p, "rb") as f:
+                b = f.read()
+            self.assertEqual(sha(b), uman["image-sha256"])
+            self.assertEqual(len(b), int(uman["image-size"]))
 
 
 if __name__ == "__main__":

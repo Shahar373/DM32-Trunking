@@ -1,0 +1,5924 @@
+From ee1659ebc84103189d762580c7a1ad053449696d Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Thu, 3 Dec 2026 00:00:00 +0000
+Subject: [PATCH] System Manager: channel tables, unknown fields, drafts,
+ sites, monitor
+
+The on-radio editor holds a system's channel table (up to the 8 channels the
+radio reads, 4 control): explicit RX frequencies, TX unknown allowed, LCN-to-
+frequency rows from the calculated plan or typed, control and traffic roles,
+and table-only profiles with no calculated plan. Sites (up to 8) with a name,
+ID and enable switch; a disabled site's channels are not read by the loader.
+
+Identity fields may be unknown: such a profile is stored as a draft, whose
+control channels carry the type's candidate flag instead of the control flag,
+so the loader finds none and it cannot start. A save rewrites the record and
+every entry it holds in one journaled write and keeps entries it does not hold.
+
+The monitor adds RX-only status, unmapped grants and returns, and shows a
+call's talkgroup only, no subscriber IDs.
+---
+ core/radio/radio_trunk_cp.c |  29 +-
+ core/radio/t3_profile.c     | 409 +++++++++++++--
+ core/radio/t3_profile.h     | 158 +++++-
+ core/ui/lang/es.po          | 456 +++++++++++++++--
+ core/ui/lang/fr.po          | 456 +++++++++++++++--
+ core/ui/lang/it.po          | 456 +++++++++++++++--
+ core/ui/lang/zh.po          | 456 +++++++++++++++--
+ core/ui/ui_menus.c          |   4 +
+ core/ui/ui_nav.h            |   5 +-
+ core/ui/ui_svc.h            |  12 +-
+ core/ui/ui_svc_t3m.c        | 121 ++---
+ core/ui/ui_t3mgr.c          | 973 +++++++++++++++++++++++++++++++-----
+ tests/host/sim/t3m_sim.c    | 224 ++++++---
+ tests/host/sim/t3m_sim.h    |  29 +-
+ tests/host/t3mgrTest.c      | 751 ++++++++++++++++++++++------
+ 15 files changed, 3844 insertions(+), 695 deletions(-)
+
+diff --git a/core/radio/radio_trunk_cp.c b/core/radio/radio_trunk_cp.c
+index d8e34fef..83fbf1d8 100644
+--- a/core/radio/radio_trunk_cp.c
++++ b/core/radio/radio_trunk_cp.c
+@@ -54,6 +54,28 @@ bool radio_t3_name(uint8_t n, char *name)
+ }
+ 
+ // The key of system n into cfg: false when it has none
++#if CONFIG_T3_MGR
++// DM32-Trunking overlay (t3_profile.h): the groups (0-7) of system n's disabled sites. Their channels are not read:
++// a disabled site's control channels are never hunted and its LCNs never map a grant. Inlined with the caller's entry
++// (e): it runs on the start-up task's deepest path (radio_t3_load at start-up), which has no room for another frame
++#define SITE_OFF	0x10u	// T3P_EF_OFF, a site entry's type flag
++static inline __attribute__((always_inline)) uint8_t off_groups(uint8_t n, codeplug_sys_entry_t *e, uint8_t *body)
++{
++	uint8_t off = 0;
++	int at = -1;
++	while (codeplug_sys_entry_next(&at, n, CODEPLUG_ENTRY_SITE, e, body, 0) >= 0) {
++		if ((e->flags & SITE_OFF) != 0 && e->group < 8u) {
++			off |= (uint8_t)(1u << e->group);
++		}
++	}
++	return off;
++}
++#define SITE_SKIPPED(off, g)	((g) < 8u && ((off) & (1u << (g))) != 0)
++#else
++#define off_groups(n, e, b)	((void)(n), (void)(e), (void)(b), 0u)
++#define SITE_SKIPPED(off, g)	((void)(off), (void)(g), false)
++#endif
++
+ static bool load_key(uint8_t n, t3_cfg_t *c)
+ {
+ 	uint8_t v[KEY_LEN + 3u];
+@@ -130,8 +152,9 @@ bool radio_t3_load(uint8_t n, radio_t3_setup_t *s)
+ 	codeplug_sys_entry_t e;
+ 	uint8_t r[CHAN_BODY];
+ 	int at = -1;
++	uint8_t off = off_groups(n, &e, r);
+ 	while (s->nchans < RADIO_T3_CHANS && codeplug_sys_entry_next(&at, n, CODEPLUG_ENTRY_CHANNEL, &e, r, sizeof r) >= 0) {
+-		if (e.len < CHAN_BODY) {
++		if (e.len < CHAN_BODY || SITE_SKIPPED(off, e.group)) {
+ 			continue;
+ 		}
+ 		t3_chan_t ch = { .lcn = rd16(&r[0]), .rx_hz = rd32(&r[2]), .tx_hz = rd32(&r[6]), .cc = r[10] };
+@@ -158,9 +181,9 @@ static bool usable(uint8_t n)
+ 	// Among the channels radio_t3_load takes: a control channel past them is never hunted on
+ 	codeplug_sys_entry_t e;
+ 	int at = -1;
+-	uint8_t chans = 0;
++	uint8_t chans = 0, off = off_groups(n, &e, k);
+ 	while (chans < RADIO_T3_CHANS && codeplug_sys_entry_next(&at, n, CODEPLUG_ENTRY_CHANNEL, &e, k, 0) >= 0) {
+-		if (e.len < CHAN_BODY) {
++		if (e.len < CHAN_BODY || SITE_SKIPPED(off, e.group)) {
+ 			continue;
+ 		}
+ 		if ((e.flags & CODEPLUG_ENTRY_CONTROL) != 0) {
+diff --git a/core/radio/t3_profile.c b/core/radio/t3_profile.c
+index d1b528bf..ec3b2a24 100644
+--- a/core/radio/t3_profile.c
++++ b/core/radio/t3_profile.c
+@@ -11,8 +11,12 @@
+ #define PLAN_TX_LOW	0x01u
+ #define PLAN_NO_LEARN	0x02u	// radio_trunk_cp.c: the plan does not learn Chan_Freq / CG_AP
+ #define ENTRY_CHANNEL	0u	// CODEPLUG_ENTRY_CHANNEL
+-#define ENTRY_CONTROL	0x01u	// CODEPLUG_ENTRY_CONTROL
+-#define GROUP_NONE	0xFFu	// CODEPLUG_GROUP_NONE
++#define ENTRY_SITE	1u	// CODEPLUG_ENTRY_SITE
++#define MODEL_UNKNOWN	0xFFu
++#define NET_UNKNOWN	0xFFFFu
++#define PAR_UNKNOWN	0u
++#define CC_UNKNOWN	0xFFu
++#define NONE		0xFFu
+ 
+ static const uint32_t sep_hz[8] = { 5000u, 6250u, 10000u, 12500u, 15000u, 20000u, 25000u, 30000u };
+ 
+@@ -27,6 +31,34 @@ uint8_t t3p_net_bits(uint8_t model)
+ 	return model < 4u ? bits[model] : 0u;
+ }
+ 
++uint8_t t3p_site_bits(uint8_t model)
++{
++	return model < 4u ? (uint8_t)(12u - t3p_net_bits(model)) : 0u;
++}
++
++bool t3p_in_band(uint32_t hz)
++{
++	return (hz >= 136000000u && hz <= 174000000u) || (hz >= 400000000u && hz <= 480000000u);
++}
++
++static void site_name(t3p_site_t *s)
++{
++	// "SITE " and the ID, for a site only the record's list names
++	char d[6];
++	uint8_t k = 0;
++	uint16_t v = s->id;
++	do {
++		d[k++] = (char)('0' + v % 10u);
++		v /= 10u;
++	} while (v != 0 && k < sizeof d);
++	memcpy(s->name, "SITE ", 5);
++	uint8_t o = 5;
++	while (k > 0) {
++		s->name[o++] = d[--k];
++	}
++	s->name[o] = '\0';
++}
++
+ void t3p_default(t3p_t *p, uint8_t n)
+ {
+ 	memset(p, 0, sizeof *p);
+@@ -41,12 +73,15 @@ void t3p_default(t3p_t *p, uint8_t n)
+ 	p->first_lcn = 1;
+ 	p->sep = 3;
+ 	p->split_hz = 5000000u;
+-	p->ctrl_lcn = 1;
++	p->nchan = 1;
++	p->chan[0] = (t3p_chan_t){ .lcn = 1, .cc = T3P_CC_SYSTEM, .group = T3P_GROUP_SYSTEM, .ctrl = true, .plan = true,
++				   .at = T3P_AT_NEW };
++	t3p_apply_plan(p);
+ }
+ 
+ bool t3p_lcn_hz(const t3p_t *p, uint16_t lcn, uint32_t *rx_hz, uint32_t *tx_hz)
+ {
+-	if (lcn == 0 || lcn < p->first_lcn || p->sep > 7u) {
++	if (p->base_hz == 0 || lcn == 0 || lcn < p->first_lcn || p->sep > 7u) {
+ 		return false;
+ 	}
+ 	uint32_t tx = p->base_hz + (uint32_t)(lcn - p->first_lcn) * sep_hz[p->sep];
+@@ -55,21 +90,132 @@ bool t3p_lcn_hz(const t3p_t *p, uint16_t lcn, uint32_t *rx_hz, uint32_t *tx_hz)
+ 	return true;
+ }
+ 
+-t3p_err_t t3p_check(const t3p_t *p)
++void t3p_apply_plan(t3p_t *p)
++{
++	for (uint8_t i = 0; i < p->nchan; i++) {
++		uint32_t rx, tx;
++		if (p->chan[i].plan && t3p_lcn_hz(p, p->chan[i].lcn, &rx, &tx)) {
++			p->chan[i].rx_hz = rx;
++			p->chan[i].tx_hz = tx;
++		}
++	}
++}
++
++int t3p_site_of(const t3p_t *p, uint8_t group)
++{
++	for (uint8_t i = 0; i < p->nsite; i++) {
++		if (p->site[i].group == group) {
++			return i;
++		}
++	}
++	return -1;
++}
++
++bool t3p_group_on(const t3p_t *p, uint8_t group)
++{
++	if (group == T3P_GROUP_SYSTEM) {
++		return true;
++	}
++	int s = t3p_site_of(p, group);
++	return s >= 0 && !p->site[s].off;
++}
++
++uint8_t t3p_ctrl_count(const t3p_t *p)
++{
++	uint8_t k = 0;
++	for (uint8_t i = 0; i < p->nchan; i++) {
++		k += p->chan[i].ctrl ? 1u : 0u;
++	}
++	return k;
++}
++
++uint8_t t3p_group_count(const t3p_t *p, uint8_t group)
+ {
++	uint8_t k = 0;
++	for (uint8_t i = 0; i < p->nchan; i++) {
++		k += p->chan[i].group == group ? 1u : 0u;
++	}
++	return k;
++}
++
++uint8_t t3p_free_group(const t3p_t *p)
++{
++	for (uint8_t g = 0; g < T3P_SITES_MAX; g++) {
++		if (t3p_site_of(p, g) < 0) {
++			return g;
++		}
++	}
++	return NONE;
++}
++
++static void gone(t3p_t *p, uint8_t at)
++{
++	if (at < T3P_AT_BLOCK && p->ngone < T3P_GONE_MAX) {
++		p->gone[p->ngone++] = at;
++	}
++}
++
++void t3p_del_chan(t3p_t *p, uint8_t i)
++{
++	if (i >= p->nchan) {
++		return;
++	}
++	gone(p, p->chan[i].at);
++	memmove(&p->chan[i], &p->chan[i + 1u], (size_t)(p->nchan - i - 1u) * sizeof p->chan[0]);
++	p->nchan--;
++}
++
++bool t3p_del_site(t3p_t *p, uint8_t i)
++{
++	if (i >= p->nsite || t3p_group_count(p, p->site[i].group) != 0) {
++		return false;
++	}
++	gone(p, p->site[i].at);
++	memmove(&p->site[i], &p->site[i + 1u], (size_t)(p->nsite - i - 1u) * sizeof p->site[0]);
++	p->nsite--;
++	return true;
++}
++
++t3p_status_t t3p_field(const t3p_t *p, t3p_field_t f)
++{
++	static const uint8_t bit[4] = { T3P_UNK_MODEL, T3P_UNK_NET, T3P_UNK_PAR, T3P_UNK_CC };
++	switch (f) {
++	case T3P_F_MODEL: case T3P_F_NET: case T3P_F_PAR: case T3P_F_CC:
++		return (p->unknown & bit[f]) != 0 ? T3P_MISSING : T3P_KNOWN;	// required before starting
++	case T3P_F_OWN_ID: return T3P_KNOWN;					// 0 is a value: the radio's ID
++	case T3P_F_PLAN: return p->base_hz != 0 ? T3P_KNOWN : T3P_NA;	// table only
++	case T3P_F_SITES: return p->nsite != 0 ? T3P_KNOWN : T3P_NA;	// any site
++	default: return T3P_NA;						// transmit: listen only
++	}
++}
++
++static t3p_err_t err_at(t3p_err_t e, uint8_t i, uint8_t *at)
++{
++	if (at != NULL) {
++		*at = i;
++	}
++	return e;
++}
++
++t3p_err_t t3p_check_store(const t3p_t *p, uint8_t *at)
++{
++	if (at != NULL) {
++		*at = NONE;
++	}
++	bool model = (p->unknown & T3P_UNK_MODEL) == 0;
+ 	if (p->name[0] == '\0') {
+ 		return T3P_ERR_NAME;
+ 	}
+-	if (p->model > 3u) {
++	if (model && p->model > 3u) {
+ 		return T3P_ERR_MODEL;
+ 	}
+-	if (p->net >= (1u << t3p_net_bits(p->model))) {
++	if (model && (p->unknown & T3P_UNK_NET) == 0 && p->net >= (1u << t3p_net_bits(p->model))) {
+ 		return T3P_ERR_NET;
+ 	}
+-	if (p->par != 1u && p->par != 2u) {
++	if ((p->unknown & T3P_UNK_PAR) == 0 && p->par != 1u && p->par != 2u) {
+ 		return T3P_ERR_PAR;
+ 	}
+-	if (p->cc > 15u) {
++	if ((p->unknown & T3P_UNK_CC) == 0 && p->cc > 15u) {
+ 		return T3P_ERR_CC;
+ 	}
+ 	if ((p->opts & (uint16_t)~T3P_OPTS_ALLOWED) != 0) {
+@@ -78,26 +224,114 @@ t3p_err_t t3p_check(const t3p_t *p)
+ 	if (p->own_id > ID_MAX) {
+ 		return T3P_ERR_ID;
+ 	}
+-	if (p->sep > 7u) {
++	if (p->base_hz != 0 && p->sep > 7u) {
+ 		return T3P_ERR_SEP;
+ 	}
+-	if (p->base_hz == 0) {
+-		return T3P_ERR_PLAN;
+-	}
+-	uint32_t rx, tx;
+-	if (p->ctrl_lcn > 4094u || !t3p_lcn_hz(p, p->ctrl_lcn, &rx, &tx)) {
++	if (p->base_hz != 0 && (p->first_lcn == 0 || p->first_lcn > T3P_LCN_MAX)) {
+ 		return T3P_ERR_LCN;
+ 	}
+-	if (!((rx >= 136000000u && rx <= 174000000u) || (rx >= 400000000u && rx <= 480000000u))) {
+-		return T3P_ERR_BAND;
++	if (p->nchan > T3P_CHANS || p->nsite > T3P_SITES_MAX) {
++		return T3P_ERR_COUNT;
++	}
++	for (uint8_t i = 0; i < p->nsite; i++) {
++		const t3p_site_t *s = &p->site[i];
++		if (s->name[0] == '\0') {
++			return err_at(T3P_ERR_SITE_NAME, i, at);
++		}
++		if (model && s->id >= (1u << t3p_site_bits(p->model))) {
++			return err_at(T3P_ERR_SITE_ID, i, at);
++		}
++		for (uint8_t j = 0; j < i; j++) {
++			if (p->site[j].id == s->id) {
++				return err_at(T3P_ERR_SITE_DUP, i, at);
++			}
++		}
++	}
++	for (uint8_t i = 0; i < p->nchan; i++) {
++		const t3p_chan_t *c = &p->chan[i];
++		uint32_t rx, tx;
++		if (c->lcn == 0 || c->lcn > T3P_LCN_MAX) {
++			return err_at(T3P_ERR_LCN, i, at);
++		}
++		if (c->plan && !t3p_lcn_hz(p, c->lcn, &rx, &tx)) {
++			return err_at(T3P_ERR_PLAN, i, at);
++		}
++		if (c->rx_hz != 0 && !t3p_in_band(c->rx_hz)) {
++			return err_at(T3P_ERR_BAND, i, at);
++		}
++		if (c->tx_hz != 0 && (c->tx_hz < 100000000u || c->tx_hz > 1000000000u)) {
++			return err_at(T3P_ERR_TX_FREQ, i, at);
++		}
++		if (c->cc > 15u && c->cc != T3P_CC_SYSTEM) {
++			return err_at(T3P_ERR_CHAN_CC, i, at);
++		}
++		if (c->group != T3P_GROUP_SYSTEM && t3p_site_of(p, c->group) < 0) {
++			return err_at(T3P_ERR_GROUP, i, at);
++		}
++		for (uint8_t j = 0; j < i; j++) {
++			if (p->chan[j].lcn == c->lcn && p->chan[j].group == c->group) {
++				return err_at(T3P_ERR_DUP_LCN, i, at);
++			}
++		}
++	}
++	if (t3p_ctrl_count(p) > T3P_CTRL_MAX) {
++		return T3P_ERR_CTRL_MAX;
+ 	}
+ 	return T3P_OK;
+ }
+ 
+-bool t3p_encode(const t3p_t *p, uint8_t n, uint8_t sys[T3P_SYS_LEN], uint8_t entry[T3P_ENTRY_LEN])
++t3p_err_t t3p_check(const t3p_t *p, uint8_t *at)
+ {
+-	if (n >= T3P_SYSTEMS || t3p_check(p) != T3P_OK) {
+-		return false;
++	t3p_err_t e = t3p_check_store(p, at);
++	if (e != T3P_OK) {
++		return e;
++	}
++	if ((p->unknown & T3P_UNK_MODEL) != 0) {
++		return T3P_ERR_NEED_MODEL;
++	}
++	if ((p->unknown & T3P_UNK_NET) != 0) {
++		return T3P_ERR_NEED_NET;
++	}
++	if ((p->unknown & T3P_UNK_PAR) != 0) {
++		return T3P_ERR_NEED_PAR;
++	}
++	if ((p->unknown & T3P_UNK_CC) != 0) {
++		return T3P_ERR_NEED_CC;
++	}
++	bool on = p->nsite == 0;
++	for (uint8_t i = 0; i < p->nsite; i++) {
++		on = on || !p->site[i].off;
++	}
++	if (!on) {
++		return T3P_ERR_SITES_OFF;
++	}
++	uint8_t ctrl = 0;
++	for (uint8_t i = 0; i < p->nchan; i++) {
++		const t3p_chan_t *c = &p->chan[i];
++		if (!t3p_group_on(p, c->group)) {
++			continue;	// a disabled site's: the radio does not read it
++		}
++		if (c->rx_hz == 0) {
++			return err_at(T3P_ERR_RX_UNKNOWN, i, at);
++		}
++		for (uint8_t j = 0; j < i; j++) {
++			const t3p_chan_t *d = &p->chan[j];
++			if (d->lcn == c->lcn && t3p_group_on(p, d->group) && d->rx_hz != c->rx_hz) {
++				return err_at(T3P_ERR_LCN_CONFLICT, i, at);
++			}
++		}
++		ctrl += c->ctrl ? 1u : 0u;
++	}
++	if (ctrl == 0) {
++		return T3P_ERR_NO_CTRL;
++	}
++	return T3P_OK;
++}
++
++int t3p_encode(const t3p_t *p, uint8_t n, uint8_t *sys)
++{
++	if (n >= T3P_SYSTEMS || t3p_check_store(p, NULL) != T3P_OK) {
++		return 0;
+ 	}
+ 	memset(sys, 0, T3P_SYS_LEN);
+ 	sys[0] = T3P_SYSTYPE;
+@@ -109,10 +343,10 @@ bool t3p_encode(const t3p_t *p, uint8_t n, uint8_t sys[T3P_SYS_LEN], uint8_t ent
+ 	size_t nl = strnlen(p->name, T3P_NAME_LEN);
+ 	memcpy(&sys[12], p->name, nl);
+ 	uint8_t *b = &sys[T3P_SYS_HDR];
+-	b[0] = p->model;
+-	wr16(&b[1], p->net);
+-	b[3] = p->par;
+-	b[4] = p->cc;
++	b[0] = (p->unknown & T3P_UNK_MODEL) != 0 ? MODEL_UNKNOWN : p->model;
++	wr16(&b[1], (p->unknown & T3P_UNK_NET) != 0 ? NET_UNKNOWN : p->net);
++	b[3] = (p->unknown & T3P_UNK_PAR) != 0 ? PAR_UNKNOWN : p->par;
++	b[4] = (p->unknown & T3P_UNK_CC) != 0 ? CC_UNKNOWN : p->cc;
+ 	wr16(&b[5], p->opts);
+ 	b[7] = 0;		// fallback hold: the default
+ 	wr32(&b[8], p->base_hz);
+@@ -122,24 +356,45 @@ bool t3p_encode(const t3p_t *p, uint8_t n, uint8_t sys[T3P_SYS_LEN], uint8_t ent
+ 	wr32(&b[16], p->split_hz);
+ 	b[20] = 0;		// leave level: the default
+ 	b[21] = 0;		// power save: none
+-	b[22] = 0;		// sites: any
+-	uint32_t rx, tx;
+-	(void)t3p_lcn_hz(p, p->ctrl_lcn, &rx, &tx);
+-	entry[0] = n;
+-	entry[1] = ENTRY_CHANNEL;
+-	entry[2] = GROUP_NONE;
+-	entry[3] = ENTRY_CONTROL;
+-	wr16(&entry[4], p->ctrl_lcn);
+-	wr32(&entry[6], rx);
+-	wr32(&entry[10], tx);
+-	entry[14] = T3P_CC_SYSTEM;
+-	return true;
++	uint8_t k = 0;		// sites: the enabled ones (none: any)
++	for (uint8_t i = 0; i < p->nsite; i++) {
++		if (!p->site[i].off) {
++			wr16(&sys[T3P_SYS_LEN + 2u * k++], p->site[i].id);
++		}
++	}
++	b[22] = k;
++	return (int)(T3P_SYS_LEN + 2u * k);
++}
++
++void t3p_encode_chan(const t3p_t *p, uint8_t i, uint8_t n, bool ready, uint8_t e[T3P_ENTRY_LEN])
++{
++	const t3p_chan_t *c = &p->chan[i];
++	e[0] = n;
++	e[1] = ENTRY_CHANNEL;
++	e[2] = c->group;
++	e[3] = (uint8_t)((c->ctrl ? (ready ? T3P_EF_CONTROL : T3P_EF_CAND) : 0u) | (c->plan ? T3P_EF_PLAN : 0u));
++	wr16(&e[4], c->lcn);
++	wr32(&e[6], c->rx_hz);
++	wr32(&e[10], c->tx_hz);
++	e[14] = c->cc;
+ }
+ 
+-int t3p_keep(const uint8_t *old, int oldlen, uint8_t *sys)
++void t3p_encode_site(const t3p_t *p, uint8_t i, uint8_t n, uint8_t e[T3P_SITE_LEN])
++{
++	const t3p_site_t *s = &p->site[i];
++	memset(e, 0, T3P_SITE_LEN);
++	e[0] = n;
++	e[1] = ENTRY_SITE;
++	e[2] = s->group;
++	e[3] = s->off ? T3P_EF_OFF : 0u;
++	wr16(&e[4], s->id);
++	memcpy(&e[6], s->name, strnlen(s->name, T3P_SITE_NAME));
++}
++
++void t3p_keep(const uint8_t *old, int oldlen, uint8_t *sys)
+ {
+ 	if (old == NULL || oldlen < (int)T3P_SYS_LEN || old[0] != T3P_SYSTYPE) {
+-		return (int)T3P_SYS_LEN;
++		return;
+ 	}
+ 	memcpy(&sys[8], &old[8], 4);	// fallback channel and its name check
+ 	const uint8_t *ob = &old[T3P_SYS_HDR];
+@@ -148,13 +403,6 @@ int t3p_keep(const uint8_t *old, int oldlen, uint8_t *sys)
+ 	b[15] = (uint8_t)((b[15] & ~PLAN_NO_LEARN) | (ob[15] & PLAN_NO_LEARN));
+ 	b[20] = ob[20];
+ 	b[21] = ob[21];
+-	uint8_t n = ob[22];
+-	while (n > 0 && (n > T3P_SITES_MAX || (int)(T3P_SYS_LEN + 2u * n) > oldlen)) {
+-		n--;	// a list cut short keeps what is there, as radio_trunk_cp.c reads it
+-	}
+-	b[22] = n;
+-	memcpy(&sys[T3P_SYS_LEN], &old[T3P_SYS_LEN], 2u * n);
+-	return (int)(T3P_SYS_LEN + 2u * n);
+ }
+ 
+ bool t3p_record_tx(const uint8_t *sys, int len)
+@@ -173,16 +421,81 @@ bool t3p_decode(const uint8_t *sys, int len, t3p_t *p, bool *tx)
+ 	memcpy(p->name, &sys[12], T3P_NAME_LEN);
+ 	p->name[T3P_NAME_LEN] = '\0';
+ 	const uint8_t *b = &sys[T3P_SYS_HDR];
+-	p->model = b[0] & 3u;
++	p->model = b[0];
+ 	p->net = rd16(&b[1]);
+-	p->par = b[3] == 2u ? 2u : 1u;
+-	p->cc = b[4] & 0x0Fu;
++	p->par = b[3];
++	p->cc = b[4];
++	if (p->model > 3u) {
++		p->unknown |= T3P_UNK_MODEL;
++		p->model = 0;
++	}
++	if (p->net == NET_UNKNOWN) {
++		p->unknown |= T3P_UNK_NET;
++		p->net = 0;
++	}
++	if (p->par != 1u && p->par != 2u) {
++		p->unknown |= T3P_UNK_PAR;
++		p->par = 1;
++	}
++	if (p->cc > 15u) {
++		p->unknown |= T3P_UNK_CC;
++		p->cc = 0;
++	}
+ 	p->opts = rd16(&b[5]);
+ 	p->base_hz = rd32(&b[8]);
+ 	p->first_lcn = rd16(&b[12]);
+ 	p->sep = b[14] & 7u;
+ 	p->tx_low = (b[15] & PLAN_TX_LOW) != 0;
+ 	p->split_hz = rd32(&b[16]);
++	// The record's site list, as radio_trunk_cp.c reads it (a list cut short names fewer). Site entries, when the
++	// system has them, take their place (t3p_add_entry)
++	for (uint8_t i = 0; i < b[22] && i < T3P_SITES_MAX && (int)(T3P_SYS_LEN + 2u * i + 2u) <= len; i++) {
++		t3p_site_t *s = &p->site[p->nsite];
++		s->id = rd16(&sys[T3P_SYS_LEN + 2u * i]);
++		s->group = p->nsite;
++		s->at = T3P_AT_BLOCK;
++		site_name(s);
++		p->nsite++;
++	}
+ 	return true;
+ }
++
++void t3p_add_entry(t3p_t *p, uint8_t at, const uint8_t *e, int len)
++{
++	if (len >= (int)T3P_ENTRY_LEN && e[1] == ENTRY_CHANNEL && p->nchan < T3P_CHANS) {
++		t3p_chan_t *c = &p->chan[p->nchan++];
++		c->lcn = rd16(&e[4]);
++		c->rx_hz = rd32(&e[6]);
++		c->tx_hz = rd32(&e[10]);
++		c->cc = e[14];
++		c->group = e[2];
++		c->ctrl = (e[3] & (T3P_EF_CONTROL | T3P_EF_CAND)) != 0;
++		c->plan = (e[3] & T3P_EF_PLAN) != 0;
++		c->at = at;
++		return;
++	}
++	if (len >= (int)(T3P_ENTRY_HDR + 2u) && e[1] == ENTRY_SITE && e[2] < T3P_SITES_MAX) {
++		if (p->nsite > 0 && p->site[0].at == T3P_AT_BLOCK) {
++			p->nsite = 0;	// the system has site entries: they are its sites, not the record's list
++		}
++		if (p->nsite < T3P_SITES_MAX && t3p_site_of(p, e[2]) < 0) {
++			t3p_site_t *s = &p->site[p->nsite++];
++			memset(s, 0, sizeof *s);
++			s->id = rd16(&e[4]);
++			s->group = e[2];
++			s->off = (e[3] & T3P_EF_OFF) != 0;
++			s->at = at;
++			int nl = len - (int)(T3P_ENTRY_HDR + 2u);
++			memcpy(s->name, &e[6], (size_t)(nl < (int)T3P_SITE_NAME ? nl : (int)T3P_SITE_NAME));
++			s->name[T3P_SITE_NAME] = '\0';
++			if (s->name[0] == '\0') {
++				site_name(s);
++			}
++			return;
++		}
++	}
++	if (p->kept < 0xFFu) {
++		p->kept++;
++	}
++}
+ #endif
+diff --git a/core/radio/t3_profile.h b/core/radio/t3_profile.h
+index 2186bec1..421612ed 100644
+--- a/core/radio/t3_profile.h
++++ b/core/radio/t3_profile.h
+@@ -2,11 +2,25 @@
+ // Copyright (c) 2026 The DM32-Trunking Authors
+ // DM32-Trunking overlay (firmware/patches/rx-only-sysmgr), not upstream. A Tier III system profile as the on-radio
+ // System Manager edits it, and its codeplug records (docs/spec/dmr-trunking-codeplug.md 1-2, the layouts
+-// radio_trunk_cp.c reads): the system record at CODEPLUG_KEY_SYSTEM + n and one control channel entry. Pure: no
+-// codeplug, no radio, so the host tests encode and decode it against tools/dm32-t3-records.py byte for byte.
++// radio_trunk_cp.c reads): the system record at CODEPLUG_KEY_SYSTEM + n, its channel table and its sites as system
++// entries (channel-modes.md 7.2, keys CODEPLUG_KEY_SYS_CHAN + i). Pure: no codeplug, no radio, so the host tests encode
++// and decode it against tools/dm32-t3-records.py byte for byte.
+ //
+ // Listen only by construction: the record's transmit flag (CODEPLUG_SYS_TX) is never set, no key is ever required
+-// (CODEPLUG_SYS_NEEDS_KEY clear) and only the options in T3P_OPTS_ALLOWED can be stored; t3p_check refuses the rest.
++// (CODEPLUG_SYS_NEEDS_KEY clear) and only the options in T3P_OPTS_ALLOWED can be stored; the checks refuse the rest.
++//
++// Two checks. t3p_check_store: what may be stored at all (a draft). t3p_check: what may start. A profile that passes
++// the first and not the second is stored as a draft: its control channels carry T3P_EF_CAND in place of the generic
++// control flag, so the radio's loader finds no control channel and the system is not usable (upstream's own path:
++// radio_t3_load returns false, nothing starts). Unknown identity fields are stored as values the checks never pass.
++//
++// The overlay's meaning of the Tier III type's flag bits 4-7 and of the site body (research/29):
++//   channel entry flags  bit 4 T3P_EF_CAND  a control channel of a draft (never hunted)
++//                        bit 5 T3P_EF_PLAN  its frequencies are the calculated plan's (recalculated on a plan change)
++//   site entry           group: the site's group (0-7; channel entries of that group are its channels)
++//                        flags bit 4 T3P_EF_OFF: disabled (radio_trunk_cp.c skips its channels; its ID leaves the
++//                        record's site list)
++//                        body: site ID (2), name (T3P_SITE_NAME, NUL padded)
+ #ifndef RFOUNDRY_T3_PROFILE_H
+ #define RFOUNDRY_T3_PROFILE_H
+ #include <stdint.h>
+@@ -19,9 +33,23 @@
+ #define T3P_SYS_LEN		(T3P_SYS_HDR + T3P_BLOCK)
+ #define T3P_SITES_MAX		8u	// T3_SITES_MAX: two octets each after the block
+ #define T3P_SYS_MAX		(T3P_SYS_LEN + 2u * T3P_SITES_MAX)
+-#define T3P_ENTRY_LEN		15u	// CODEPLUG_SYS_ENTRY_HDR 4 + CHAN_BODY 11
++#define T3P_ENTRY_HDR		4u	// CODEPLUG_SYS_ENTRY_HDR
++#define T3P_ENTRY_LEN		15u	// a channel entry: header 4 + CHAN_BODY 11
++#define T3P_SITE_NAME		12u
++#define T3P_SITE_LEN		(T3P_ENTRY_HDR + 2u + T3P_SITE_NAME)
++#define T3P_CHANS		8u	// RADIO_T3_CHANS: the channels the radio reads
++#define T3P_CTRL_MAX		4u	// T3_CTRL_MAX: the control channels it hunts
++#define T3P_GONE_MAX		(T3P_CHANS + T3P_SITES_MAX)
+ #define T3P_SYSTYPE		1u	// CODEPLUG_SYSTYPE_DMR_TRUNK
+ #define T3P_CC_SYSTEM		0xFFu	// a channel entry's color code: the system's
++#define T3P_GROUP_SYSTEM	0xFFu	// CODEPLUG_GROUP_NONE: a channel of the whole system
++#define T3P_AT_NEW		0xFFu	// a record not stored yet
++#define T3P_AT_BLOCK		0xFEu	// a site only the record's site list names (no site entry yet)
++#define T3P_LCN_MAX		4094u
++#define T3P_EF_CONTROL		0x01u	// CODEPLUG_ENTRY_CONTROL
++#define T3P_EF_CAND		0x10u
++#define T3P_EF_PLAN		0x20u
++#define T3P_EF_OFF		0x10u	// on a site entry
+ // Options a lab profile may hold (dm32-t3-lab.py ALLOWED_OPTS less listen-only, which is the header's flag): all-call,
+ // emergency on any talkgroup, monitor (every talkgroup), private calls to the radio, no roaming
+ #define T3P_OPT_ALLCALL		0x0002u
+@@ -30,6 +58,30 @@
+ #define T3P_OPT_PRIVATE		0x0020u
+ #define T3P_OPT_NO_ROAM		0x0200u
+ #define T3P_OPTS_ALLOWED	(T3P_OPT_ALLCALL | T3P_OPT_EMERGENCY_ANY | T3P_OPT_MONITOR | T3P_OPT_PRIVATE | T3P_OPT_NO_ROAM)
++// Identity fields not known yet (t3p_t.unknown): stored as model 0xFF, NET 0xFFFF, category 0, color code 0xFF
++#define T3P_UNK_MODEL		0x01u
++#define T3P_UNK_NET		0x02u
++#define T3P_UNK_PAR		0x04u
++#define T3P_UNK_CC		0x08u
++
++typedef struct {
++	uint16_t lcn;		// 1-4094
++	uint32_t rx_hz;		// the radio receives here; 0 not known (a draft only)
++	uint32_t tx_hz;		// the MS transmit frequency: 0 not known (never used: listen only)
++	uint8_t cc;		// 0-15, T3P_CC_SYSTEM
++	uint8_t group;		// its site's group, T3P_GROUP_SYSTEM
++	bool ctrl;		// a control channel (else traffic)
++	bool plan;		// frequencies from the calculated plan
++	uint8_t at;		// its entry (CODEPLUG_KEY_SYS_CHAN + at), T3P_AT_NEW
++} t3p_chan_t;
++
++typedef struct {
++	char name[T3P_SITE_NAME + 1];
++	uint16_t id;		// the site field of the system code, below 1 << t3p_site_bits(model)
++	uint8_t group;		// 0-7
++	bool off;		// disabled
++	uint8_t at;		// its entry, T3P_AT_NEW, T3P_AT_BLOCK
++} t3p_site_t;
+ 
+ typedef struct {
+ 	char name[T3P_NAME_LEN + 1];
+@@ -38,15 +90,20 @@ typedef struct {
+ 	uint16_t net;		// within the model's network bits
+ 	uint8_t par;		// the radio's category: 1 A, 2 B
+ 	uint8_t cc;		// 0-15
++	uint8_t unknown;	// T3P_UNK_*: these fields are not known (their values above mean nothing)
+ 	uint16_t opts;		// T3P_OPT_*
+-	uint32_t base_hz;	// the fixed plan: MS transmit Hz of first_lcn
++	uint32_t base_hz;	// the calculated plan: MS transmit Hz of first_lcn; 0 none (a table-only profile)
+ 	uint16_t first_lcn;
+ 	uint8_t sep;		// 0-7: 5, 6.25, 10, 12.5, 15, 20, 25, 30 kHz
+ 	bool tx_low;		// the MS transmits below its receive frequency
+ 	uint32_t split_hz;
+-	uint16_t ctrl_lcn;	// the control channel (an entry with CODEPLUG_ENTRY_CONTROL)
+-	uint8_t kept;		// the system's other entries (table channels, more control channels, sites, plan rows):
+-				// shown, never edited here, kept as they are by a save (ui_svc_t3m_read fills it)
++	uint8_t nchan, nsite;
++	t3p_chan_t chan[T3P_CHANS];	// the channel table, in entry order
++	t3p_site_t site[T3P_SITES_MAX];
++	uint8_t ngone;
++	uint8_t gone[T3P_GONE_MAX];	// entries of records deleted in the editor: removed by the save
++	uint8_t kept;		// the system's entries this editor does not hold (plan rows, channels past T3P_CHANS, short
++				// ones): shown, never touched; a save keeps them as they are
+ } t3p_t;
+ 
+ typedef enum {
+@@ -59,31 +116,80 @@ typedef enum {
+ 	T3P_ERR_OPTS,		// an option outside T3P_OPTS_ALLOWED (transmit, register, ambient listening, kill, bad CRC)
+ 	T3P_ERR_ID,		// past CODEPLUG_DMR_ID_MAX
+ 	T3P_ERR_SEP,
+-	T3P_ERR_LCN,		// 0, past 4094, or below the plan's first
+-	T3P_ERR_BAND,		// the control channel's receive frequency outside the DM-32UV's bands
+-	T3P_ERR_PLAN,		// no calculated plan (base 0): a table-only system, edited on the PC (dm32-sysmgr.py)
++	T3P_ERR_LCN,		// a channel's LCN 0 or past 4094, or the plan's first LCN
++	T3P_ERR_BAND,		// a channel's receive frequency outside the DM-32UV's bands
++	T3P_ERR_PLAN,		// a channel from the plan with no plan, or below its first LCN
++	T3P_ERR_TX_FREQ,	// a known transmit frequency outside 100-1000 MHz
++	T3P_ERR_CHAN_CC,
++	T3P_ERR_DUP_LCN,	// two channels of one site (or of the system) with one LCN
++	T3P_ERR_CTRL_MAX,	// more than T3P_CTRL_MAX control channels
++	T3P_ERR_GROUP,		// a channel of a site that is not there
++	T3P_ERR_SITE_ID,	// past the model's site bits
++	T3P_ERR_SITE_DUP,	// two sites with one ID
++	T3P_ERR_SITE_NAME,	// empty
++	// Only t3p_check (start): what a draft may lack
++	T3P_ERR_NEED_MODEL,
++	T3P_ERR_NEED_NET,
++	T3P_ERR_NEED_PAR,
++	T3P_ERR_NEED_CC,
++	T3P_ERR_NO_CTRL,	// no control channel on an enabled site or the system
++	T3P_ERR_RX_UNKNOWN,	// a channel the radio would read with no receive frequency
++	T3P_ERR_LCN_CONFLICT,	// one LCN at two frequencies among the channels read (the radio keeps one table)
++	T3P_ERR_SITES_OFF,	// sites defined, every one disabled
+ 	T3P_ERR_COUNT
+ } t3p_err_t;
+ 
+-// A new profile: the defaults of tools/dm32-t3-lab.py (made-up frequencies: edit before use), monitor and private on
++// What a field is (Objective 2's classes): known, not known yet, not applicable, required and missing
++typedef enum { T3P_KNOWN, T3P_UNKNOWN, T3P_NA, T3P_MISSING } t3p_status_t;
++typedef enum { T3P_F_MODEL, T3P_F_NET, T3P_F_PAR, T3P_F_CC, T3P_F_OWN_ID, T3P_F_PLAN, T3P_F_SITES, T3P_F_TX } t3p_field_t;
++
++// A new profile: the defaults of tools/dm32-t3-lab.py (made-up frequencies: edit before use), monitor and private on,
++// one control channel at LCN 1 from the plan
+ void t3p_default(t3p_t *p, uint8_t n);
+-// The MS receive and transmit Hz of a logical channel on the profile's fixed plan; false when lcn is below the plan
++// The MS receive and transmit Hz of a logical channel on the profile's calculated plan; false with no plan or when lcn
++// is below the plan
+ bool t3p_lcn_hz(const t3p_t *p, uint16_t lcn, uint32_t *rx_hz, uint32_t *tx_hz);
+-// T3P_OK or the first problem
+-t3p_err_t t3p_check(const t3p_t *p);
+-// The model's network bits (9, 7, 4, 2)
++// Whether hz is in the radio's receive bands (136-174, 400-480 MHz)
++bool t3p_in_band(uint32_t hz);
++// The model's network bits (9, 7, 4, 2) and site bits (12 less them)
+ uint8_t t3p_net_bits(uint8_t model);
+-// The system record (T3P_SYS_LEN octets) and the control channel's entry (T3P_ENTRY_LEN) of system n. False (nothing
+-// written) unless t3p_check passes
+-bool t3p_encode(const t3p_t *p, uint8_t n, uint8_t sys[T3P_SYS_LEN], uint8_t entry[T3P_ENTRY_LEN]);
+-// The fields of a stored record (old, oldlen octets) this editor does not show, copied into a record t3p_encode
+-// just made (sys, room for T3P_SYS_MAX octets): the fallback channel and its check, the fallback hold, the leave level,
+-// power save, the learning switch of the plan and the site list. Returns the new record's length (T3P_SYS_LEN, or
+-// more with sites). An old record that is not a Tier III one (or none) adds nothing. Never the transmit or key flags
+-int t3p_keep(const uint8_t *old, int oldlen, uint8_t *sys);
+-// A stored system record (len octets) into p; ctrl_lcn from the first control entry found by the caller (0: none).
+-// False when it isn't a Tier III record or is too short. A record with its transmit flag set decodes with tx set
++uint8_t t3p_site_bits(uint8_t model);
++// T3P_OK or the first problem; *at (when not NULL) the channel or site it is about, 0xFF none
++t3p_err_t t3p_check_store(const t3p_t *p, uint8_t *at);
++t3p_err_t t3p_check(const t3p_t *p, uint8_t *at);
++t3p_status_t t3p_field(const t3p_t *p, t3p_field_t f);
++// Channels marked from the plan take the plan's frequencies (no plan or off the plan: left as they are)
++void t3p_apply_plan(t3p_t *p);
++// Whether a channel's group is read by the radio (the system's, or an enabled site's)
++bool t3p_group_on(const t3p_t *p, uint8_t group);
++// Counts: control channels, and the channels of group (T3P_GROUP_SYSTEM: the system's)
++uint8_t t3p_ctrl_count(const t3p_t *p);
++uint8_t t3p_group_count(const t3p_t *p, uint8_t group);
++// The lowest group no site has; 0xFF none
++uint8_t t3p_free_group(const t3p_t *p);
++// The index of the site of group g, -1 none
++int t3p_site_of(const t3p_t *p, uint8_t group);
++// Remove channel i or site i (the latter only without channels: false otherwise); the stored entry is noted in gone
++void t3p_del_chan(t3p_t *p, uint8_t i);
++bool t3p_del_site(t3p_t *p, uint8_t i);
++
++// The system record of system n into sys (room for T3P_SYS_MAX): its length; 0 (nothing written) unless
++// t3p_check_store passes. Unknown fields are written as their markers, the site list is the enabled sites' IDs
++int t3p_encode(const t3p_t *p, uint8_t n, uint8_t *sys);
++// Channel i's entry (T3P_ENTRY_LEN) and site i's (T3P_SITE_LEN). ready: t3p_check passed (the control flag; else
++// T3P_EF_CAND)
++void t3p_encode_chan(const t3p_t *p, uint8_t i, uint8_t n, bool ready, uint8_t e[T3P_ENTRY_LEN]);
++void t3p_encode_site(const t3p_t *p, uint8_t i, uint8_t n, uint8_t e[T3P_SITE_LEN]);
++// The fields of a stored record (old, oldlen octets) this editor does not show, copied into a record t3p_encode just
++// made (sys): the fallback channel and its check, the fallback hold, the leave level, power save and the learning
++// switch of the plan. An old record that is not a Tier III one (or none) adds nothing. Never the transmit or key flags
++void t3p_keep(const uint8_t *old, int oldlen, uint8_t *sys);
++// A stored system record (len octets) into p (no channels; sites only as the record's list names them). False when it
++// isn't a Tier III record or is too short. A record with its transmit flag set decodes with tx set
+ bool t3p_decode(const uint8_t *sys, int len, t3p_t *p, bool *tx);
++// One of the system's entries (e: header and body, len octets) stored at entry at, into p: a channel or a site the
++// editor holds, or counted in kept. Call in entry order, after t3p_decode
++void t3p_add_entry(t3p_t *p, uint8_t at, const uint8_t *e, int len);
+ // Whether a stored record would let the radio transmit (its header's CODEPLUG_SYS_TX)
+ bool t3p_record_tx(const uint8_t *sys, int len);
+ #endif
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 3f870a94..6c433700 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -5823,8 +5823,8 @@ msgid "Listening"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_NOT_USABLE"
+-msgid "Not usable"
++msgctxt "T3M_VALUE_DRAFT"
++msgid "Draft"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5873,8 +5873,8 @@ msgid "Its record may transmit: not started here"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_NOT_USABLE"
+-msgid "No control channel: edit it first"
++msgctxt "T3M_WHY_DRAFT"
++msgid "A draft: complete it in Edit first"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5903,38 +5903,138 @@ msgid "Delete system?"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_NAME"
+-msgid "Name"
++msgctxt "T3M_VALUE_UNKNOWN_NEEDED"
++msgid "Unknown (needed)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_CONTROL"
+-msgid "Control LCN"
++msgctxt "T3M_ERR_NAME"
++msgid "Give it a name first"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_BASE"
+-msgid "Plan base TX"
++msgctxt "T3M_ERR_NET"
++msgid "Network too big for the model"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_FIRST"
+-msgid "First LCN"
++msgctxt "T3M_ERR_CC"
++msgid "Color code is 0-15"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_SPACING"
+-msgid "Spacing"
++msgctxt "T3M_ERR_ID"
++msgid "Own ID too big"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_SPLIT"
+-msgid "Split"
++msgctxt "T3M_ERR_SEP"
++msgid "Spacing not valid"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_TX_LOW"
+-msgid "TX below RX"
++msgctxt "T3M_ERR_LCN_RANGE"
++msgid "LCN must be 1-4094"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_RX_BAND"
++msgid "RX outside 136-174 / 400-480 MHz"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN_CHAN"
++msgid "Channel not on the plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_TX_FREQ"
++msgid "TX frequency not valid"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_CHAN_CC"
++msgid "Channel color code is 0-15"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_DUP_LCN"
++msgid "That LCN is already in the table"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_CTRL_MAX"
++msgid "At most 4 control channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_GROUP"
++msgid "Channel's site is missing"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_ID"
++msgid "Site ID too big for the model"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_DUP"
++msgid "Another site has that ID"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_NAME"
++msgid "Give the site a name"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_MODEL"
++msgid "Model unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_NET"
++msgid "Network unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_PAR"
++msgid "Category unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_CC"
++msgid "Color code unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_CTRL"
++msgid "No control channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_RX"
++msgid "A channel's RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_LCN_CONFLICT"
++msgid "One LCN, two frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITES_OFF"
++msgid "Every site is disabled"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_STATUS"
++msgid "Status"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_NAME"
++msgid "Name"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5962,6 +6062,41 @@ msgctxt "T3M_FIELD_OWN_ID"
+ msgid "Own ID"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_CHANNELS"
++msgid "Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITES"
++msgid "Sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_BASE"
++msgid "Plan base TX"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_FIRST"
++msgid "First LCN"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SPACING"
++msgid "Spacing"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SPLIT"
++msgid "Split"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_TX_LOW"
++msgid "TX below RX"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_FIELD_MONITOR"
+ msgid "All talkgroups"
+@@ -5998,53 +6133,53 @@ msgid "Save"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_RADIO_ID"
+-msgid "Radio's ID"
++msgctxt "T3M_VALUE_INVALID"
++msgid "Not valid"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_NEVER"
+-msgid "Never (listen only)"
++msgctxt "T3M_VALUE_RADIO_ID"
++msgid "Radio's ID"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_NAME"
+-msgid "Give it a name first"
++msgctxt "T3M_VALUE_CTRL_SUFFIX"
++msgid " control)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_NET"
+-msgid "Network too big for the model"
++msgctxt "T3M_VALUE_ANY_SITE"
++msgid "Any (none set)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_CC"
+-msgid "Color code is 0-15"
++msgctxt "T3M_VALUE_OFF_SUFFIX"
++msgid " off)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_ID"
+-msgid "Own ID too big"
++msgctxt "T3M_VALUE_TABLE_ONLY"
++msgid "None (table only)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_LCN"
+-msgid "Control LCN below the plan"
++msgctxt "T3M_VALUE_NOT_USED"
++msgid "Not used"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_BAND"
+-msgid "Control channel outside the radio's bands"
++msgctxt "T3M_VALUE_NEVER"
++msgid "Never (listen only)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_PLAN"
+-msgid "Table-only plan: edit it on the PC"
++msgctxt "T3M_TOAST_NOT_SAVED"
++msgid "Not saved"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_NO_TX"
+-msgid "This radio only listens"
++msgctxt "T3M_TOAST_DRAFT"
++msgid "Saved as draft"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6057,6 +6192,21 @@ msgctxt "T3M_TOAST_KEPT"
+ msgid " entries kept)"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_UNKNOWN"
++msgid "Set to unknown: a draft until known"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_READY"
++msgid "Every needed field is known"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_TX"
++msgid "This radio only listens"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+@@ -6067,6 +6217,186 @@ msgctxt "T3M_TITLE_EDIT"
+ msgid "Edit"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_EDIT2"
++msgid "OK change  0-9 type  Hold unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_SYSTEM_WIDE"
++msgid "System"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_ADD_CHANNEL"
++msgid "Add channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROLE_CONTROL"
++msgid "Control"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROLE_TRAFFIC"
++msgid "Traffic"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_RX_UNKNOWN"
++msgid "RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_TABLE_FULL"
++msgid "Table full: the radio reads 8 channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_CHANNELS"
++msgid "Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_LIST"
++msgid "OK open  Back"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_LCN"
++msgid "LCN"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_RX"
++msgid "RX frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_TX"
++msgid "TX frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_FROM_PLAN"
++msgid "From plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_ROLE"
++msgid "Role"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITE"
++msgid "Site"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_APPLY"
++msgid "Apply"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN"
++msgid "Unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN_NA"
++msgid "Unknown (not used)"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_SYSTEMS_CC"
++msgid "System's"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_CONFIRM_DELETE"
++msgid "OK again: delete"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_FREQ"
++msgid "Type MHz with 5 decimals; hold OK: unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_PLAN"
++msgid "No calculated plan: type the frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_CC"
++msgid "Type 0-15; hold OK: the system's"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_DELETED_APPLY"
++msgid "Deleted: Save to keep"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_NEW"
++msgid "New"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_CHANNEL"
++msgid "Channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_ADD_SITE"
++msgid "Add site"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_DISABLED"
++msgid "Off"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_ENABLED"
++msgid "On"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITES_FULL"
++msgid "At most 8 sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_SITES"
++msgid "Sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITE_ID"
++msgid "Site ID"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_ENABLED"
++msgid "Enabled"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITE_CHANS"
++msgid "Pick a channel's site in Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITE_USED"
++msgid "Its channels first: move or delete them"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_SITE"
++msgid "Site"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_EDIT"
+ msgid "OK change  0-9 type  Back"
+@@ -6098,8 +6428,8 @@ msgid "State"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_SYSTEM"
+-msgid "System"
++msgctxt "T3M_MON_PROFILE"
++msgid "Profile"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6118,13 +6448,13 @@ msgid "Call"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_LEVEL"
+-msgid "Signal"
++msgctxt "T3M_MON_RSSI"
++msgid "RSSI"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_CSBK"
+-msgid "CSBK / CRC bad"
++msgctxt "T3M_MON_CRC"
++msgid "CSBK CRC ok / bad"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6133,13 +6463,28 @@ msgid "Grants / followed"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_HUNTS"
+-msgid "Hunts / returns"
++msgctxt "T3M_MON_UNMAPPED"
++msgid "Unmapped grants"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_OTHER"
+-msgid "Foreign / unmapped"
++msgctxt "T3M_MON_RETURNS"
++msgid "Returns to control"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_HUNTS2"
++msgid "Hunts"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_FOREIGN"
++msgid "Other systems"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_RXONLY"
++msgid "RX only"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6147,6 +6492,21 @@ msgctxt "T3M_MON_TX"
+ msgid "TX sent"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_PRIVATE_CALL"
++msgid "Private call"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_YES"
++msgid "Yes"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_NO"
++msgid "No"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_TX_NOT_BUILT"
+ msgid " no TX"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index 80da0444..81e6bfcd 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -5823,8 +5823,8 @@ msgid "Listening"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_NOT_USABLE"
+-msgid "Not usable"
++msgctxt "T3M_VALUE_DRAFT"
++msgid "Draft"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5873,8 +5873,8 @@ msgid "Its record may transmit: not started here"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_NOT_USABLE"
+-msgid "No control channel: edit it first"
++msgctxt "T3M_WHY_DRAFT"
++msgid "A draft: complete it in Edit first"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5903,38 +5903,138 @@ msgid "Delete system?"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_NAME"
+-msgid "Name"
++msgctxt "T3M_VALUE_UNKNOWN_NEEDED"
++msgid "Unknown (needed)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_CONTROL"
+-msgid "Control LCN"
++msgctxt "T3M_ERR_NAME"
++msgid "Give it a name first"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_BASE"
+-msgid "Plan base TX"
++msgctxt "T3M_ERR_NET"
++msgid "Network too big for the model"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_FIRST"
+-msgid "First LCN"
++msgctxt "T3M_ERR_CC"
++msgid "Color code is 0-15"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_SPACING"
+-msgid "Spacing"
++msgctxt "T3M_ERR_ID"
++msgid "Own ID too big"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_SPLIT"
+-msgid "Split"
++msgctxt "T3M_ERR_SEP"
++msgid "Spacing not valid"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_TX_LOW"
+-msgid "TX below RX"
++msgctxt "T3M_ERR_LCN_RANGE"
++msgid "LCN must be 1-4094"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_RX_BAND"
++msgid "RX outside 136-174 / 400-480 MHz"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN_CHAN"
++msgid "Channel not on the plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_TX_FREQ"
++msgid "TX frequency not valid"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_CHAN_CC"
++msgid "Channel color code is 0-15"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_DUP_LCN"
++msgid "That LCN is already in the table"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_CTRL_MAX"
++msgid "At most 4 control channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_GROUP"
++msgid "Channel's site is missing"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_ID"
++msgid "Site ID too big for the model"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_DUP"
++msgid "Another site has that ID"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_NAME"
++msgid "Give the site a name"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_MODEL"
++msgid "Model unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_NET"
++msgid "Network unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_PAR"
++msgid "Category unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_CC"
++msgid "Color code unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_CTRL"
++msgid "No control channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_RX"
++msgid "A channel's RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_LCN_CONFLICT"
++msgid "One LCN, two frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITES_OFF"
++msgid "Every site is disabled"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_STATUS"
++msgid "Status"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_NAME"
++msgid "Name"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5962,6 +6062,41 @@ msgctxt "T3M_FIELD_OWN_ID"
+ msgid "Own ID"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_CHANNELS"
++msgid "Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITES"
++msgid "Sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_BASE"
++msgid "Plan base TX"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_FIRST"
++msgid "First LCN"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SPACING"
++msgid "Spacing"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SPLIT"
++msgid "Split"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_TX_LOW"
++msgid "TX below RX"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_FIELD_MONITOR"
+ msgid "All talkgroups"
+@@ -5998,53 +6133,53 @@ msgid "Save"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_RADIO_ID"
+-msgid "Radio's ID"
++msgctxt "T3M_VALUE_INVALID"
++msgid "Not valid"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_NEVER"
+-msgid "Never (listen only)"
++msgctxt "T3M_VALUE_RADIO_ID"
++msgid "Radio's ID"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_NAME"
+-msgid "Give it a name first"
++msgctxt "T3M_VALUE_CTRL_SUFFIX"
++msgid " control)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_NET"
+-msgid "Network too big for the model"
++msgctxt "T3M_VALUE_ANY_SITE"
++msgid "Any (none set)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_CC"
+-msgid "Color code is 0-15"
++msgctxt "T3M_VALUE_OFF_SUFFIX"
++msgid " off)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_ID"
+-msgid "Own ID too big"
++msgctxt "T3M_VALUE_TABLE_ONLY"
++msgid "None (table only)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_LCN"
+-msgid "Control LCN below the plan"
++msgctxt "T3M_VALUE_NOT_USED"
++msgid "Not used"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_BAND"
+-msgid "Control channel outside the radio's bands"
++msgctxt "T3M_VALUE_NEVER"
++msgid "Never (listen only)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_PLAN"
+-msgid "Table-only plan: edit it on the PC"
++msgctxt "T3M_TOAST_NOT_SAVED"
++msgid "Not saved"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_NO_TX"
+-msgid "This radio only listens"
++msgctxt "T3M_TOAST_DRAFT"
++msgid "Saved as draft"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6057,6 +6192,21 @@ msgctxt "T3M_TOAST_KEPT"
+ msgid " entries kept)"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_UNKNOWN"
++msgid "Set to unknown: a draft until known"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_READY"
++msgid "Every needed field is known"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_TX"
++msgid "This radio only listens"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+@@ -6067,6 +6217,186 @@ msgctxt "T3M_TITLE_EDIT"
+ msgid "Edit"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_EDIT2"
++msgid "OK change  0-9 type  Hold unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_SYSTEM_WIDE"
++msgid "System"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_ADD_CHANNEL"
++msgid "Add channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROLE_CONTROL"
++msgid "Control"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROLE_TRAFFIC"
++msgid "Traffic"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_RX_UNKNOWN"
++msgid "RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_TABLE_FULL"
++msgid "Table full: the radio reads 8 channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_CHANNELS"
++msgid "Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_LIST"
++msgid "OK open  Back"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_LCN"
++msgid "LCN"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_RX"
++msgid "RX frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_TX"
++msgid "TX frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_FROM_PLAN"
++msgid "From plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_ROLE"
++msgid "Role"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITE"
++msgid "Site"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_APPLY"
++msgid "Apply"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN"
++msgid "Unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN_NA"
++msgid "Unknown (not used)"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_SYSTEMS_CC"
++msgid "System's"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_CONFIRM_DELETE"
++msgid "OK again: delete"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_FREQ"
++msgid "Type MHz with 5 decimals; hold OK: unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_PLAN"
++msgid "No calculated plan: type the frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_CC"
++msgid "Type 0-15; hold OK: the system's"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_DELETED_APPLY"
++msgid "Deleted: Save to keep"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_NEW"
++msgid "New"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_CHANNEL"
++msgid "Channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_ADD_SITE"
++msgid "Add site"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_DISABLED"
++msgid "Off"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_ENABLED"
++msgid "On"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITES_FULL"
++msgid "At most 8 sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_SITES"
++msgid "Sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITE_ID"
++msgid "Site ID"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_ENABLED"
++msgid "Enabled"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITE_CHANS"
++msgid "Pick a channel's site in Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITE_USED"
++msgid "Its channels first: move or delete them"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_SITE"
++msgid "Site"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_EDIT"
+ msgid "OK change  0-9 type  Back"
+@@ -6098,8 +6428,8 @@ msgid "State"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_SYSTEM"
+-msgid "System"
++msgctxt "T3M_MON_PROFILE"
++msgid "Profile"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6118,13 +6448,13 @@ msgid "Call"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_LEVEL"
+-msgid "Signal"
++msgctxt "T3M_MON_RSSI"
++msgid "RSSI"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_CSBK"
+-msgid "CSBK / CRC bad"
++msgctxt "T3M_MON_CRC"
++msgid "CSBK CRC ok / bad"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6133,13 +6463,28 @@ msgid "Grants / followed"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_HUNTS"
+-msgid "Hunts / returns"
++msgctxt "T3M_MON_UNMAPPED"
++msgid "Unmapped grants"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_OTHER"
+-msgid "Foreign / unmapped"
++msgctxt "T3M_MON_RETURNS"
++msgid "Returns to control"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_HUNTS2"
++msgid "Hunts"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_FOREIGN"
++msgid "Other systems"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_RXONLY"
++msgid "RX only"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6147,6 +6492,21 @@ msgctxt "T3M_MON_TX"
+ msgid "TX sent"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_PRIVATE_CALL"
++msgid "Private call"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_YES"
++msgid "Yes"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_NO"
++msgid "No"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_TX_NOT_BUILT"
+ msgid " no TX"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 58394587..7ccb06ca 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -5823,8 +5823,8 @@ msgid "Listening"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_NOT_USABLE"
+-msgid "Not usable"
++msgctxt "T3M_VALUE_DRAFT"
++msgid "Draft"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5873,8 +5873,8 @@ msgid "Its record may transmit: not started here"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_NOT_USABLE"
+-msgid "No control channel: edit it first"
++msgctxt "T3M_WHY_DRAFT"
++msgid "A draft: complete it in Edit first"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5903,38 +5903,138 @@ msgid "Delete system?"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_NAME"
+-msgid "Name"
++msgctxt "T3M_VALUE_UNKNOWN_NEEDED"
++msgid "Unknown (needed)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_CONTROL"
+-msgid "Control LCN"
++msgctxt "T3M_ERR_NAME"
++msgid "Give it a name first"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_BASE"
+-msgid "Plan base TX"
++msgctxt "T3M_ERR_NET"
++msgid "Network too big for the model"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_FIRST"
+-msgid "First LCN"
++msgctxt "T3M_ERR_CC"
++msgid "Color code is 0-15"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_SPACING"
+-msgid "Spacing"
++msgctxt "T3M_ERR_ID"
++msgid "Own ID too big"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_SPLIT"
+-msgid "Split"
++msgctxt "T3M_ERR_SEP"
++msgid "Spacing not valid"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_TX_LOW"
+-msgid "TX below RX"
++msgctxt "T3M_ERR_LCN_RANGE"
++msgid "LCN must be 1-4094"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_RX_BAND"
++msgid "RX outside 136-174 / 400-480 MHz"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN_CHAN"
++msgid "Channel not on the plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_TX_FREQ"
++msgid "TX frequency not valid"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_CHAN_CC"
++msgid "Channel color code is 0-15"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_DUP_LCN"
++msgid "That LCN is already in the table"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_CTRL_MAX"
++msgid "At most 4 control channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_GROUP"
++msgid "Channel's site is missing"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_ID"
++msgid "Site ID too big for the model"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_DUP"
++msgid "Another site has that ID"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_NAME"
++msgid "Give the site a name"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_MODEL"
++msgid "Model unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_NET"
++msgid "Network unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_PAR"
++msgid "Category unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_CC"
++msgid "Color code unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_CTRL"
++msgid "No control channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_RX"
++msgid "A channel's RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_LCN_CONFLICT"
++msgid "One LCN, two frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITES_OFF"
++msgid "Every site is disabled"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_STATUS"
++msgid "Status"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_NAME"
++msgid "Name"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5962,6 +6062,41 @@ msgctxt "T3M_FIELD_OWN_ID"
+ msgid "Own ID"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_CHANNELS"
++msgid "Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITES"
++msgid "Sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_BASE"
++msgid "Plan base TX"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_FIRST"
++msgid "First LCN"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SPACING"
++msgid "Spacing"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SPLIT"
++msgid "Split"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_TX_LOW"
++msgid "TX below RX"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_FIELD_MONITOR"
+ msgid "All talkgroups"
+@@ -5998,53 +6133,53 @@ msgid "Save"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_RADIO_ID"
+-msgid "Radio's ID"
++msgctxt "T3M_VALUE_INVALID"
++msgid "Not valid"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_NEVER"
+-msgid "Never (listen only)"
++msgctxt "T3M_VALUE_RADIO_ID"
++msgid "Radio's ID"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_NAME"
+-msgid "Give it a name first"
++msgctxt "T3M_VALUE_CTRL_SUFFIX"
++msgid " control)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_NET"
+-msgid "Network too big for the model"
++msgctxt "T3M_VALUE_ANY_SITE"
++msgid "Any (none set)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_CC"
+-msgid "Color code is 0-15"
++msgctxt "T3M_VALUE_OFF_SUFFIX"
++msgid " off)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_ID"
+-msgid "Own ID too big"
++msgctxt "T3M_VALUE_TABLE_ONLY"
++msgid "None (table only)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_LCN"
+-msgid "Control LCN below the plan"
++msgctxt "T3M_VALUE_NOT_USED"
++msgid "Not used"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_BAND"
+-msgid "Control channel outside the radio's bands"
++msgctxt "T3M_VALUE_NEVER"
++msgid "Never (listen only)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_PLAN"
+-msgid "Table-only plan: edit it on the PC"
++msgctxt "T3M_TOAST_NOT_SAVED"
++msgid "Not saved"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_NO_TX"
+-msgid "This radio only listens"
++msgctxt "T3M_TOAST_DRAFT"
++msgid "Saved as draft"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6057,6 +6192,21 @@ msgctxt "T3M_TOAST_KEPT"
+ msgid " entries kept)"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_UNKNOWN"
++msgid "Set to unknown: a draft until known"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_READY"
++msgid "Every needed field is known"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_TX"
++msgid "This radio only listens"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+@@ -6067,6 +6217,186 @@ msgctxt "T3M_TITLE_EDIT"
+ msgid "Edit"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_EDIT2"
++msgid "OK change  0-9 type  Hold unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_SYSTEM_WIDE"
++msgid "System"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_ADD_CHANNEL"
++msgid "Add channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROLE_CONTROL"
++msgid "Control"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROLE_TRAFFIC"
++msgid "Traffic"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_RX_UNKNOWN"
++msgid "RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_TABLE_FULL"
++msgid "Table full: the radio reads 8 channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_CHANNELS"
++msgid "Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_LIST"
++msgid "OK open  Back"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_LCN"
++msgid "LCN"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_RX"
++msgid "RX frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_TX"
++msgid "TX frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_FROM_PLAN"
++msgid "From plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_ROLE"
++msgid "Role"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITE"
++msgid "Site"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_APPLY"
++msgid "Apply"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN"
++msgid "Unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN_NA"
++msgid "Unknown (not used)"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_SYSTEMS_CC"
++msgid "System's"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_CONFIRM_DELETE"
++msgid "OK again: delete"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_FREQ"
++msgid "Type MHz with 5 decimals; hold OK: unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_PLAN"
++msgid "No calculated plan: type the frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_CC"
++msgid "Type 0-15; hold OK: the system's"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_DELETED_APPLY"
++msgid "Deleted: Save to keep"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_NEW"
++msgid "New"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_CHANNEL"
++msgid "Channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_ADD_SITE"
++msgid "Add site"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_DISABLED"
++msgid "Off"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_ENABLED"
++msgid "On"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITES_FULL"
++msgid "At most 8 sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_SITES"
++msgid "Sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITE_ID"
++msgid "Site ID"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_ENABLED"
++msgid "Enabled"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITE_CHANS"
++msgid "Pick a channel's site in Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITE_USED"
++msgid "Its channels first: move or delete them"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_SITE"
++msgid "Site"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_EDIT"
+ msgid "OK change  0-9 type  Back"
+@@ -6098,8 +6428,8 @@ msgid "State"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_SYSTEM"
+-msgid "System"
++msgctxt "T3M_MON_PROFILE"
++msgid "Profile"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6118,13 +6448,13 @@ msgid "Call"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_LEVEL"
+-msgid "Signal"
++msgctxt "T3M_MON_RSSI"
++msgid "RSSI"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_CSBK"
+-msgid "CSBK / CRC bad"
++msgctxt "T3M_MON_CRC"
++msgid "CSBK CRC ok / bad"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6133,13 +6463,28 @@ msgid "Grants / followed"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_HUNTS"
+-msgid "Hunts / returns"
++msgctxt "T3M_MON_UNMAPPED"
++msgid "Unmapped grants"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_OTHER"
+-msgid "Foreign / unmapped"
++msgctxt "T3M_MON_RETURNS"
++msgid "Returns to control"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_HUNTS2"
++msgid "Hunts"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_FOREIGN"
++msgid "Other systems"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_RXONLY"
++msgid "RX only"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6147,6 +6492,21 @@ msgctxt "T3M_MON_TX"
+ msgid "TX sent"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_PRIVATE_CALL"
++msgid "Private call"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_YES"
++msgid "Yes"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_NO"
++msgid "No"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_TX_NOT_BUILT"
+ msgid " no TX"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index 15a67702..5526aeaf 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -5825,8 +5825,8 @@ msgid "Listening"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_NOT_USABLE"
+-msgid "Not usable"
++msgctxt "T3M_VALUE_DRAFT"
++msgid "Draft"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5875,8 +5875,8 @@ msgid "Its record may transmit: not started here"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_NOT_USABLE"
+-msgid "No control channel: edit it first"
++msgctxt "T3M_WHY_DRAFT"
++msgid "A draft: complete it in Edit first"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5905,38 +5905,138 @@ msgid "Delete system?"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_NAME"
+-msgid "Name"
++msgctxt "T3M_VALUE_UNKNOWN_NEEDED"
++msgid "Unknown (needed)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_CONTROL"
+-msgid "Control LCN"
++msgctxt "T3M_ERR_NAME"
++msgid "Give it a name first"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_BASE"
+-msgid "Plan base TX"
++msgctxt "T3M_ERR_NET"
++msgid "Network too big for the model"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_FIRST"
+-msgid "First LCN"
++msgctxt "T3M_ERR_CC"
++msgid "Color code is 0-15"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_SPACING"
+-msgid "Spacing"
++msgctxt "T3M_ERR_ID"
++msgid "Own ID too big"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_SPLIT"
+-msgid "Split"
++msgctxt "T3M_ERR_SEP"
++msgid "Spacing not valid"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_FIELD_TX_LOW"
+-msgid "TX below RX"
++msgctxt "T3M_ERR_LCN_RANGE"
++msgid "LCN must be 1-4094"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_RX_BAND"
++msgid "RX outside 136-174 / 400-480 MHz"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN_CHAN"
++msgid "Channel not on the plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_TX_FREQ"
++msgid "TX frequency not valid"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_CHAN_CC"
++msgid "Channel color code is 0-15"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_DUP_LCN"
++msgid "That LCN is already in the table"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_CTRL_MAX"
++msgid "At most 4 control channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_GROUP"
++msgid "Channel's site is missing"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_ID"
++msgid "Site ID too big for the model"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_DUP"
++msgid "Another site has that ID"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITE_NAME"
++msgid "Give the site a name"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_MODEL"
++msgid "Model unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_NET"
++msgid "Network unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_PAR"
++msgid "Category unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_CC"
++msgid "Color code unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_CTRL"
++msgid "No control channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_NEED_RX"
++msgid "A channel's RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_LCN_CONFLICT"
++msgid "One LCN, two frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_SITES_OFF"
++msgid "Every site is disabled"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_STATUS"
++msgid "Status"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_NAME"
++msgid "Name"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -5964,6 +6064,41 @@ msgctxt "T3M_FIELD_OWN_ID"
+ msgid "Own ID"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_CHANNELS"
++msgid "Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITES"
++msgid "Sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_BASE"
++msgid "Plan base TX"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_FIRST"
++msgid "First LCN"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SPACING"
++msgid "Spacing"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SPLIT"
++msgid "Split"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_TX_LOW"
++msgid "TX below RX"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_FIELD_MONITOR"
+ msgid "All talkgroups"
+@@ -6000,53 +6135,53 @@ msgid "Save"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_RADIO_ID"
+-msgid "Radio's ID"
++msgctxt "T3M_VALUE_INVALID"
++msgid "Not valid"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_VALUE_NEVER"
+-msgid "Never (listen only)"
++msgctxt "T3M_VALUE_RADIO_ID"
++msgid "Radio's ID"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_NAME"
+-msgid "Give it a name first"
++msgctxt "T3M_VALUE_CTRL_SUFFIX"
++msgid " control)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_NET"
+-msgid "Network too big for the model"
++msgctxt "T3M_VALUE_ANY_SITE"
++msgid "Any (none set)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_CC"
+-msgid "Color code is 0-15"
++msgctxt "T3M_VALUE_OFF_SUFFIX"
++msgid " off)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_ID"
+-msgid "Own ID too big"
++msgctxt "T3M_VALUE_TABLE_ONLY"
++msgid "None (table only)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_LCN"
+-msgid "Control LCN below the plan"
++msgctxt "T3M_VALUE_NOT_USED"
++msgid "Not used"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_BAND"
+-msgid "Control channel outside the radio's bands"
++msgctxt "T3M_VALUE_NEVER"
++msgid "Never (listen only)"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_ERR_PLAN"
+-msgid "Table-only plan: edit it on the PC"
++msgctxt "T3M_TOAST_NOT_SAVED"
++msgid "Not saved"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_WHY_NO_TX"
+-msgid "This radio only listens"
++msgctxt "T3M_TOAST_DRAFT"
++msgid "Saved as draft"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6059,6 +6194,21 @@ msgctxt "T3M_TOAST_KEPT"
+ msgid " entries kept)"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_UNKNOWN"
++msgid "Set to unknown: a draft until known"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_READY"
++msgid "Every needed field is known"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_TX"
++msgid "This radio only listens"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+@@ -6069,6 +6219,186 @@ msgctxt "T3M_TITLE_EDIT"
+ msgid "Edit"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_EDIT2"
++msgid "OK change  0-9 type  Hold unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_SYSTEM_WIDE"
++msgid "System"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_ADD_CHANNEL"
++msgid "Add channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROLE_CONTROL"
++msgid "Control"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROLE_TRAFFIC"
++msgid "Traffic"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_RX_UNKNOWN"
++msgid "RX unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_TABLE_FULL"
++msgid "Table full: the radio reads 8 channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_CHANNELS"
++msgid "Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_LIST"
++msgid "OK open  Back"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_LCN"
++msgid "LCN"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_RX"
++msgid "RX frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_TX"
++msgid "TX frequency"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_FROM_PLAN"
++msgid "From plan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_ROLE"
++msgid "Role"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITE"
++msgid "Site"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_APPLY"
++msgid "Apply"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN"
++msgid "Unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_UNKNOWN_NA"
++msgid "Unknown (not used)"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_SYSTEMS_CC"
++msgid "System's"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_CONFIRM_DELETE"
++msgid "OK again: delete"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_FREQ"
++msgid "Type MHz with 5 decimals; hold OK: unknown"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_PLAN"
++msgid "No calculated plan: type the frequencies"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_HINT_CC"
++msgid "Type 0-15; hold OK: the system's"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_DELETED_APPLY"
++msgid "Deleted: Save to keep"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_NEW"
++msgid "New"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_CHANNEL"
++msgid "Channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ROW_ADD_SITE"
++msgid "Add site"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_DISABLED"
++msgid "Off"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_ENABLED"
++msgid "On"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITES_FULL"
++msgid "At most 8 sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_SITES"
++msgid "Sites"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_SITE_ID"
++msgid "Site ID"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_FIELD_ENABLED"
++msgid "Enabled"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITE_CHANS"
++msgid "Pick a channel's site in Channels"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_SITE_USED"
++msgid "Its channels first: move or delete them"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TITLE_SITE"
++msgid "Site"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_EDIT"
+ msgid "OK change  0-9 type  Back"
+@@ -6100,8 +6430,8 @@ msgid "State"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_SYSTEM"
+-msgid "System"
++msgctxt "T3M_MON_PROFILE"
++msgid "Profile"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6120,13 +6450,13 @@ msgid "Call"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_LEVEL"
+-msgid "Signal"
++msgctxt "T3M_MON_RSSI"
++msgid "RSSI"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_CSBK"
+-msgid "CSBK / CRC bad"
++msgctxt "T3M_MON_CRC"
++msgid "CSBK CRC ok / bad"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6135,13 +6465,28 @@ msgid "Grants / followed"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_HUNTS"
+-msgid "Hunts / returns"
++msgctxt "T3M_MON_UNMAPPED"
++msgid "Unmapped grants"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+-msgctxt "T3M_MON_OTHER"
+-msgid "Foreign / unmapped"
++msgctxt "T3M_MON_RETURNS"
++msgid "Returns to control"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_HUNTS2"
++msgid "Hunts"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_FOREIGN"
++msgid "Other systems"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_MON_RXONLY"
++msgid "RX only"
+ msgstr ""
+ 
+ #: core/ui/ui_t3mgr.c
+@@ -6149,6 +6494,21 @@ msgctxt "T3M_MON_TX"
+ msgid "TX sent"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_PRIVATE_CALL"
++msgid "Private call"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_YES"
++msgid "Yes"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_NO"
++msgid "No"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_TX_NOT_BUILT"
+ msgid " no TX"
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index dd3f7e65..677f3aab 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8283,6 +8283,10 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+ 	[SCR_T3_SYSTEMS] = &ui_t3m_systems_screen, [SCR_T3_SYSTEM] = &ui_t3m_system_screen,
+ 	[SCR_T3_EDIT] = &ui_t3m_edit_screen, [SCR_T3_DELETE] = &ui_t3m_delete_screen,
+ 	[SCR_T3_MONITOR] = &ui_t3m_monitor_screen,
++	[SCR_T3_CHANS] = &ui_t3m_chans_screen,
++	[SCR_T3_CHAN] = &ui_t3m_chan_screen,
++	[SCR_T3_SITES] = &ui_t3m_sites_screen,
++	[SCR_T3_SITE] = &ui_t3m_site_screen,
+ #endif
+ #if CONFIG_REF_TRIM
+ 	[SCR_REF_TRIM] = &trim_screen,
+diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
+index 2665fb71..5d9ba6a2 100644
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -51,8 +51,9 @@ typedef enum {
+ #endif
+ #if CONFIG_T3_MGR && CONFIG_DMR_TRUNK
+ 	// DM32-Trunking overlay: Tools > Trunked systems (ui_t3mgr.c): the profiles, one's actions (arg = its slot), its
+-	// editor, its delete, the monitor
++	// editor, its delete, the monitor; the editor's channel table, one channel, the sites, one site
+ 	SCR_T3_SYSTEMS, SCR_T3_SYSTEM, SCR_T3_EDIT, SCR_T3_DELETE, SCR_T3_MONITOR,
++	SCR_T3_CHANS, SCR_T3_CHAN, SCR_T3_SITES, SCR_T3_SITE,
+ #endif
+ 	SCR_COUNT
+ } ui_scr_t;
+@@ -131,7 +132,7 @@ typedef struct {
+ extern const ui_scr_def_t *const ui_scr[SCR_COUNT];
+ #if CONFIG_T3_MGR && CONFIG_DMR_TRUNK
+ extern const ui_scr_def_t ui_t3m_systems_screen, ui_t3m_system_screen, ui_t3m_edit_screen, ui_t3m_delete_screen,
+-	ui_t3m_monitor_screen;
++	ui_t3m_monitor_screen, ui_t3m_chans_screen, ui_t3m_chan_screen, ui_t3m_sites_screen, ui_t3m_site_screen;
+ #if CONFIG_CHANNEL_EDIT
+ // The keypad text entry (SCR_TEXT) for a name of at most max characters, kept into target on OK
+ void ui_menus_text_name(char *target, uint8_t max);
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index 9e29370b..ae7181a5 100644
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -552,23 +552,25 @@ typedef struct {
+ 	bool usable;		// it has a control channel and needs no key (radio_t3_usable)
+ 	bool tx;		// its record has the transmit flag (written by another tool): shown, never started here
+ 	bool running;		// the radio listens to it now
++	bool ready;		// the stored profile passes t3p_check (else it is a draft)
+ 	char name[T3P_NAME_LEN + 1];
+ } ui_t3m_slot_t;
+ // What the trunking monitor shows: a copy of the radio's Tier III view, only these fields
+ typedef struct {
+-	bool on, confirmed, call_group, tx_built;
++	bool on, confirmed, call_group, tx_built, listen_only;
+ 	int8_t sys;		// the profile running (ui_svc_t3m_running), -1: none or another system
+ 	uint8_t state, slot, cc;
+ 	uint16_t syscode, tscc_lcn, other;
+ 	int16_t level_dbm;
+-	uint32_t rx_hz, call_dst, call_src;
++	uint32_t rx_hz, call_dst;	// the call's talkgroup (0 a private call: no subscriber IDs are shown)
+ 	uint32_t csbk, crc_bad, grants, followed, unmapped, returns, hunts, foreign, sent, ra_tries;
+ } ui_t3m_mon_t;
+ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s);
+-// Profile n from the codeplug (its first control channel in ctrl_lcn); false: no Tier III record there
++// Profile n from the codeplug: the record, its channel table and sites (t3p_add_entry); false: no Tier III record there
+ bool ui_svc_t3m_read(uint8_t n, t3p_t *p, bool *tx);
+-// As storage jobs (UI_EV_SAVE_FAILED when the job fails). false: invalid, a write still going on, another firmware's
+-// codeplug, or no codeplug storage
++// As storage jobs (UI_EV_SAVE_FAILED when the job fails). false: not storable (t3p_check_store), a write still going
++// on, another firmware's codeplug, or no codeplug storage. A save that does not pass t3p_check stores a draft. One
++// journaled write holds the record, every changed entry and every removal
+ bool ui_svc_t3m_save(uint8_t n, const t3p_t *p);
+ bool ui_svc_t3m_delete(uint8_t n);
+ // Listen to profile n (staged and started from a job, listen only); stop listening
+diff --git a/core/ui/ui_svc_t3m.c b/core/ui/ui_svc_t3m.c
+index dacc9008..1fc420d4 100644
+--- a/core/ui/ui_svc_t3m.c
++++ b/core/ui/ui_svc_t3m.c
+@@ -19,7 +19,8 @@
+ #include "codeplug/codeplug_records.h"
+ #include "storage/storage.h"
+ 
+-#define ENTRIES_MAX	16u	// a system's entries one delete removes (more are left; the radio reads 8)
++#define ENTRIES_MAX	32u	// a system's entries one delete removes (more are left; the radio reads 8 channels)
++#define OPS_MAX		(1u + T3P_CHANS + T3P_SITES_MAX + T3P_GONE_MAX)
+ 
+ // The UI task fills these and posts a job; the job reads them. One job at a time (storage_job_busy)
+ static struct {
+@@ -27,6 +28,8 @@ static struct {
+ 	t3p_t p;
+ } jb;
+ static uint8_t rec[T3P_SYS_MAX];	// reads on the UI task: static, not on its short stack
++static uint8_t ent[T3P_ENTRY_HDR + 32u];
++static t3p_t slot_p;
+ static volatile int8_t running = -1;	// the profile the radio was asked to listen to, -1 none
+ 
+ static void failed(tr_id_t why)
+@@ -44,48 +47,35 @@ static int read_rec(uint8_t n)
+ 	return len > (int)sizeof rec ? (int)sizeof rec : len;
+ }
+ 
+-// System n's first control channel entry: its key (CODEPLUG_KEY_SYS_CHAN + index) and body; 0 when it has none.
+-// *others counts its other entries (channels, sites, plan rows), which the editor never changes
+-static uint16_t ctrl_entry(uint8_t n, uint8_t body[11], uint8_t *others)
++// System n's entries into p, in the radio's order (channels, then sites, then plan rows) by entry number
++static void read_entries(uint8_t n, t3p_t *p)
+ {
+ 	static const uint8_t classes[] = { CODEPLUG_ENTRY_CHANNEL, CODEPLUG_ENTRY_SITE, CODEPLUG_ENTRY_PLAN };
+ 	codeplug_sys_entry_t e;
+-	uint8_t tmp[11];
+-	uint16_t key = 0;
+-	uint8_t k = 0;
+ 	for (uint8_t c = 0; c < sizeof classes; c++) {
+ 		int at = -1;
+-		while (codeplug_sys_entry_next(&at, n, classes[c], &e, tmp, sizeof tmp) >= 0) {
+-			if (key == 0 && classes[c] == CODEPLUG_ENTRY_CHANNEL && (e.flags & CODEPLUG_ENTRY_CONTROL) != 0 &&
+-			    e.len >= 11u) {
+-				key = (uint16_t)(CODEPLUG_KEY_SYS_CHAN + at);
+-				memcpy(body, tmp, sizeof tmp);
+-			} else if (k < 0xFFu) {
+-				k++;
+-			}
++		while (codeplug_sys_entry_next(&at, n, classes[c], &e, &ent[T3P_ENTRY_HDR], sizeof ent - T3P_ENTRY_HDR) >= 0) {
++			ent[0] = e.system;
++			ent[1] = e.cls;
++			ent[2] = e.group;
++			ent[3] = e.flags;
++			int len = (int)(T3P_ENTRY_HDR + e.len);
++			t3p_add_entry(p, (uint8_t)at, ent, len > (int)sizeof ent ? (int)sizeof ent : len);
+ 		}
+ 	}
+-	*others = k;
+-	return key;
+-}
+-
+-static uint16_t ctrl_lcn(uint8_t n, uint8_t *others)
+-{
+-	uint8_t body[11];
+-	return ctrl_entry(n, body, others) != 0 ? (uint16_t)(body[0] | (body[1] << 8)) : 0u;
+ }
+ 
+ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s)
+ {
+ 	memset(s, 0, sizeof *s);
+-	t3p_t p;
+ 	int len = n < T3P_SYSTEMS ? read_rec(n) : -1;
+-	if (len < 0 || !t3p_decode(rec, len, &p, &s->tx)) {
++	if (len < 0 || !t3p_decode(rec, len, &slot_p, &s->tx)) {
+ 		return;
+ 	}
+ 	s->used = true;
+-	memcpy(s->name, p.name, sizeof s->name);
++	memcpy(s->name, slot_p.name, sizeof s->name);
+ 	s->usable = radio_t3_usable(n);
++	s->ready = s->usable;	// a draft is stored without a control channel: never usable
+ 	s->running = running == (int8_t)n && ui_view()->t3.on;
+ }
+ 
+@@ -95,7 +85,7 @@ bool ui_svc_t3m_read(uint8_t n, t3p_t *p, bool *tx)
+ 	if (len < 0 || !t3p_decode(rec, len, p, tx)) {
+ 		return false;
+ 	}
+-	p->ctrl_lcn = ctrl_lcn(n, &p->kept);
++	read_entries(n, p);
+ 	return true;
+ }
+ 
+@@ -115,59 +105,70 @@ static uint8_t entry_keys(uint8_t n, uint16_t *keys, uint8_t max)
+ 	return k;
+ }
+ 
+-// The lowest free entry key; 0 when the area is full
+-static uint16_t free_entry(void)
++// The lowest free entry key from *from on, past it after; 0 when the area is full
++static uint16_t free_entry(uint16_t *from)
+ {
+ 	uint8_t b[1];
+-	for (uint16_t i = 0; i < 0xFFu; i++) {
++	for (uint16_t i = *from; i < 0xFFu; i++) {
+ 		uint16_t key = (uint16_t)(CODEPLUG_KEY_SYS_CHAN + i);
+ 		if (codeplug_kv_get(key, b, 0) < 0) {
++			*from = (uint16_t)(i + 1u);
+ 			return key;
+ 		}
+ 	}
++	*from = 0xFFu;
+ 	return 0;
+ }
+ 
+-static bool same_plan(const t3p_t *a, const t3p_t *b)
+-{
+-	return a->base_hz == b->base_hz && a->first_lcn == b->first_lcn && a->sep == b->sep && a->tx_low == b->tx_low &&
+-	       a->split_hz == b->split_hz;
+-}
+-
+-// A save replaces the system record and its first control channel entry, and nothing else: the system's other
+-// entries (a channel table, more control channels, sites, plan rows; written by the PC tools) stay as they are, and
+-// so do the record's fields the editor does not show (t3p_keep). The control entry is kept as stored when its channel
+-// and the plan are unchanged (a frequency the PC set off the plan stays); otherwise it is made from the plan
++// A save writes, in one journaled sector rewrite: the system record (t3p_keep's fields as stored), every channel and
++// site the editor holds (a stored entry is rewritten at its own number, its octets past the editor's kept:
++// CODEPLUG_KV_HEAD), new ones at free numbers, and the removal of those deleted in the editor. Entries the editor does
++// not hold (plan rows, channels past the radio's 8) are not touched. A profile that does not pass t3p_check is written
++// as a draft: no control flag, so the radio cannot start it
+ static void save_job(void *ctx)
+ {
+ 	(void)ctx;
+ 	static uint8_t sys[T3P_SYS_MAX];
+-	static codeplug_kv_op_t ops[2];
+-	uint8_t e[T3P_ENTRY_LEN];
+-	if (!t3p_encode(&jb.p, jb.n, sys, e)) {
++	static uint8_t ce[T3P_CHANS][T3P_ENTRY_LEN];
++	static uint8_t se[T3P_SITES_MAX][T3P_SITE_LEN];
++	static codeplug_kv_op_t ops[OPS_MAX];
++	t3p_t *p = &jb.p;
++	t3p_apply_plan(p);
++	int len = t3p_encode(p, jb.n, sys);
++	if (len == 0) {
+ 		failed(TRN(T3M_ERR_INVALID, "Profile not valid: not saved"));
+ 		return;
+ 	}
+ 	int old = read_rec(jb.n);
+-	int len = t3p_keep(old >= 0 ? rec : NULL, old, sys);
+-	t3p_t was;
+-	bool txf;
+-	bool had = old >= 0 && t3p_decode(rec, old, &was, &txf);
+-	uint8_t body[11], others;
+-	uint16_t slot = ctrl_entry(jb.n, body, &others);
++	t3p_keep(old >= 0 ? rec : NULL, old, sys);
++	bool ready = t3p_check(p, NULL) == T3P_OK;
+ 	uint8_t m = 0;
++	uint16_t from = 0;
+ 	ops[m++] = (codeplug_kv_op_t){ .key = (uint16_t)(CODEPLUG_KEY_SYSTEM + jb.n), .len = (uint16_t)len, .value = sys };
+-	if (slot != 0 && had && (uint16_t)(body[0] | (body[1] << 8)) == jb.p.ctrl_lcn && same_plan(&was, &jb.p)) {
+-		// the control channel as stored: nothing to write for it
+-	} else {
+-		if (slot == 0) {
+-			slot = free_entry();
++	for (uint8_t i = 0; i < p->ngone; i++) {
++		ops[m++] = (codeplug_kv_op_t){ .key = (uint16_t)(CODEPLUG_KEY_SYS_CHAN + p->gone[i]),
++					       .len = CODEPLUG_KV_REMOVE, .value = NULL };
++	}
++	for (uint8_t i = 0; i < p->nchan + p->nsite; i++) {
++		bool chan = i < p->nchan;
++		uint8_t j = chan ? i : (uint8_t)(i - p->nchan);
++		uint8_t at = chan ? p->chan[j].at : p->site[j].at;
++		uint16_t key, l;
++		if (chan) {
++			t3p_encode_chan(p, j, jb.n, ready, ce[j]);
++			l = T3P_ENTRY_LEN;
++		} else {
++			t3p_encode_site(p, j, jb.n, se[j]);
++			l = T3P_SITE_LEN;
+ 		}
+-		if (slot == 0) {
++		if (at < T3P_AT_BLOCK) {
++			key = (uint16_t)(CODEPLUG_KEY_SYS_CHAN + at);
++			l |= CODEPLUG_KV_HEAD;
++		} else if ((key = free_entry(&from)) == 0) {
+ 			failed(TRN(T3M_ERR_FULL, "No room for a channel entry: not saved"));
+ 			return;
+ 		}
+-		ops[m++] = (codeplug_kv_op_t){ .key = slot, .len = T3P_ENTRY_LEN, .value = e };
++		ops[m++] = (codeplug_kv_op_t){ .key = key, .len = l, .value = chan ? (const void *)ce[j] : (const void *)se[j] };
+ 	}
+ 	if (!codeplug_kv_write(ops, m)) {
+ 		failed(TRN(STORE_ERR_CODEPLUG_WRITE, "Couldn't write the codeplug: not saved"));
+@@ -196,7 +197,7 @@ static void select_job(void *ctx)
+ 	(void)ctx;
+ 	radio_t3_setup_t *s = radio_t3_staged();
+ 	if (!radio_t3_load(jb.n, s)) {
+-		running = -1;
++		running = -1;	// a draft too: it is stored without a control channel
+ 		failed(TRN(T3M_ERR_UNUSABLE, "System not usable: no control channel"));
+ 		return;
+ 	}
+@@ -216,7 +217,7 @@ static bool post(void (*fn)(void *ctx), uint8_t n)
+ 
+ bool ui_svc_t3m_save(uint8_t n, const t3p_t *p)
+ {
+-	if (t3p_check(p) != T3P_OK || n >= T3P_SYSTEMS || storage_job_busy() || codeplug_foreign()) {
++	if (t3p_check_store(p, NULL) != T3P_OK || n >= T3P_SYSTEMS || storage_job_busy() || codeplug_foreign()) {
+ 		return false;
+ 	}
+ 	jb.p = *p;
+@@ -262,8 +263,7 @@ static void mon_copy(const radio_t3_view_t *x, void *ctx)
+ 	m->rx_hz = x->rx_hz;
+ 	m->slot = x->slot;
+ 	m->cc = x->cc;
+-	m->call_dst = x->call_dst;
+-	m->call_src = x->call_src;
++	m->call_dst = x->call_group ? x->call_dst : 0;	// a talkgroup; never a subscriber's ID
+ 	m->call_group = x->call_group;
+ 	m->level_dbm = x->level_dbm;
+ 	m->csbk = x->csbk;
+@@ -285,5 +285,6 @@ void ui_svc_t3m_monitor(ui_t3m_mon_t *m)
+ 	radio_with_t3_view(mon_copy, m);
+ 	m->sys = (int8_t)ui_svc_t3m_running();
+ 	m->tx_built = CONFIG_DMR_TRUNK_TX != 0;
++	m->listen_only = !m->tx_built || m->sys >= 0;	// no transmit path, or started here (always listen only)
+ }
+ #endif
+diff --git a/core/ui/ui_t3mgr.c b/core/ui/ui_t3mgr.c
+index 8f754769..6df3344c 100644
+--- a/core/ui/ui_t3mgr.c
++++ b/core/ui/ui_t3mgr.c
+@@ -6,11 +6,20 @@
+ //   Trunked systems (t3-systems)   the 8 profile slots, then Monitor. OK on a profile: its actions; on an empty slot:
+ //                                  a new profile in the editor. The slot's number key opens it too
+ //   System (t3-system)             Listen / Stop listening, Edit (opens in its place), Delete, Monitor
+-//   Edit (t3-edit)                 one row a field. OK on a choice or a switch steps it; digits type a number (OK keeps
+-//                                  it, BACK drops it); Name opens the keypad text entry. Save checks the profile
+-//                                  (t3_profile.h) and writes it as a storage job; BACK without saving drops the edit
++//   Edit (t3-edit)                 Status (Ready / Draft), then one row a field. OK on a choice or a switch steps it;
++//                                  digits type a number (OK keeps it, BACK drops it); hold OK marks Model, Network,
++//                                  Category or Color code unknown (Plan base: no plan); Name opens the keypad text
++//                                  entry. Save stores the profile (t3_profile.h) as a storage job, as a draft while a
++//                                  needed field is unknown; BACK without saving drops the edit
++//   Channels (t3-chans)            the channel table (in place of the editor): each channel, then Add channel
++//   Channel (t3-chan)              LCN, RX, TX (unknown allowed), From plan, Role, Color code, Site, Apply, Delete
++//                                  (OK twice)
++//   Sites (t3-sites)               the sites (in place of the editor), then Add site
++//   Site (t3-site)                 Name, Site ID, Enabled, its channels, Apply, Delete (OK twice; not while it has
++//                                  channels). In place of the sites
+ //   Delete (t3-delete)             Delete / Keep
+-//   Monitor (t3-monitor)           state, system, TSCC, call, level and the engine's counters, redrawn at the fast rate
++//   Monitor (t3-monitor)           state, profile, TSCC, call (talkgroup only), RSSI and the engine's counters, RX
++//                                  only and TX counters, redrawn at the fast rate
+ //
+ // Listen only throughout: no row can set a transmit flag, the editor says "Transmit: never", and the monitor shows the
+ // engine's sent and random-access counters with the build's transmit state. Every list is driven by ui_draw_list; all
+@@ -64,8 +73,7 @@ static void sys_item(uint16_t i, ui_item_t *it)
+ 	} else if (s.running) {
+ 		sb_str(&b, TR(T3M_VALUE_LISTENING, "Listening"));
+ 	} else if (!s.usable) {
+-		sb_str(&b, TR(T3M_VALUE_NOT_USABLE, "Not usable"));
+-		it->flags |= UI_ITEM_DIM;
++		sb_str(&b, TR(T3M_VALUE_DRAFT, "Draft"));	// not dimmed: OK opens it, to complete it
+ 	} else {
+ 		sb_str(&b, TR(T3M_VALUE_READY, "Ready"));
+ 	}
+@@ -147,7 +155,7 @@ static void act_select(uint16_t i, bool hold)
+ 		} else if (s.tx) {
+ 			ui_toast(TR(T3M_WHY_TX_RECORD, "Its record may transmit: not started here"));
+ 		} else if (!s.usable) {
+-			ui_toast(TR(T3M_WHY_NOT_USABLE, "No control channel: edit it first"));
++			ui_toast(TR(T3M_WHY_DRAFT, "A draft: complete it in Edit first"));
+ 		} else if (ui_svc_t3m_select(n)) {
+ 			ui_push(SCR_T3_MONITOR, 0);
+ 		} else {
+@@ -220,20 +228,28 @@ const ui_scr_def_t ui_t3m_delete_screen = {
+ };
+ 
+ // ======================= Edit =======================
++//
++// The UI keeps 6 levels: Home, hub, Tools, systems, the editor (in place of the actions), one more. Channels and Sites
++// open in place of the editor, so a channel's editor fits above them; a site's editor opens in place of the sites, so
++// the keypad text entry for its name fits above it. BACK from each goes back to the screen it replaced. The profile
++// being edited (ed) is static: nothing is read again until Save or BACK out of the editor
+ 
+ enum {
+-	E_NAME, E_CTRL, E_BASE, E_FIRST, E_SEP, E_SPLIT, E_TXLOW, E_MODEL, E_NET, E_PAR, E_CC, E_ID,
++	E_STATUS, E_NAME, E_MODEL, E_NET, E_PAR, E_CC, E_ID, E_CHANS, E_SITES, E_BASE, E_FIRST, E_SEP, E_SPLIT, E_TXLOW,
+ 	E_MONITOR, E_PRIVATE, E_EMERG, E_ALLCALL, E_NOROAM, E_TX, E_SAVE, E_COUNT
+ };
+ 
+ static const uint32_t sep_hz[8] = { 5000u, 6250u, 10000u, 12500u, 15000u, 20000u, 25000u, 30000u };
++static const char *const models[4] = { "Tiny", "Small", "Large", "Huge" };
++static char toast_text[64];	// a toast keeps the pointer: built here
++static t3p_t trial;		// a change checked before it is taken (static: the UI stack is short)
+ 
+ static bool is_number(uint16_t r)
+ {
+-	return r == E_CTRL || r == E_BASE || r == E_FIRST || r == E_SPLIT || r == E_NET || r == E_CC || r == E_ID;
++	return r == E_BASE || r == E_FIRST || r == E_SPLIT || r == E_NET || r == E_CC || r == E_ID;
+ }
+ 
+-// A frequency typed as MHz with 5 decimals (the VFO's entry: 8 digits, 45500000 = 455.00000 MHz)
++// A number typed: a frequency as MHz with 5 decimals (the VFO's entry: 8 digits, 45500000 = 455.00000 MHz)
+ static uint32_t typed(const char *s, bool freq)
+ {
+ 	uint32_t v = 0;
+@@ -243,11 +259,110 @@ static uint32_t typed(const char *s, bool freq)
+ 	return freq ? v * 10u : v;
+ }
+ 
++static uint16_t clamp16(uint32_t v)
++{
++	return v > 0xFFFFu ? 0xFFFFu : (uint16_t)v;
++}
++
+ static void on_off(sbuf_t *b, bool on)
+ {
+ 	sb_str(b, on ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
+ }
+ 
++// Digits typed into the focused row of a screen with number rows: true when the key was used
++static bool num_key(const input_event_t *ev, bool number_row)
++{
++	uint16_t r = ui_frame()->focus;
++	if (ev->action >= ACT_DIGIT_0 && ev->action <= ACT_DIGIT_9 && number_row) {
++		if (num[0] == '\0' || num_row != r) {
++			num[0] = '\0';
++			num_row = (uint8_t)r;
++		}
++		size_t l = strlen(num);
++		if (l < NUM_MAX) {
++			num[l] = (char)('0' + (ev->action - ACT_DIGIT_0));
++			num[l + 1u] = '\0';
++		}
++		ui_dirty();
++		return true;
++	}
++	if (num[0] != '\0' && (ev->action == ACT_BACK || ev->action == ACT_NAV_UP || ev->action == ACT_NAV_DOWN)) {
++		num[0] = '\0';		// a number not kept is dropped; BACK only drops it, the arrows move on too
++		ui_dirty();
++		return ev->action == ACT_BACK;
++	}
++	return false;
++}
++
++static bool num_shown(uint16_t i, ui_item_t *it, sbuf_t *b)
++{
++	if (num[0] != '\0' && num_row == i) {
++		sb_str(b, num);
++		sb_chr(b, '_');
++		it->flags |= UI_ITEM_EDIT;
++		return true;
++	}
++	return false;
++}
++
++// A field not known yet: "Unknown", marked as needed before the profile can start
++static void unknown(sbuf_t *b, ui_item_t *it)
++{
++	sb_str(b, TR(T3M_VALUE_UNKNOWN_NEEDED, "Unknown (needed)"));
++	it->flags |= UI_ITEM_WARN;
++}
++
++static tr_id_t check_text(t3p_err_t e)
++{
++	switch (e) {
++	case T3P_ERR_NAME: return TRN(T3M_ERR_NAME, "Give it a name first");
++	case T3P_ERR_NET: return TRN(T3M_ERR_NET, "Network too big for the model");
++	case T3P_ERR_CC: return TRN(T3M_ERR_CC, "Color code is 0-15");
++	case T3P_ERR_ID: return TRN(T3M_ERR_ID, "Own ID too big");
++	case T3P_ERR_SEP: return TRN(T3M_ERR_SEP, "Spacing not valid");
++	case T3P_ERR_LCN: return TRN(T3M_ERR_LCN_RANGE, "LCN must be 1-4094");
++	case T3P_ERR_BAND: return TRN(T3M_ERR_RX_BAND, "RX outside 136-174 / 400-480 MHz");
++	case T3P_ERR_PLAN: return TRN(T3M_ERR_PLAN_CHAN, "Channel not on the plan");
++	case T3P_ERR_TX_FREQ: return TRN(T3M_ERR_TX_FREQ, "TX frequency not valid");
++	case T3P_ERR_CHAN_CC: return TRN(T3M_ERR_CHAN_CC, "Channel color code is 0-15");
++	case T3P_ERR_DUP_LCN: return TRN(T3M_ERR_DUP_LCN, "That LCN is already in the table");
++	case T3P_ERR_CTRL_MAX: return TRN(T3M_ERR_CTRL_MAX, "At most 4 control channels");
++	case T3P_ERR_GROUP: return TRN(T3M_ERR_GROUP, "Channel's site is missing");
++	case T3P_ERR_SITE_ID: return TRN(T3M_ERR_SITE_ID, "Site ID too big for the model");
++	case T3P_ERR_SITE_DUP: return TRN(T3M_ERR_SITE_DUP, "Another site has that ID");
++	case T3P_ERR_SITE_NAME: return TRN(T3M_ERR_SITE_NAME, "Give the site a name");
++	case T3P_ERR_NEED_MODEL: return TRN(T3M_NEED_MODEL, "Model unknown");
++	case T3P_ERR_NEED_NET: return TRN(T3M_NEED_NET, "Network unknown");
++	case T3P_ERR_NEED_PAR: return TRN(T3M_NEED_PAR, "Category unknown");
++	case T3P_ERR_NEED_CC: return TRN(T3M_NEED_CC, "Color code unknown");
++	case T3P_ERR_NO_CTRL: return TRN(T3M_NEED_CTRL, "No control channel");
++	case T3P_ERR_RX_UNKNOWN: return TRN(T3M_NEED_RX, "A channel's RX unknown");
++	case T3P_ERR_LCN_CONFLICT: return TRN(T3M_ERR_LCN_CONFLICT, "One LCN, two frequencies");
++	case T3P_ERR_SITES_OFF: return TRN(T3M_ERR_SITES_OFF, "Every site is disabled");
++	default: return TRN(T3M_ERR_INVALID, "Profile not valid: not saved");
++	}
++}
++
++static void toast_err(tr_id_t lead, t3p_err_t e)
++{
++	sbuf_t b;
++	sb_init(&b, toast_text, sizeof toast_text);
++	if (lead != TR_NONE) {
++		sb_str(&b, tr(lead));
++		sb_str(&b, ": ");
++	}
++	sb_str(&b, tr(check_text(e)));
++	ui_toast(toast_text);
++}
++
++// Back to the editor from a screen that opened in its place, at row r
++static void ed_show(uint16_t r)
++{
++	ui_pop();
++	ui_push(SCR_T3_EDIT, ed_n);
++	ui_frame()->focus = r;
++}
++
+ static uint16_t ed_count(void)
+ {
+ 	return E_COUNT;
+@@ -256,43 +371,63 @@ static uint16_t ed_count(void)
+ static void ed_item(uint16_t i, ui_item_t *it)
+ {
+ 	static const tr_id_t labels[E_COUNT] = {
+-		TRN(T3M_FIELD_NAME, "Name"), TRN(T3M_FIELD_CONTROL, "Control LCN"), TRN(T3M_FIELD_BASE, "Plan base TX"),
+-		TRN(T3M_FIELD_FIRST, "First LCN"), TRN(T3M_FIELD_SPACING, "Spacing"), TRN(T3M_FIELD_SPLIT, "Split"),
+-		TRN(T3M_FIELD_TX_LOW, "TX below RX"), TRN(T3M_FIELD_MODEL, "Model"), TRN(T3M_FIELD_NET, "Network"),
+-		TRN(T3M_FIELD_CATEGORY, "Category"), TRN(T3M_FIELD_CC, "Color code"), TRN(T3M_FIELD_OWN_ID, "Own ID"),
+-		TRN(T3M_FIELD_MONITOR, "All talkgroups"), TRN(T3M_FIELD_PRIVATE, "Private calls"),
+-		TRN(T3M_FIELD_EMERGENCY, "Emergency any TG"), TRN(T3M_FIELD_ALLCALL, "All-call"),
+-		TRN(T3M_FIELD_NO_ROAM, "No roaming"), TRN(T3M_FIELD_TRANSMIT, "Transmit"), TRN(T3M_ROW_SAVE, "Save"),
++		TRN(T3M_FIELD_STATUS, "Status"), TRN(T3M_FIELD_NAME, "Name"), TRN(T3M_FIELD_MODEL, "Model"),
++		TRN(T3M_FIELD_NET, "Network"), TRN(T3M_FIELD_CATEGORY, "Category"), TRN(T3M_FIELD_CC, "Color code"),
++		TRN(T3M_FIELD_OWN_ID, "Own ID"), TRN(T3M_FIELD_CHANNELS, "Channels"), TRN(T3M_FIELD_SITES, "Sites"),
++		TRN(T3M_FIELD_BASE, "Plan base TX"), TRN(T3M_FIELD_FIRST, "First LCN"), TRN(T3M_FIELD_SPACING, "Spacing"),
++		TRN(T3M_FIELD_SPLIT, "Split"), TRN(T3M_FIELD_TX_LOW, "TX below RX"), TRN(T3M_FIELD_MONITOR, "All talkgroups"),
++		TRN(T3M_FIELD_PRIVATE, "Private calls"), TRN(T3M_FIELD_EMERGENCY, "Emergency any TG"),
++		TRN(T3M_FIELD_ALLCALL, "All-call"), TRN(T3M_FIELD_NO_ROAM, "No roaming"), TRN(T3M_FIELD_TRANSMIT, "Transmit"),
++		TRN(T3M_ROW_SAVE, "Save"),
+ 	};
+-	static const char *const models[4] = { "Tiny", "Small", "Large", "Huge" };
+ 	str_copy(it->label, sizeof it->label, tr(labels[i]));
+ 	sbuf_t b;
+ 	sb_init(&b, it->value, sizeof it->value);
+-	if (num[0] != '\0' && num_row == i) {
+-		sb_str(&b, num);
+-		sb_chr(&b, '_');
+-		it->flags |= UI_ITEM_EDIT;
++	if (num_shown(i, it, &b)) {
+ 		return;
+ 	}
+-	uint32_t rx = 0, tx = 0;
++	bool plan = ed.base_hz != 0;
+ 	switch (i) {
++	case E_STATUS:
++		if (t3p_check_store(&ed, NULL) != T3P_OK) {
++			sb_str(&b, TR(T3M_VALUE_INVALID, "Not valid"));
++			it->flags |= UI_ITEM_WARN;
++		} else if (t3p_check(&ed, NULL) == T3P_OK) {
++			sb_str(&b, TR(T3M_VALUE_READY, "Ready"));
++		} else {
++			sb_str(&b, TR(T3M_VALUE_DRAFT, "Draft"));
++			it->flags |= UI_ITEM_WARN;
++		}
++		break;
+ 	case E_NAME: sb_str(&b, ed.name); break;
+-	case E_CTRL:
+-		sb_u32(&b, ed.ctrl_lcn, 1);
+-		if (t3p_lcn_hz(&ed, ed.ctrl_lcn, &rx, &tx)) {
+-			sb_chr(&b, ' ');
+-			sb_freq(&b, rx);
++	case E_MODEL:
++		if ((ed.unknown & T3P_UNK_MODEL) != 0) {
++			unknown(&b, it);
++		} else {
++			sb_str(&b, models[ed.model & 3u]);
++		}
++		break;
++	case E_NET:
++		if ((ed.unknown & T3P_UNK_NET) != 0) {
++			unknown(&b, it);
++		} else {
++			sb_u32(&b, ed.net, 1);
++		}
++		break;
++	case E_PAR:
++		if ((ed.unknown & T3P_UNK_PAR) != 0) {
++			unknown(&b, it);
++		} else {
++			sb_chr(&b, ed.par == 2u ? 'B' : 'A');
++		}
++		break;
++	case E_CC:
++		if ((ed.unknown & T3P_UNK_CC) != 0) {
++			unknown(&b, it);
++		} else {
++			sb_u32(&b, ed.cc, 1);
+ 		}
+ 		break;
+-	case E_BASE: sb_freq(&b, ed.base_hz); break;
+-	case E_FIRST: sb_u32(&b, ed.first_lcn, 1); break;
+-	case E_SEP: sb_u32(&b, sep_hz[ed.sep & 7u] / 10u, 1); sb_str(&b, "0 Hz"); break;
+-	case E_SPLIT: sb_freq(&b, ed.split_hz); break;
+-	case E_TXLOW: on_off(&b, ed.tx_low); break;
+-	case E_MODEL: sb_str(&b, models[ed.model & 3u]); break;
+-	case E_NET: sb_u32(&b, ed.net, 1); break;
+-	case E_PAR: sb_chr(&b, ed.par == 2u ? 'B' : 'A'); break;
+-	case E_CC: sb_u32(&b, ed.cc, 1); break;
+ 	case E_ID:
+ 		if (ed.own_id == 0) {
+ 			sb_str(&b, TR(T3M_VALUE_RADIO_ID, "Radio's ID"));
+@@ -300,6 +435,53 @@ static void ed_item(uint16_t i, ui_item_t *it)
+ 			sb_u32(&b, ed.own_id, 1);
+ 		}
+ 		break;
++	case E_CHANS:
++		sb_u32(&b, ed.nchan, 1);
++		sb_str(&b, " (");
++		sb_u32(&b, t3p_ctrl_count(&ed), 1);
++		sb_str(&b, TR(T3M_VALUE_CTRL_SUFFIX, " control)"));
++		if (t3p_ctrl_count(&ed) == 0) {
++			it->flags |= UI_ITEM_WARN;
++		}
++		break;
++	case E_SITES:
++		if (ed.nsite == 0) {
++			sb_str(&b, TR(T3M_VALUE_ANY_SITE, "Any (none set)"));
++		} else {
++			uint8_t off = 0;
++			for (uint8_t k = 0; k < ed.nsite; k++) {
++				off += ed.site[k].off ? 1u : 0u;
++			}
++			sb_u32(&b, ed.nsite, 1);
++			if (off != 0) {
++				sb_str(&b, " (");
++				sb_u32(&b, off, 1);
++				sb_str(&b, TR(T3M_VALUE_OFF_SUFFIX, " off)"));
++			}
++		}
++		break;
++	case E_BASE:
++		if (plan) {
++			sb_freq(&b, ed.base_hz);
++		} else {
++			sb_str(&b, TR(T3M_VALUE_TABLE_ONLY, "None (table only)"));
++		}
++		break;
++	case E_FIRST: case E_SEP: case E_SPLIT: case E_TXLOW:
++		if (!plan) {
++			sb_str(&b, TR(T3M_VALUE_NOT_USED, "Not used"));
++			it->flags |= UI_ITEM_DIM;
++		} else if (i == E_FIRST) {
++			sb_u32(&b, ed.first_lcn, 1);
++		} else if (i == E_SEP) {
++			sb_u32(&b, sep_hz[ed.sep & 7u] / 10u, 1);
++			sb_str(&b, "0 Hz");
++		} else if (i == E_SPLIT) {
++			sb_freq(&b, ed.split_hz);
++		} else {
++			on_off(&b, ed.tx_low);
++		}
++		break;
+ 	case E_MONITOR: on_off(&b, (ed.opts & T3P_OPT_MONITOR) != 0); break;
+ 	case E_PRIVATE: on_off(&b, (ed.opts & T3P_OPT_PRIVATE) != 0); break;
+ 	case E_EMERG: on_off(&b, (ed.opts & T3P_OPT_EMERGENCY_ANY) != 0); break;
+@@ -313,133 +495,668 @@ static void ed_item(uint16_t i, ui_item_t *it)
+ 	}
+ }
+ 
+-static tr_id_t check_text(t3p_err_t e)
+-{
+-	switch (e) {
+-	case T3P_ERR_NAME: return TRN(T3M_ERR_NAME, "Give it a name first");
+-	case T3P_ERR_NET: return TRN(T3M_ERR_NET, "Network too big for the model");
+-	case T3P_ERR_CC: return TRN(T3M_ERR_CC, "Color code is 0-15");
+-	case T3P_ERR_ID: return TRN(T3M_ERR_ID, "Own ID too big");
+-	case T3P_ERR_LCN: return TRN(T3M_ERR_LCN, "Control LCN below the plan");
+-	case T3P_ERR_BAND: return TRN(T3M_ERR_BAND, "Control channel outside the radio's bands");
+-	case T3P_ERR_PLAN: return TRN(T3M_ERR_PLAN, "Table-only plan: edit it on the PC");
+-	default: return TRN(T3M_ERR_INVALID, "Profile not valid: not saved");
+-	}
+-}
+-
+-static void num_keep(void)
++static void ed_num_keep(void)
+ {
+ 	uint16_t r = num_row;
+ 	uint32_t v = typed(num, r == E_BASE || r == E_SPLIT);
+ 	num[0] = '\0';
+ 	switch (r) {
+-	case E_CTRL: ed.ctrl_lcn = v > 0xFFFFu ? 0xFFFFu : (uint16_t)v; break;
+ 	case E_BASE: ed.base_hz = v; break;
+-	case E_FIRST: ed.first_lcn = v > 0xFFFFu ? 0xFFFFu : (uint16_t)v; break;
++	case E_FIRST: ed.first_lcn = clamp16(v); break;
+ 	case E_SPLIT: ed.split_hz = v; break;
+-	case E_NET: ed.net = v > 0xFFFFu ? 0xFFFFu : (uint16_t)v; break;
+-	case E_CC: ed.cc = v > 0xFFu ? 0xFFu : (uint8_t)v; break;
++	case E_NET: ed.net = clamp16(v); ed.unknown &= (uint8_t)~T3P_UNK_NET; break;
++	case E_CC: ed.cc = v > 0xFFu ? 0xFFu : (uint8_t)v; ed.unknown &= (uint8_t)~T3P_UNK_CC; break;
+ 	case E_ID: ed.own_id = v; break;
+ 	default: break;
+ 	}
++	t3p_apply_plan(&ed);	// channels from the plan follow it
++}
++
++static void ed_save(void)
++{
++	uint8_t at;
++	t3p_err_t e = t3p_check_store(&ed, &at);
++	if (e != T3P_OK) {
++		toast_err(TRN(T3M_TOAST_NOT_SAVED, "Not saved"), e);
++		return;
++	}
++	if (!ui_svc_t3m_save(ed_n, &ed)) {
++		ui_toast(TR(T3M_WHY_BUSY, "Busy: try again"));
++		return;
++	}
++	ui_pop();
++	e = t3p_check(&ed, &at);
++	sbuf_t b;
++	sb_init(&b, toast_text, sizeof toast_text);
++	if (e != T3P_OK) {
++		sb_str(&b, TR(T3M_TOAST_DRAFT, "Saved as draft"));
++		sb_str(&b, ": ");
++		sb_str(&b, tr(check_text(e)));
++	} else {
++		sb_str(&b, TR(T3M_TOAST_SAVED, "Saved"));
++		if (ed.kept != 0) {
++			sb_str(&b, " (+");
++			sb_u32(&b, ed.kept, 1);
++			sb_str(&b, TR(T3M_TOAST_KEPT, " entries kept)"));
++		}
++	}
++	ui_toast(toast_text);
+ }
+ 
+ static void ed_select(uint16_t i, bool hold)
+ {
+-	(void)hold;
+ 	if (num[0] != '\0') {
+-		num_keep();
++		ed_num_keep();
+ 		return;
+ 	}
++	if (hold) {
++		// Hold OK: the field is not known (Model, Network, Category, Color code), or no plan (Plan base)
++		static const uint8_t bits[] = { T3P_UNK_MODEL, T3P_UNK_NET, T3P_UNK_PAR, T3P_UNK_CC };
++		if (i >= E_MODEL && i <= E_CC) {
++			ed.unknown |= bits[i - E_MODEL];
++			ui_toast(TR(T3M_TOAST_UNKNOWN, "Set to unknown: a draft until known"));
++			return;
++		}
++		if (i == E_BASE) {
++			ed.base_hz = 0;
++			return;
++		}
++	}
+ 	switch (i) {
++	case E_STATUS: {
++		t3p_err_t e = t3p_check_store(&ed, NULL);
++		if (e != T3P_OK) {
++			toast_err(TRN(T3M_VALUE_INVALID, "Not valid"), e);
++		} else if ((e = t3p_check(&ed, NULL)) == T3P_OK) {
++			ui_toast(TR(T3M_WHY_READY, "Every needed field is known"));
++		} else {
++			toast_err(TRN(T3M_VALUE_DRAFT, "Draft"), e);
++		}
++		break;
++	}
+ 	case E_NAME:
+ #if CONFIG_CHANNEL_EDIT
+ 		ui_menus_text_name(ed.name, T3P_NAME_LEN);
+ #endif
+ 		break;
+-	case E_SEP: ed.sep = (uint8_t)((ed.sep + 1u) & 7u); break;
+-	case E_TXLOW: ed.tx_low = !ed.tx_low; break;
+-	case E_MODEL: ed.model = (uint8_t)((ed.model + 1u) & 3u); break;
+-	case E_PAR: ed.par = ed.par == 1u ? 2u : 1u; break;
++	case E_MODEL:
++		ed.model = (ed.unknown & T3P_UNK_MODEL) != 0 ? 0u : (uint8_t)((ed.model + 1u) & 3u);
++		ed.unknown &= (uint8_t)~T3P_UNK_MODEL;
++		break;
++	case E_PAR:
++		ed.par = (ed.unknown & T3P_UNK_PAR) != 0 || ed.par != 1u ? 1u : 2u;
++		ed.unknown &= (uint8_t)~T3P_UNK_PAR;
++		break;
++	case E_CHANS: ui_pop(); ui_push(SCR_T3_CHANS, 0); break;
++	case E_SITES: ui_pop(); ui_push(SCR_T3_SITES, 0); break;
++	case E_SEP: ed.sep = (uint8_t)((ed.sep + 1u) & 7u); t3p_apply_plan(&ed); break;
++	case E_TXLOW: ed.tx_low = !ed.tx_low; t3p_apply_plan(&ed); break;
+ 	case E_MONITOR: ed.opts ^= T3P_OPT_MONITOR; break;
+ 	case E_PRIVATE: ed.opts ^= T3P_OPT_PRIVATE; break;
+ 	case E_EMERG: ed.opts ^= T3P_OPT_EMERGENCY_ANY; break;
+ 	case E_ALLCALL: ed.opts ^= T3P_OPT_ALLCALL; break;
+ 	case E_NOROAM: ed.opts ^= T3P_OPT_NO_ROAM; break;
+ 	case E_TX: ui_toast(TR(T3M_WHY_NO_TX, "This radio only listens")); break;
+-	case E_SAVE: {
+-		t3p_err_t e = t3p_check(&ed);
+-		if (e != T3P_OK) {
+-			ui_toast(tr(check_text(e)));
+-		} else if (!ui_svc_t3m_save(ed_n, &ed)) {
+-			ui_toast(TR(T3M_WHY_BUSY, "Busy: try again"));
++	case E_SAVE: ed_save(); break;
++	default:
++		if (is_number(i)) {
++			ui_toast(TR(T3M_HINT_DIGITS, "Type the number, then OK"));
++		}
++		break;
++	}
++}
++
++static bool ed_key(const input_event_t *ev)
++{
++	if (ev->gesture != GESTURE_PRESS) {
++		return false;
++	}
++	return num_key(ev, is_number(ui_frame()->focus));
++}
++
++static const char *ed_title(void)
++{
++	return ed.name;
++}
++
++const ui_scr_def_t ui_t3m_edit_screen = {
++	.name = "t3-edit", .flags = SF_LIST, .prefix = TRN(T3M_TITLE_EDIT, "Edit"),
++	.hint = TRN(T3M_HINT_EDIT2, "OK change  0-9 type  Hold unknown"),
++	.count = ed_count, .item = ed_item, .select = ed_select, .key = ed_key, .title = ed_title,
++};
++
++// ======================= Channels (in place of the editor) =======================
++
++static uint16_t chans_count(void)
++{
++	return (uint16_t)(ed.nchan + 1u);
++}
++
++static void group_name(sbuf_t *b, uint8_t group)
++{
++	int s = t3p_site_of(&ed, group);
++	if (s < 0) {
++		sb_str(b, TR(T3M_VALUE_SYSTEM_WIDE, "System"));
++	} else {
++		sb_str(b, ed.site[s].name);
++	}
++}
++
++static void chans_item(uint16_t i, ui_item_t *it)
++{
++	sbuf_t b;
++	if (i == ed.nchan) {
++		str_copy(it->label, sizeof it->label, TR(T3M_ROW_ADD_CHANNEL, "Add channel"));
++		if (ed.nchan >= T3P_CHANS) {
++			it->flags |= UI_ITEM_DIM;
++		}
++		return;
++	}
++	const t3p_chan_t *c = &ed.chan[i];
++	sb_init(&b, it->label, sizeof it->label);
++	sb_u32(&b, c->lcn, 1);
++	sb_chr(&b, ' ');
++	sb_str(&b, c->ctrl ? TR(T3M_ROLE_CONTROL, "Control") : TR(T3M_ROLE_TRAFFIC, "Traffic"));
++	sb_init(&b, it->value, sizeof it->value);
++	if (c->rx_hz != 0) {
++		sb_freq(&b, c->rx_hz);
++	} else {
++		sb_str(&b, TR(T3M_VALUE_RX_UNKNOWN, "RX unknown"));
++		it->flags |= UI_ITEM_WARN;
++	}
++	if (!t3p_group_on(&ed, c->group)) {
++		it->flags |= UI_ITEM_DIM;	// a disabled site's
++	}
++}
++
++static void chan_open(uint8_t i);
++
++static void chans_select(uint16_t i, bool hold)
++{
++	(void)hold;
++	if (i < ed.nchan) {
++		chan_open((uint8_t)i);
++	} else if (ed.nchan >= T3P_CHANS) {
++		ui_toast(TR(T3M_WHY_TABLE_FULL, "Table full: the radio reads 8 channels"));
++	} else {
++		chan_open(T3P_AT_NEW);
++	}
++}
++
++static bool chans_key(const input_event_t *ev)
++{
++	if (ev->gesture == GESTURE_PRESS && ev->action == ACT_BACK) {
++		ed_show(E_CHANS);
++		return true;
++	}
++	return false;
++}
++
++static const char *chans_title(void)
++{
++	return ed.name;
++}
++
++const ui_scr_def_t ui_t3m_chans_screen = {
++	.name = "t3-chans", .flags = SF_LIST, .prefix = TRN(T3M_TITLE_CHANNELS, "Channels"),
++	.hint = TRN(T3M_HINT_LIST, "OK open  Back"),
++	.count = chans_count, .item = chans_item, .select = chans_select, .key = chans_key, .title = chans_title,
++};
++
++// ======================= One channel =======================
++
++enum { C_LCN, C_RX, C_TX, C_PLAN, C_ROLE, C_CC, C_SITE, C_APPLY, C_DELETE, C_COUNT };
++
++static t3p_chan_t ch;		// the channel being edited
++static uint8_t ch_i;		// its row, T3P_AT_NEW: a new one
++static bool armed;		// Delete pressed once: OK again deletes
++
++static void chan_open(uint8_t i)
++{
++	ch_i = i;
++	armed = false;
++	num[0] = '\0';
++	if (i == T3P_AT_NEW) {
++		uint16_t lcn = 1;
++		for (uint8_t k = 0; k < ed.nchan; k++) {
++			lcn = ed.chan[k].lcn >= lcn ? (uint16_t)(ed.chan[k].lcn + 1u) : lcn;
++		}
++		ch = (t3p_chan_t){ .lcn = lcn, .cc = T3P_CC_SYSTEM, .group = T3P_GROUP_SYSTEM, .plan = ed.base_hz != 0,
++				   .at = T3P_AT_NEW };
++	} else {
++		ch = ed.chan[i];
++	}
++	ui_push(SCR_T3_CHAN, i);
++}
++
++static bool chan_is_number(uint16_t r)
++{
++	return r == C_LCN || r == C_RX || r == C_TX || r == C_CC;
++}
++
++static uint16_t chan_count(void)
++{
++	return ch_i == T3P_AT_NEW ? C_DELETE : C_COUNT;
++}
++
++// The channel's frequencies as they will be: the plan's when it follows the plan
++static void chan_hz(uint32_t *rx, uint32_t *tx)
++{
++	*rx = ch.rx_hz;
++	*tx = ch.tx_hz;
++	if (ch.plan) {
++		(void)t3p_lcn_hz(&ed, ch.lcn, rx, tx);
++	}
++}
++
++static void chan_item(uint16_t i, ui_item_t *it)
++{
++	static const tr_id_t labels[C_COUNT] = {
++		TRN(T3M_FIELD_LCN, "LCN"), TRN(T3M_FIELD_RX, "RX frequency"), TRN(T3M_FIELD_TX, "TX frequency"),
++		TRN(T3M_FIELD_FROM_PLAN, "From plan"), TRN(T3M_FIELD_ROLE, "Role"), TRN(T3M_FIELD_CC, "Color code"),
++		TRN(T3M_FIELD_SITE, "Site"), TRN(T3M_ROW_APPLY, "Apply"), TRN(T3M_ACT_DELETE, "Delete"),
++	};
++	str_copy(it->label, sizeof it->label, tr(labels[i]));
++	sbuf_t b;
++	sb_init(&b, it->value, sizeof it->value);
++	if (num_shown(i, it, &b)) {
++		return;
++	}
++	uint32_t rx, tx;
++	chan_hz(&rx, &tx);
++	switch (i) {
++	case C_LCN: sb_u32(&b, ch.lcn, 1); break;
++	case C_RX:
++		if (rx != 0) {
++			sb_freq(&b, rx);
+ 		} else {
+-			ui_pop();
+-			if (ed.kept == 0) {
+-				ui_toast(TR(T3M_TOAST_SAVED, "Saved"));
++			sb_str(&b, TR(T3M_VALUE_UNKNOWN, "Unknown"));
++			it->flags |= UI_ITEM_WARN;
++		}
++		break;
++	case C_TX:
++		if (tx != 0) {
++			sb_freq(&b, tx);
++		} else {
++			sb_str(&b, TR(T3M_VALUE_UNKNOWN_NA, "Unknown (not used)"));
++		}
++		break;
++	case C_PLAN:
++		on_off(&b, ch.plan);
++		if (ed.base_hz == 0) {
++			it->flags |= UI_ITEM_DIM;
++		}
++		break;
++	case C_ROLE: sb_str(&b, ch.ctrl ? TR(T3M_ROLE_CONTROL, "Control") : TR(T3M_ROLE_TRAFFIC, "Traffic")); break;
++	case C_CC:
++		if (ch.cc == T3P_CC_SYSTEM) {
++			sb_str(&b, TR(T3M_VALUE_SYSTEMS_CC, "System's"));
++		} else {
++			sb_u32(&b, ch.cc, 1);
++		}
++		break;
++	case C_SITE: group_name(&b, ch.group); break;
++	case C_DELETE:
++		if (armed) {
++			str_copy(it->label, sizeof it->label, TR(T3M_ROW_CONFIRM_DELETE, "OK again: delete"));
++		}
++		it->flags |= UI_ITEM_WARN;
++		break;
++	default: break;
++	}
++}
++
++static void chan_num_keep(void)
++{
++	uint16_t r = num_row;
++	uint32_t v = typed(num, r == C_RX || r == C_TX);
++	num[0] = '\0';
++	switch (r) {
++	case C_LCN: ch.lcn = clamp16(v); break;
++	case C_RX: ch.rx_hz = v; ch.plan = false; break;	// typed: explicit, off the plan
++	case C_TX: ch.tx_hz = v; ch.plan = false; break;
++	case C_CC: ch.cc = v > 15u ? 0xFEu : (uint8_t)v; break;	// 0xFE: refused on Apply
++	default: break;
++	}
++}
++
++static void chan_apply(void)
++{
++	trial = ed;
++	if (ch.plan) {
++		(void)t3p_lcn_hz(&ed, ch.lcn, &ch.rx_hz, &ch.tx_hz);
++	}
++	if (ch_i == T3P_AT_NEW) {
++		trial.chan[trial.nchan++] = ch;
++	} else {
++		trial.chan[ch_i] = ch;
++	}
++	t3p_err_t e = t3p_check_store(&trial, NULL);
++	if (e != T3P_OK) {
++		toast_err(TR_NONE, e);
++		return;
++	}
++	ed = trial;
++	ui_pop();
++	ui_frame()->focus = ch_i == T3P_AT_NEW ? (uint16_t)(ed.nchan - 1u) : ch_i;
++}
++
++static void chan_select(uint16_t i, bool hold)
++{
++	if (num[0] != '\0') {
++		chan_num_keep();
++		return;
++	}
++	if (i != C_DELETE) {
++		armed = false;
++	}
++	switch (i) {
++	case C_RX: case C_TX:
++		if (hold) {
++			if (i == C_RX) {
++				ch.rx_hz = 0;
+ 			} else {
+-				// the toast keeps the pointer: a static buffer
+-				static char kept_text[48];
+-				sbuf_t b;
+-				sb_init(&b, kept_text, sizeof kept_text);
+-				sb_str(&b, TR(T3M_TOAST_SAVED, "Saved"));
+-				sb_str(&b, " (+");
+-				sb_u32(&b, ed.kept, 1);
+-				sb_str(&b, TR(T3M_TOAST_KEPT, " entries kept)"));
+-				ui_toast(kept_text);
++				ch.tx_hz = 0;
+ 			}
++			ch.plan = false;
++		} else {
++			ui_toast(TR(T3M_HINT_FREQ, "Type MHz with 5 decimals; hold OK: unknown"));
++		}
++		break;
++	case C_PLAN:
++		if (ed.base_hz == 0) {
++			ui_toast(TR(T3M_WHY_NO_PLAN, "No calculated plan: type the frequencies"));
++		} else {
++			ch.plan = !ch.plan;
++		}
++		break;
++	case C_ROLE: ch.ctrl = !ch.ctrl; break;
++	case C_CC:
++		if (hold) {
++			ch.cc = T3P_CC_SYSTEM;
++		} else {
++			ui_toast(TR(T3M_HINT_CC, "Type 0-15; hold OK: the system's"));
+ 		}
+ 		break;
++	case C_SITE: {
++		// System, then each site in turn
++		int s = t3p_site_of(&ed, ch.group);
++		s = s + 1 < (int)ed.nsite ? s + 1 : -1;
++		ch.group = s < 0 ? T3P_GROUP_SYSTEM : ed.site[s].group;
++		break;
+ 	}
++	case C_APPLY: chan_apply(); break;
++	case C_DELETE:
++		if (!armed) {
++			armed = true;
++			break;
++		}
++		t3p_del_chan(&ed, ch_i);
++		ui_pop();
++		ui_frame()->focus = 0;
++		ui_toast(TR(T3M_TOAST_DELETED_APPLY, "Deleted: Save to keep"));
++		break;
+ 	default:
+-		if (is_number(i)) {
++		if (chan_is_number(i)) {
+ 			ui_toast(TR(T3M_HINT_DIGITS, "Type the number, then OK"));
+ 		}
+ 		break;
+ 	}
+ }
+ 
+-static bool ed_key(const input_event_t *ev)
++static bool chan_key(const input_event_t *ev)
+ {
+ 	if (ev->gesture != GESTURE_PRESS) {
+ 		return false;
+ 	}
+-	uint16_t r = ui_frame()->focus;
+-	if (ev->action >= ACT_DIGIT_0 && ev->action <= ACT_DIGIT_9 && is_number(r)) {
+-		if (num[0] == '\0' || num_row != r) {
+-			num[0] = '\0';
+-			num_row = (uint8_t)r;
++	if (ev->action == ACT_NAV_UP || ev->action == ACT_NAV_DOWN || ev->action == ACT_BACK) {
++		armed = false;
++	}
++	return num_key(ev, chan_is_number(ui_frame()->focus));
++}
++
++static char chan_name[24];
++
++static const char *chan_title(void)
++{
++	sbuf_t b;
++	sb_init(&b, chan_name, sizeof chan_name);
++	if (ch_i == T3P_AT_NEW) {
++		sb_str(&b, TR(T3M_TITLE_NEW, "New"));
++	} else {
++		sb_str(&b, "LCN ");
++		sb_u32(&b, ed.chan[ch_i].lcn, 1);
++	}
++	return chan_name;
++}
++
++const ui_scr_def_t ui_t3m_chan_screen = {
++	.name = "t3-chan", .flags = SF_LIST, .prefix = TRN(T3M_TITLE_CHANNEL, "Channel"),
++	.hint = TRN(T3M_HINT_EDIT2, "OK change  0-9 type  Hold unknown"),
++	.count = chan_count, .item = chan_item, .select = chan_select, .key = chan_key, .title = chan_title,
++};
++
++// ======================= Sites (in place of the editor) =======================
++
++static void site_open(uint8_t i);
++
++static uint16_t sites_count(void)
++{
++	return (uint16_t)(ed.nsite + 1u);
++}
++
++static void sites_item(uint16_t i, ui_item_t *it)
++{
++	if (i == ed.nsite) {
++		str_copy(it->label, sizeof it->label, TR(T3M_ROW_ADD_SITE, "Add site"));
++		if (ed.nsite >= T3P_SITES_MAX) {
++			it->flags |= UI_ITEM_DIM;
+ 		}
+-		size_t l = strlen(num);
+-		if (l < NUM_MAX) {
+-			num[l] = (char)('0' + (ev->action - ACT_DIGIT_0));
+-			num[l + 1u] = '\0';
++		return;
++	}
++	const t3p_site_t *s = &ed.site[i];
++	str_copy(it->label, sizeof it->label, s->name);
++	sbuf_t b;
++	sb_init(&b, it->value, sizeof it->value);
++	sb_str(&b, "ID ");
++	sb_u32(&b, s->id, 1);
++	sb_chr(&b, ' ');
++	sb_str(&b, s->off ? TR(T3M_VALUE_DISABLED, "Off") : TR(T3M_VALUE_ENABLED, "On"));
++	if (s->off) {
++		it->flags |= UI_ITEM_DIM;
++	}
++}
++
++static void sites_select(uint16_t i, bool hold)
++{
++	(void)hold;
++	if (i < ed.nsite) {
++		site_open((uint8_t)i);
++	} else if (ed.nsite >= T3P_SITES_MAX) {
++		ui_toast(TR(T3M_WHY_SITES_FULL, "At most 8 sites"));
++	} else {
++		site_open(T3P_AT_NEW);
++	}
++}
++
++static bool sites_key(const input_event_t *ev)
++{
++	if (ev->gesture == GESTURE_PRESS && ev->action == ACT_BACK) {
++		ed_show(E_SITES);
++		return true;
++	}
++	return false;
++}
++
++const ui_scr_def_t ui_t3m_sites_screen = {
++	.name = "t3-sites", .flags = SF_LIST, .prefix = TRN(T3M_TITLE_SITES, "Sites"),
++	.hint = TRN(T3M_HINT_LIST, "OK open  Back"),
++	.count = sites_count, .item = sites_item, .select = sites_select, .key = sites_key, .title = chans_title,
++};
++
++// ======================= One site (in place of the sites) =======================
++
++enum { S_NAME, S_ID, S_ON, S_CHANS, S_APPLY, S_DELETE, S_COUNT };
++
++static t3p_site_t st;		// the site being edited
++static uint8_t st_i;		// its row, T3P_AT_NEW: a new one
++
++static void site_open(uint8_t i)
++{
++	st_i = i;
++	armed = false;
++	num[0] = '\0';
++	if (i == T3P_AT_NEW) {
++		memset(&st, 0, sizeof st);
++		st.group = t3p_free_group(&ed);
++		st.at = T3P_AT_NEW;
++		st.id = 1;
++		for (bool taken = true; taken;) {
++			taken = false;
++			for (uint8_t k = 0; k < ed.nsite; k++) {
++				taken = taken || ed.site[k].id == st.id;
++			}
++			st.id = taken ? (uint16_t)(st.id + 1u) : st.id;
+ 		}
+-		ui_dirty();
++		memcpy(st.name, "SITE ", 5);
++		st.name[5] = (char)('1' + st.group);
++	} else {
++		st = ed.site[i];
++	}
++	ui_pop();	// in place of the sites: the name's text entry still fits above
++	ui_push(SCR_T3_SITE, i);
++}
++
++static void sites_show(void)
++{
++	ui_pop();
++	ui_push(SCR_T3_SITES, 0);
++	ui_frame()->focus = st_i == T3P_AT_NEW ? (uint16_t)(ed.nsite > 0 ? ed.nsite - 1u : 0u) : st_i;
++}
++
++static uint16_t site_count(void)
++{
++	return st_i == T3P_AT_NEW ? S_DELETE : S_COUNT;
++}
++
++static void site_item(uint16_t i, ui_item_t *it)
++{
++	static const tr_id_t labels[S_COUNT] = {
++		TRN(T3M_FIELD_NAME, "Name"), TRN(T3M_FIELD_SITE_ID, "Site ID"), TRN(T3M_FIELD_ENABLED, "Enabled"),
++		TRN(T3M_FIELD_CHANNELS, "Channels"), TRN(T3M_ROW_APPLY, "Apply"), TRN(T3M_ACT_DELETE, "Delete"),
++	};
++	str_copy(it->label, sizeof it->label, tr(labels[i]));
++	sbuf_t b;
++	sb_init(&b, it->value, sizeof it->value);
++	if (num_shown(i, it, &b)) {
++		return;
++	}
++	switch (i) {
++	case S_NAME: sb_str(&b, st.name); break;
++	case S_ID: sb_u32(&b, st.id, 1); break;
++	case S_ON: on_off(&b, !st.off); break;
++	case S_CHANS: sb_u32(&b, t3p_group_count(&ed, st.group), 1); break;
++	case S_DELETE:
++		if (armed) {
++			str_copy(it->label, sizeof it->label, TR(T3M_ROW_CONFIRM_DELETE, "OK again: delete"));
++		}
++		it->flags |= UI_ITEM_WARN;
++		break;
++	default: break;
++	}
++}
++
++static void site_select(uint16_t i, bool hold)
++{
++	(void)hold;
++	if (num[0] != '\0') {
++		uint32_t v = typed(num, false);
++		num[0] = '\0';
++		st.id = clamp16(v);
++		return;
++	}
++	if (i != S_DELETE) {
++		armed = false;
++	}
++	switch (i) {
++	case S_NAME:
++#if CONFIG_CHANNEL_EDIT
++		ui_menus_text_name(st.name, T3P_SITE_NAME);
++#endif
++		break;
++	case S_ID: ui_toast(TR(T3M_HINT_DIGITS, "Type the number, then OK")); break;
++	case S_ON: st.off = !st.off; break;
++	case S_CHANS: ui_toast(TR(T3M_WHY_SITE_CHANS, "Pick a channel's site in Channels")); break;
++	case S_APPLY: {
++		trial = ed;
++		if (st_i == T3P_AT_NEW) {
++			trial.site[trial.nsite++] = st;
++		} else {
++			trial.site[st_i] = st;
++		}
++		t3p_err_t e = t3p_check_store(&trial, NULL);
++		if (e != T3P_OK) {
++			toast_err(TR_NONE, e);
++			break;
++		}
++		ed = trial;
++		sites_show();
++		break;
++	}
++	case S_DELETE:
++		if (!armed) {
++			armed = true;
++		} else if (!t3p_del_site(&ed, st_i)) {
++			armed = false;
++			ui_toast(TR(T3M_WHY_SITE_USED, "Its channels first: move or delete them"));
++		} else {
++			st_i = 0;
++			sites_show();
++			ui_toast(TR(T3M_TOAST_DELETED_APPLY, "Deleted: Save to keep"));
++		}
++		break;
++	default: break;
++	}
++}
++
++static bool site_key(const input_event_t *ev)
++{
++	if (ev->gesture != GESTURE_PRESS) {
++		return false;
++	}
++	if (ev->action == ACT_NAV_UP || ev->action == ACT_NAV_DOWN) {
++		armed = false;
++	}
++	if (num_key(ev, ui_frame()->focus == S_ID)) {
+ 		return true;
+ 	}
+-	if (num[0] != '\0' && (ev->action == ACT_BACK || ev->action == ACT_NAV_UP || ev->action == ACT_NAV_DOWN)) {
+-		num[0] = '\0';		// a number not kept is dropped; BACK only drops it, the arrows move on too
+-		ui_dirty();
+-		return ev->action == ACT_BACK;
++	if (ev->action == ACT_BACK) {
++		sites_show();	// back to the sites, the site's changes dropped
++		return true;
+ 	}
+ 	return false;
+ }
+ 
+-static const char *ed_title(void)
++static const char *site_title(void)
+ {
+-	return ed.name;
++	return st.name;
+ }
+ 
+-const ui_scr_def_t ui_t3m_edit_screen = {
+-	.name = "t3-edit", .flags = SF_LIST, .prefix = TRN(T3M_TITLE_EDIT, "Edit"),
++const ui_scr_def_t ui_t3m_site_screen = {
++	.name = "t3-site", .flags = SF_LIST, .prefix = TRN(T3M_TITLE_SITE, "Site"),
+ 	.hint = TRN(T3M_HINT_EDIT, "OK change  0-9 type  Back"),
+-	.count = ed_count, .item = ed_item, .select = ed_select, .key = ed_key, .title = ed_title,
++	.count = site_count, .item = site_item, .select = site_select, .key = site_key, .title = site_title,
+ };
+ 
+ // ======================= Monitor =======================
++//
++// What the engine shows, local to the radio: nothing is logged or sent. A call shows its talkgroup only: a private
++// call shows as such, and no caller's or subscriber's ID is shown
+ 
+-enum { M_STATE, M_SYSTEM, M_TSCC, M_TUNED, M_CALL, M_LEVEL, M_CSBK, M_GRANTS, M_HUNTS, M_OTHER, M_TX, M_STOP, M_COUNT };
++enum {
++	M_STATE, M_SYSTEM, M_TSCC, M_TUNED, M_CALL, M_LEVEL, M_CRC, M_GRANTS, M_UNMAPPED, M_RETURNS, M_HUNTS, M_FOREIGN,
++	M_RXONLY, M_TX, M_STOP, M_COUNT
++};
+ 
+ static ui_t3m_mon_t mon;	// read once a frame, at the list's first row
+ 
+@@ -459,13 +1176,21 @@ static const char *state_text(uint8_t s)
+ 	}
+ }
+ 
++static void pair(sbuf_t *b, uint32_t x, uint32_t y)
++{
++	sb_u32(b, x, 1);
++	sb_str(b, " / ");
++	sb_u32(b, y, 1);
++}
++
+ static void mon_item(uint16_t i, ui_item_t *it)
+ {
+ 	static const tr_id_t labels[M_COUNT] = {
+-		TRN(T3M_MON_STATE, "State"), TRN(T3M_MON_SYSTEM, "System"), TRN(T3M_MON_TSCC, "Control ch"),
+-		TRN(T3M_MON_TUNED, "Tuned"), TRN(T3M_MON_CALL, "Call"), TRN(T3M_MON_LEVEL, "Signal"),
+-		TRN(T3M_MON_CSBK, "CSBK / CRC bad"), TRN(T3M_MON_GRANTS, "Grants / followed"),
+-		TRN(T3M_MON_HUNTS, "Hunts / returns"), TRN(T3M_MON_OTHER, "Foreign / unmapped"),
++		TRN(T3M_MON_STATE, "State"), TRN(T3M_MON_PROFILE, "Profile"), TRN(T3M_MON_TSCC, "Control ch"),
++		TRN(T3M_MON_TUNED, "Tuned"), TRN(T3M_MON_CALL, "Call"), TRN(T3M_MON_RSSI, "RSSI"),
++		TRN(T3M_MON_CRC, "CSBK CRC ok / bad"), TRN(T3M_MON_GRANTS, "Grants / followed"),
++		TRN(T3M_MON_UNMAPPED, "Unmapped grants"), TRN(T3M_MON_RETURNS, "Returns to control"),
++		TRN(T3M_MON_HUNTS2, "Hunts"), TRN(T3M_MON_FOREIGN, "Other systems"), TRN(T3M_MON_RXONLY, "RX only"),
+ 		TRN(T3M_MON_TX, "TX sent"), TRN(T3M_ACT_STOP, "Stop listening"),
+ 	};
+ 	str_copy(it->label, sizeof it->label, tr(labels[i]));
+@@ -508,13 +1233,13 @@ static void mon_item(uint16_t i, ui_item_t *it)
+ 		}
+ 		break;
+ 	case M_CALL:
+-		if (mon.on && mon.state == T3_FOLLOW) {
+-			sb_str(&b, mon.call_group ? "TG " : "ID ");
++		if (!mon.on || mon.state != T3_FOLLOW) {
++			sb_chr(&b, '-');
++		} else if (mon.call_dst != 0) {
++			sb_str(&b, "TG ");
+ 			sb_u32(&b, mon.call_dst, 1);
+-			sb_str(&b, " < ");
+-			sb_u32(&b, mon.call_src, 1);
+ 		} else {
+-			sb_chr(&b, '-');
++			sb_str(&b, TR(T3M_VALUE_PRIVATE_CALL, "Private call"));
+ 		}
+ 		break;
+ 	case M_LEVEL:
+@@ -525,14 +1250,25 @@ static void mon_item(uint16_t i, ui_item_t *it)
+ 			sb_chr(&b, '-');
+ 		}
+ 		break;
+-	case M_CSBK: sb_u32(&b, mon.csbk, 1); sb_str(&b, " / "); sb_u32(&b, mon.crc_bad, 1); break;
+-	case M_GRANTS: sb_u32(&b, mon.grants, 1); sb_str(&b, " / "); sb_u32(&b, mon.followed, 1); break;
+-	case M_HUNTS: sb_u32(&b, mon.hunts, 1); sb_str(&b, " / "); sb_u32(&b, mon.returns, 1); break;
+-	case M_OTHER: sb_u32(&b, mon.foreign, 1); sb_str(&b, " / "); sb_u32(&b, mon.unmapped, 1); break;
++	case M_CRC: pair(&b, mon.csbk, mon.crc_bad); break;
++	case M_GRANTS: pair(&b, mon.grants, mon.followed); break;
++	case M_UNMAPPED:
++		sb_u32(&b, mon.unmapped, 1);
++		if (mon.unmapped != 0) {
++			it->flags |= UI_ITEM_WARN;	// a grant to an LCN neither the table nor the plan maps
++		}
++		break;
++	case M_RETURNS: sb_u32(&b, mon.returns, 1); break;
++	case M_HUNTS: sb_u32(&b, mon.hunts, 1); break;
++	case M_FOREIGN: sb_u32(&b, mon.foreign, 1); break;
++	case M_RXONLY:
++		sb_str(&b, mon.listen_only ? TR(T3M_VALUE_YES, "Yes") : TR(T3M_VALUE_NO, "No"));
++		if (!mon.listen_only) {
++			it->flags |= UI_ITEM_WARN;
++		}
++		break;
+ 	case M_TX:
+-		sb_u32(&b, mon.sent, 1);
+-		sb_str(&b, " / ");
+-		sb_u32(&b, mon.ra_tries, 1);
++		pair(&b, mon.sent, mon.ra_tries);
+ 		sb_str(&b, mon.tx_built ? "" : TR(T3M_VALUE_TX_NOT_BUILT, " no TX"));
+ 		if (mon.sent != 0 || mon.ra_tries != 0) {
+ 			it->flags |= UI_ITEM_WARN;
+@@ -542,7 +1278,6 @@ static void mon_item(uint16_t i, ui_item_t *it)
+ 	}
+ }
+ 
+-
+ // The rows are plain rows, not text rows: the list opens at State (a text row is never focused, so a list of them would
+ // open at Stop, scrolled past the state on a small screen)
+ static void mon_select(uint16_t i, bool hold)
+diff --git a/tests/host/sim/t3m_sim.c b/tests/host/sim/t3m_sim.c
+index 9e4788f3..c7571988 100644
+--- a/tests/host/sim/t3m_sim.c
++++ b/tests/host/sim/t3m_sim.c
+@@ -1,9 +1,12 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The DM32-Trunking Authors
+ // DM32-Trunking overlay: the Tier III System Manager's services (ui_svc_t3m_*, ui_svc.h) for the host UI tests. The
+-// profiles are kept as the codeplug bytes t3p_encode makes, read back with t3p_decode, so a test that saves through
+-// the editor checks the record codec too. The engine is a stand-in: select starts it camped on the profile's control
+-// channel, and the test sets its counters (t3m_sim.h)
++// profiles are kept as the codeplug bytes the profile codec makes (the system record, and the system entries in a
++// stand-in of the entry keys), read back with t3p_decode and t3p_add_entry in the radio's order, and written as
++// ui_svc_t3m.c's save job writes them, so a test that saves through the editor checks the record codec, the draft
++// rule and the entry bookkeeping too. Usable is the loader's rule (radio_trunk_cp.c): a control-flagged channel among
++// the first 8 channels read, a disabled site's skipped. The engine is a stand-in: select starts it camped on that
++// control channel, and the test sets its counters (t3m_sim.h)
+ #include <string.h>
+ #include "config.h"
+ #include "ui/ui_svc.h"
+@@ -16,83 +19,160 @@ static struct {
+ 	bool used;
+ 	uint8_t sys[T3P_SYS_MAX];
+ 	int len;
+-	uint8_t entry[T3P_ENTRY_LEN];	// the first control channel entry
+-	uint8_t kept;			// the system's other entries (made by "the PC"): counted, never touched here
+ } store[T3P_SYSTEMS];
++static struct {
++	int len;			// -1: no entry
++	uint8_t b[T3M_SIM_ENTRY];
++} ent[T3M_SIM_ENTRIES];
+ t3m_sim_t t3m_sim;
+ 
+ void t3m_sim_reset(void)
+ {
+ 	memset(store, 0, sizeof store);
++	for (unsigned i = 0; i < T3M_SIM_ENTRIES; i++)
++		ent[i].len = -1;
+ 	memset(&t3m_sim, 0, sizeof t3m_sim);
+ 	t3m_sim.running = -1;
+ }
+ 
+-bool t3m_sim_put(uint8_t n, const t3p_t *p, bool tx)
++uint8_t *t3m_sim_record(uint8_t n, int *len)
+ {
+-	if (n >= T3P_SYSTEMS || !t3p_encode(p, n, store[n].sys, store[n].entry))
+-		return false;
+-	if (tx)
+-		store[n].sys[1] |= 0x02u;	// CODEPLUG_SYS_TX: as another tool may have written it
+-	store[n].len = T3P_SYS_LEN;
+-	store[n].used = true;
+-	store[n].kept = 0;
+-	return true;
++	if (n >= T3P_SYSTEMS || !store[n].used)
++		return NULL;
++	if (len != NULL)
++		*len = store[n].len;
++	return store[n].sys;
+ }
+ 
+-bool t3m_sim_put_pc(uint8_t n, const t3p_t *p, uint8_t kept, uint8_t sites, uint32_t ctrl_rx_hz)
++void t3m_sim_set_len(uint8_t n, int len)
+ {
+-	if (!t3m_sim_put(n, p, false))
+-		return false;
+-	uint8_t *b = &store[n].sys[T3P_SYS_HDR];
+-	store[n].sys[8] = 0x34;		// a fallback channel and its check, as a PC tool may set them
+-	store[n].sys[10] = 0x12;
+-	b[7] = 9;			// fallback hold
+-	b[15] |= 0x02u;			// the plan does not learn
+-	b[20] = (uint8_t)-95;		// leave level
+-	b[21] = 3;			// power save
+-	b[22] = sites;
+-	for (uint8_t i = 0; i < sites; i++) {
+-		store[n].sys[T3P_SYS_LEN + 2u * i] = (uint8_t)(i + 1);
+-		store[n].sys[T3P_SYS_LEN + 2u * i + 1] = 0;
++	if (n < T3P_SYSTEMS)
++		store[n].len = len;
++}
++
++const uint8_t *t3m_sim_entry(uint8_t at, int *len)
++{
++	*len = at < T3M_SIM_ENTRIES ? ent[at].len : -1;
++	return *len >= 0 ? ent[at].b : NULL;
++}
++
++void t3m_sim_entry_put(uint8_t at, const uint8_t *e, int len)
++{
++	if (at >= T3M_SIM_ENTRIES)
++		return;
++	ent[at].len = len > (int)T3M_SIM_ENTRY ? (int)T3M_SIM_ENTRY : len;
++	if (len > 0)
++		memcpy(ent[at].b, e, (size_t)ent[at].len);
++}
++
++// Set the head of an entry, keeping what it holds after (CODEPLUG_KV_HEAD)
++static void entry_head(uint8_t at, const uint8_t *e, int len)
++{
++	int was = ent[at].len;
++	memcpy(ent[at].b, e, (size_t)len);
++	ent[at].len = was > len ? was : len;
++	t3m_sim.writes++;
++}
++
++static uint8_t free_at(uint8_t from)
++{
++	for (unsigned i = from; i < T3M_SIM_ENTRIES; i++)
++		if (ent[i].len < 0)
++			return (uint8_t)i;
++	return T3P_AT_NEW;
++}
++
++static void put_entries(uint8_t n, const t3p_t *p, bool ready)
++{
++	for (uint8_t i = 0; i < p->ngone; i++) {
++		ent[p->gone[i]].len = -1;
++		t3m_sim.writes++;
+ 	}
+-	store[n].len = (int)(T3P_SYS_LEN + 2u * sites);
+-	if (ctrl_rx_hz != 0) {		// the control channel at a frequency set on the PC, off the plan
+-		for (int i = 0; i < 4; i++)
+-			store[n].entry[6 + i] = (uint8_t)(ctrl_rx_hz >> (8 * i));
++	uint8_t from = 0;
++	for (uint8_t i = 0; i < p->nchan + p->nsite; i++) {
++		uint8_t e[T3P_SITE_LEN > T3P_ENTRY_LEN ? T3P_SITE_LEN : T3P_ENTRY_LEN];
++		bool chan = i < p->nchan;
++		uint8_t j = chan ? i : (uint8_t)(i - p->nchan);
++		uint8_t at = chan ? p->chan[j].at : p->site[j].at;
++		int len;
++		if (chan) {
++			t3p_encode_chan(p, j, n, ready, e);
++			len = T3P_ENTRY_LEN;
++		} else {
++			t3p_encode_site(p, j, n, e);
++			len = T3P_SITE_LEN;
++		}
++		if (at >= T3P_AT_BLOCK) {
++			at = free_at(from);
++			from = (uint8_t)(at + 1u);
++			ent[at].len = 0;
++		}
++		entry_head(at, e, len);
+ 	}
+-	store[n].kept = kept;
+-	return true;
+ }
+ 
+-int t3m_sim_len(uint8_t n)
++static bool save(uint8_t n, const t3p_t *in)
+ {
+-	return n < T3P_SYSTEMS && store[n].used ? store[n].len : -1;
++	static t3p_t p;
++	uint8_t sys[T3P_SYS_MAX];
++	p = *in;
++	t3p_apply_plan(&p);
++	int len = t3p_encode(&p, n, sys);
++	if (len == 0)
++		return false;
++	t3p_keep(store[n].used ? store[n].sys : NULL, store[n].used ? store[n].len : -1, sys);
++	put_entries(n, &p, t3p_check(&p, NULL) == T3P_OK);
++	memcpy(store[n].sys, sys, (size_t)len);
++	store[n].len = len;
++	store[n].used = true;
++	return true;
+ }
+ 
+-const uint8_t *t3m_sim_record(uint8_t n, const uint8_t **entry)
++bool t3m_sim_put(uint8_t n, const t3p_t *p, bool tx)
+ {
+-	if (n >= T3P_SYSTEMS || !store[n].used)
+-		return NULL;
+-	if (entry != NULL)
+-		*entry = store[n].entry;
+-	return store[n].sys;
++	if (n >= T3P_SYSTEMS || !save(n, p))
++		return false;
++	if (tx)
++		store[n].sys[1] |= 0x02u;	// CODEPLUG_SYS_TX: as another tool may have written it
++	return true;
+ }
+ 
+-static uint16_t ctrl_of(uint8_t n)
++bool t3m_sim_usable(uint8_t n, uint16_t *lcn, uint32_t *rx_hz)
+ {
+-	return (uint16_t)(store[n].entry[4] | (store[n].entry[5] << 8));
++	if (n >= T3P_SYSTEMS || !store[n].used || store[n].len < (int)T3P_SYS_LEN)
++		return false;
++	uint8_t off = 0;
++	for (unsigned i = 0; i < T3M_SIM_ENTRIES; i++)
++		if (ent[i].len >= 4 && ent[i].b[0] == n && ent[i].b[1] == 1 && (ent[i].b[3] & T3P_EF_OFF) && ent[i].b[2] < 8)
++			off |= (uint8_t)(1u << ent[i].b[2]);
++	unsigned chans = 0;
++	for (unsigned i = 0; i < T3M_SIM_ENTRIES && chans < T3P_CHANS; i++) {
++		const uint8_t *e = ent[i].b;
++		if (ent[i].len < (int)T3P_ENTRY_LEN || e[0] != n || e[1] != 0 || (e[2] < 8 && (off & (1u << e[2]))))
++			continue;
++		if (e[3] & T3P_EF_CONTROL) {
++			if (lcn != NULL)
++				*lcn = (uint16_t)(e[4] | (e[5] << 8));
++			if (rx_hz != NULL)
++				*rx_hz = e[6] | (e[7] << 8) | ((uint32_t)e[8] << 16) | ((uint32_t)e[9] << 24);
++			return true;
++		}
++		chans++;
++	}
++	return false;
+ }
+ 
++static t3p_t slot_p;
++
+ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s)
+ {
+ 	memset(s, 0, sizeof *s);
+-	t3p_t p;
+-	if (n >= T3P_SYSTEMS || !store[n].used || !t3p_decode(store[n].sys, store[n].len, &p, &s->tx))
++	if (n >= T3P_SYSTEMS || !store[n].used || !t3p_decode(store[n].sys, store[n].len, &slot_p, &s->tx))
+ 		return;
+ 	s->used = true;
+-	memcpy(s->name, p.name, sizeof s->name);
+-	s->usable = ctrl_of(n) != 0;
++	memcpy(s->name, slot_p.name, sizeof s->name);
++	s->usable = t3m_sim_usable(n, NULL, NULL);
++	s->ready = s->usable;
+ 	s->running = t3m_sim.running == (int8_t)n;
+ }
+ 
+@@ -100,35 +180,17 @@ bool ui_svc_t3m_read(uint8_t n, t3p_t *p, bool *tx)
+ {
+ 	if (n >= T3P_SYSTEMS || !store[n].used || !t3p_decode(store[n].sys, store[n].len, p, tx))
+ 		return false;
+-	p->ctrl_lcn = ctrl_of(n);
+-	p->kept = store[n].kept;
++	for (uint8_t cls = 0; cls < 3; cls++)
++		for (unsigned i = 0; i < T3M_SIM_ENTRIES; i++)
++			if (ent[i].len >= 4 && ent[i].b[0] == n && ent[i].b[1] == cls)
++				t3p_add_entry(p, (uint8_t)i, ent[i].b, ent[i].len);
+ 	return true;
+ }
+ 
+-static bool same_plan(const t3p_t *a, const t3p_t *b)
+-{
+-	return a->base_hz == b->base_hz && a->first_lcn == b->first_lcn && a->sep == b->sep && a->tx_low == b->tx_low &&
+-	       a->split_hz == b->split_hz;
+-}
+-
+-// As ui_svc_t3m.c's save job: the record anew with t3p_keep's fields, the control entry kept when its channel and
+-// the plan are unchanged, every other entry left alone
+ bool ui_svc_t3m_save(uint8_t n, const t3p_t *p)
+ {
+-	if (t3m_sim.busy || t3p_check(p) != T3P_OK || n >= T3P_SYSTEMS)
+-		return false;
+-	uint8_t sys[T3P_SYS_MAX], e[T3P_ENTRY_LEN];
+-	if (!t3p_encode(p, n, sys, e))
++	if (t3m_sim.busy || t3p_check_store(p, NULL) != T3P_OK || n >= T3P_SYSTEMS || !save(n, p))
+ 		return false;
+-	t3p_t was;
+-	bool tx;
+-	bool had = store[n].used && t3p_decode(store[n].sys, store[n].len, &was, &tx);
+-	int len = t3p_keep(store[n].used ? store[n].sys : NULL, store[n].used ? store[n].len : -1, sys);
+-	if (!(had && ctrl_of(n) == p->ctrl_lcn && same_plan(&was, p)))
+-		memcpy(store[n].entry, e, sizeof e);
+-	memcpy(store[n].sys, sys, (size_t)len);
+-	store[n].len = len;
+-	store[n].used = true;
+ 	t3m_sim.saves++;
+ 	return true;
+ }
+@@ -140,20 +202,24 @@ bool ui_svc_t3m_delete(uint8_t n)
+ 	if (t3m_sim.running == (int8_t)n)
+ 		ui_svc_t3m_stop();
+ 	memset(&store[n], 0, sizeof store[n]);
++	for (unsigned i = 0; i < T3M_SIM_ENTRIES; i++)
++		if (ent[i].len >= 4 && ent[i].b[0] == n)
++			ent[i].len = -1;
+ 	t3m_sim.deletes++;
+ 	return true;
+ }
+ 
+ bool ui_svc_t3m_select(uint8_t n)
+ {
+-	if (t3m_sim.busy || n >= T3P_SYSTEMS || !store[n].used || ctrl_of(n) == 0 || (store[n].sys[1] & 0x02u) != 0)
++	uint16_t lcn;
++	uint32_t rx;
++	if (t3m_sim.busy || !t3m_sim_usable(n, &lcn, &rx) || (store[n].sys[1] & 0x02u) != 0)
+ 		return false;
+ 	t3m_sim.running = (int8_t)n;
+ 	t3m_sim.selects++;
+ 	t3m_sim.state = T3_CAMPED;
+-	t3m_sim.rx_hz = store[n].entry[6] | (store[n].entry[7] << 8) | ((uint32_t)store[n].entry[8] << 16) |
+-			((uint32_t)store[n].entry[9] << 24);
+-	t3m_sim.tscc_lcn = ctrl_of(n);
++	t3m_sim.rx_hz = rx;
++	t3m_sim.tscc_lcn = lcn;
+ 	return true;
+ }
+ 
+@@ -181,9 +247,8 @@ void ui_svc_t3m_monitor(ui_t3m_mon_t *m)
+ 	m->rx_hz = m->on ? (t3m_sim.state == T3_FOLLOW ? t3m_sim.call_hz : t3m_sim.rx_hz) : 0;
+ 	m->slot = t3m_sim.state == T3_FOLLOW ? 2 : 1;
+ 	m->cc = 5;
+-	m->call_dst = t3m_sim.call_dst;
+-	m->call_src = t3m_sim.call_src;
+-	m->call_group = true;
++	m->call_group = !t3m_sim.call_private;
++	m->call_dst = t3m_sim.call_private ? 0 : t3m_sim.call_dst;	// as ui_svc_t3m.c: a talkgroup only
+ 	m->level_dbm = t3m_sim.level_dbm;
+ 	m->csbk = t3m_sim.csbk;
+ 	m->crc_bad = t3m_sim.crc_bad;
+@@ -191,5 +256,8 @@ void ui_svc_t3m_monitor(ui_t3m_mon_t *m)
+ 	m->followed = t3m_sim.followed;
+ 	m->returns = t3m_sim.returns;
+ 	m->hunts = t3m_sim.hunts;
++	m->unmapped = t3m_sim.unmapped;
++	m->foreign = t3m_sim.foreign;
+ 	m->tx_built = CONFIG_DMR_TRUNK_TX != 0;
++	m->listen_only = !m->tx_built || m->sys >= 0;
+ }
+diff --git a/tests/host/sim/t3m_sim.h b/tests/host/sim/t3m_sim.h
+index 8850eb11..527e2ca5 100644
+--- a/tests/host/sim/t3m_sim.h
++++ b/tests/host/sim/t3m_sim.h
+@@ -7,27 +7,34 @@
+ #include <stdbool.h>
+ #include "radio/t3_profile.h"
+ 
++#define T3M_SIM_ENTRIES	0xFFu	// the entry keys 0x0200-0x02FE
++#define T3M_SIM_ENTRY	40u	// the longest entry kept
++
+ typedef struct {
+ 	bool busy;			// the storage job is busy: every save, delete and select is refused
+ 	int8_t running;			// the profile listened to, -1 none
+ 	uint8_t state;			// t3_state_t while running
+ 	uint16_t syscode, tscc_lcn;
+-	uint32_t rx_hz, call_hz, call_dst, call_src;
++	uint32_t rx_hz, call_hz, call_dst;
++	bool call_private;
+ 	int16_t level_dbm;
+-	uint32_t csbk, crc_bad, grants, followed, returns, hunts;
++	uint32_t csbk, crc_bad, grants, followed, returns, hunts, unmapped, foreign;
+ 	unsigned saves, deletes, selects, stops;
++	unsigned writes;		// entry sets and removes the saves made
+ } t3m_sim_t;
+ extern t3m_sim_t t3m_sim;
+ 
+ void t3m_sim_reset(void);
+-// Store profile n as t3p_encode writes it; tx sets the record's transmit flag (a record another tool wrote)
++// Store profile n as the editor's save does (record and entries); tx sets the record's transmit flag (a record
++// another tool wrote)
+ bool t3m_sim_put(uint8_t n, const t3p_t *p, bool tx);
+-// As t3m_sim_put, then what a PC tool may add: kept other entries (a channel table ...), sites in the record, the
+-// fields the editor does not show (fallback, leave level, power save, no learning) and, when ctrl_rx_hz is not 0, the
+-// control channel's entry at that frequency
+-bool t3m_sim_put_pc(uint8_t n, const t3p_t *p, uint8_t kept, uint8_t sites, uint32_t ctrl_rx_hz);
+-// The stored record's length, -1 when the slot is empty
+-int t3m_sim_len(uint8_t n);
+-// Profile n's stored system record (T3P_SYS_LEN) and control entry (T3P_ENTRY_LEN), NULL when the slot is empty
+-const uint8_t *t3m_sim_record(uint8_t n, const uint8_t **entry);
++// The stored record (its length in *len), NULL when the slot is empty; writable, as a PC tool may change it
++uint8_t *t3m_sim_record(uint8_t n, int *len);
++void t3m_sim_set_len(uint8_t n, int len);
++// Entry at (CODEPLUG_KEY_SYS_CHAN + at): its bytes and length (-1: none); set or remove one (len < 0)
++const uint8_t *t3m_sim_entry(uint8_t at, int *len);
++void t3m_sim_entry_put(uint8_t at, const uint8_t *e, int len);
++// What the radio's loader would take (radio_trunk_cp.c): whether system n is usable, and its first control channel's
++// LCN and RX
++bool t3m_sim_usable(uint8_t n, uint16_t *lcn, uint32_t *rx_hz);
+ #endif
+diff --git a/tests/host/t3mgrTest.c b/tests/host/t3mgrTest.c
+index 8e7681a0..ffed61df 100644
+--- a/tests/host/t3mgrTest.c
++++ b/tests/host/t3mgrTest.c
+@@ -7,7 +7,10 @@
+ //
+ //   ./t3mgrTest                 the flows; "# N flows run, M failed"; exit 1 on a failure
+ //   ./t3mgrTest --shots DIR     the flows, and a PNG of each screen (240x320, as the DM-32UV) into DIR
+-//   ./t3mgrTest --records       the records the editor's defaults encode to, as JSON (tests/tools/test_t3_profile.py)
++//   ./t3mgrTest --records       the records the editor's defaults encode to, as JSON (tests/sysmgr/check_records.py)
++//   ./t3mgrTest --roundtrip F   records "KEY HEX" lines (tools/dm32-t3-profile.py records): read as the radio reads them,
++//                               saved again as its editor saves them; prints the records written, then whether the
++//                               profile is ready and why not (tests/sysmgr/check_records.py --roundtrip)
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <stdint.h>
+@@ -35,14 +38,46 @@ typedef struct {
+ #define TOOLS	"ok 6 up "
+ #define SYSTEMS	TOOLS "ok "
+ 
++// Key runs: down / up n times
++#define D2	"down down "
++#define D3	D2 "down "
++#define D4	D3 "down "
++#define D5	D4 "down "
++#define D6	D5 "down "
++#define D7	D6 "down "
++#define D8	D7 "down "
++#define U2	"up up "
++#define U6	U2 U2 U2
++#define U8	U6 U2
++// From the editor's Status row (where it opens): rows by name
++#define TO_NAME		"down "
++#define TO_MODEL	D2
++#define TO_NET		D3
++#define TO_CC		D5
++#define TO_CHANS	D7
++#define TO_SITES	D8
++#define TO_BASE		D8 "down "
++#define SAVE_FROM_CC	U6 "ok "	// CC (5) up 6: Status, then Save (the list wraps)
++#define SAVE_FROM_CHANS	U8 "ok "
++// Open the editor of slot 1 (stored), from the systems: actions, Edit
++#define EDIT1		SYSTEMS "ok down ok "
++// A draft's actions open at Edit (Listen is dimmed)
++#define EDITD		SYSTEMS "ok ok "
++
+ static t3p_t lab(uint8_t n, const char *name)
+ {
+ 	t3p_t p;
+ 	t3p_default(&p, n);
+ 	snprintf(p.name, sizeof p.name, "%s", name);
+-	p.ctrl_lcn = 3;
++	p.chan[0].lcn = 3;
++	t3p_apply_plan(&p);
+ 	return p;
+ }
++static t3p_chan_t chan(uint16_t lcn, uint32_t rx, uint32_t tx, bool ctrl, uint8_t group)
++{
++	return (t3p_chan_t){ .lcn = lcn, .rx_hz = rx, .tx_hz = tx, .cc = T3P_CC_SYSTEM, .group = group, .ctrl = ctrl,
++			     .at = T3P_AT_NEW };
++}
+ 
+ static void none(void) {}
+ static void one(void) { t3p_t p = lab(0, "LAB A"); t3m_sim_put(0, &p, false); }
+@@ -54,6 +89,47 @@ static void two(void)
+ }
+ static void tx_record(void) { t3p_t p = lab(1, "OTHER TOOL"); t3m_sim_put(1, &p, true); }
+ static void busy(void) { one(); t3m_sim.busy = true; }
++// A draft: the model and color code not known yet
++static void draft(void)
++{
++	t3p_t p = lab(0, "DRAFT A");
++	p.unknown = T3P_UNK_MODEL | T3P_UNK_CC;
++	t3m_sim_put(0, &p, false);
++}
++// A table-only profile (no calculated plan): a control channel and two traffic channels typed in, one TX unknown
++static void table_only(void)
++{
++	t3p_t p = lab(0, "TABLE");
++	p.base_hz = 0;
++	p.nchan = 3;
++	p.chan[0] = chan(10, 451012500u, 456012500u, true, T3P_GROUP_SYSTEM);
++	p.chan[1] = chan(11, 451025000u, 0, false, T3P_GROUP_SYSTEM);
++	p.chan[2] = chan(12, 451037500u, 456037500u, false, T3P_GROUP_SYSTEM);
++	t3m_sim_put(0, &p, false);
++}
++static void full_table(void)
++{
++	t3p_t p = lab(0, "FULL");
++	p.base_hz = 0;
++	p.nchan = T3P_CHANS;
++	for (uint8_t i = 0; i < T3P_CHANS; i++)
++		p.chan[i] = chan((uint16_t)(20 + i), 451000000u + 12500u * i, 0, i < 4, T3P_GROUP_SYSTEM);
++	t3m_sim_put(0, &p, false);
++}
++// Two sites, each with its own control channel; one LCN used at both at different frequencies
++static void sites2(void)
++{
++	t3p_t p = lab(0, "MULTI");
++	p.base_hz = 0;
++	p.nsite = 2;
++	p.site[0] = (t3p_site_t){ .name = "NORTH", .id = 1, .group = 0, .at = T3P_AT_NEW };
++	p.site[1] = (t3p_site_t){ .name = "SOUTH", .id = 2, .group = 1, .off = true, .at = T3P_AT_NEW };
++	p.nchan = 3;
++	p.chan[0] = chan(1, 451000000u, 0, true, 0);
++	p.chan[1] = chan(1, 452000000u, 0, true, 1);
++	p.chan[2] = chan(2, 451012500u, 0, false, 0);
++	t3m_sim_put(0, &p, false);
++}
+ static void listening(void)
+ {
+ 	one();
+@@ -66,6 +142,8 @@ static void listening(void)
+ 	t3m_sim.followed = 40;
+ 	t3m_sim.returns = 40;
+ 	t3m_sim.hunts = 1;
++	t3m_sim.unmapped = 2;
++	t3m_sim.foreign = 5;
+ }
+ static void following(void)
+ {
+@@ -73,65 +151,59 @@ static void following(void)
+ 	t3m_sim.state = T3_FOLLOW;
+ 	t3m_sim.call_hz = 450037500u;
+ 	t3m_sim.call_dst = 9001001u;
+-	t3m_sim.call_src = 2345678u;
+ }
+-
+-// A profile a PC tool wrote: 3 more entries (a channel table ...), 2 sites, the fields the editor does not show, and
+-// its control channel at 451.0125 MHz, off the plan (the plan puts LCN 3 at 450.025)
+-#define PC_CTRL_HZ	451012500u
+-static void pc(void) { t3p_t p = lab(0, "PC LAB"); t3m_sim_put_pc(0, &p, 3, 2, PC_CTRL_HZ); }
+-static void table_only(void)
+-{
+-	pc();
+-	uint8_t *sys = (uint8_t *)(uintptr_t)t3m_sim_record(0, NULL);
+-	memset(&sys[T3P_SYS_HDR + 8], 0, 4);	// no calculated plan: the PC's table holds every channel
+-}
+-static uint32_t rd32le(const uint8_t *b) { return b[0] | (b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24); }
+-// What a PC tool set survives a save from the radio: record fields, sites, the other entries
+-static bool pc_fields_kept(void)
+-{
+-	const uint8_t *sys = t3m_sim_record(0, NULL);
+-	t3p_t p;
+-	bool tx;
+-	if (sys == NULL || !ui_svc_t3m_read(0, &p, &tx) || t3m_sim.saves != 1)
+-		return false;
+-	const uint8_t *b = &sys[T3P_SYS_HDR];
+-	return !tx && (sys[1] & 0x03u) == 0 && t3m_sim_len(0) == (int)(T3P_SYS_LEN + 4u) && sys[8] == 0x34 &&
+-	       sys[10] == 0x12 && b[7] == 9 && (b[15] & 0x02u) != 0 && b[20] == (uint8_t)-95 && b[21] == 3 &&
+-	       b[22] == 2 && sys[T3P_SYS_LEN] == 1 && sys[T3P_SYS_LEN + 2] == 2 && p.kept == 3;
+-}
+-static bool pc_cc_saved(void)
++static void following_private(void)
+ {
+-	const uint8_t *e;
+-	t3p_t p;
+-	bool tx;
+-	return pc_fields_kept() && t3m_sim_record(0, &e) != NULL && ui_svc_t3m_read(0, &p, &tx) && p.cc == 7 &&
+-	       p.ctrl_lcn == 3 && rd32le(&e[6]) == PC_CTRL_HZ;
++	following();
++	t3m_sim.call_dst = 2345678u;
++	t3m_sim.call_private = true;
+ }
+-static bool pc_ctrl_moved(void)
++
++// A profile a PC tool wrote: hidden record fields, the record's site list (no site entries), its control channel off
++// the plan (no plan flag: an explicit frequency), a channel entry with a tail past the generic body, and a plan row
++#define PC_CTRL_HZ	451012500u
++static void pc(void)
+ {
+-	const uint8_t *e;
+-	t3p_t p;
+-	bool tx;
+-	uint32_t rx, txh;
+-	return pc_fields_kept() && t3m_sim_record(0, &e) != NULL && ui_svc_t3m_read(0, &p, &tx) && p.ctrl_lcn == 5 &&
+-	       t3p_lcn_hz(&p, 5, &rx, &txh) && rd32le(&e[6]) == rx;
++	t3p_t p = lab(0, "PC LAB");
++	p.chan[0].plan = false;
++	p.chan[0].rx_hz = PC_CTRL_HZ;
++	p.chan[0].tx_hz = 456012500u;
++	t3m_sim_put(0, &p, false);
++	int len;
++	uint8_t *sys = t3m_sim_record(0, &len);
++	uint8_t *b = &sys[T3P_SYS_HDR];
++	sys[8] = 0x34;			// a fallback channel and its check
++	sys[10] = 0x12;
++	b[7] = 9;			// fallback hold
++	b[15] |= 0x02u;			// the plan does not learn
++	b[20] = (uint8_t)-95;		// leave level
++	b[21] = 3;			// power save
++	b[22] = 2;			// sites 1 and 2, in the record only
++	sys[T3P_SYS_LEN] = 1;
++	sys[T3P_SYS_LEN + 1] = 0;
++	sys[T3P_SYS_LEN + 2] = 2;
++	sys[T3P_SYS_LEN + 3] = 0;
++	t3m_sim_set_len(0, (int)T3P_SYS_LEN + 4);
++	// entry 5: a traffic channel with 3 octets of the type's tail; entry 6: a plan row (class 2)
++	static const uint8_t tail[] = { 0, 0, 0xFF, 0, 7, 0, 0x50, 0xD5, 0xE1, 0x1A, 0, 0, 0, 0, 0xFF, 0xAA, 0xBB, 0xCC };
++	static const uint8_t row[] = { 0, 2, 1, 0, 1, 2, 3, 4 };
++	t3m_sim_entry_put(5, tail, sizeof tail);
++	t3m_sim_entry_put(6, row, sizeof row);
+ }
+ 
+-static bool saved_slot1(void)
++static t3p_t got;
++static bool read0(uint8_t n)
+ {
+-	t3p_t p;
+ 	bool tx = true;
+-	if (!ui_svc_t3m_read(1, &p, &tx))
+-		return false;
+-	return !tx && p.ctrl_lcn == 12 && p.cc == 7 && strcmp(p.name, "SYSTEM 2") == 0 && t3m_sim.saves == 1;
++	return ui_svc_t3m_read(n, &got, &tx) && !tx;
+ }
+-static bool lab_renamed(void)
++
++static bool saved_slot1(void)
+ {
+-	t3p_t p;
+-	bool tx;
+-	return ui_svc_t3m_read(0, &p, &tx) && strcmp(p.name, "LAB AB") == 0 && p.ctrl_lcn == 3;
++	return read0(1) && got.cc == 7 && strcmp(got.name, "SYSTEM 2") == 0 && t3m_sim.saves == 1 && got.nchan == 1 &&
++	       got.chan[0].ctrl && got.chan[0].plan && got.chan[0].lcn == 1 && t3m_sim_usable(1, NULL, NULL);
+ }
++static bool lab_renamed(void) { return read0(0) && strcmp(got.name, "LAB AB") == 0 && got.chan[0].lcn == 3; }
+ static bool nothing_saved(void) { return t3m_sim.saves == 0; }
+ static bool deleted0(void) { return t3m_sim.deletes == 1 && t3m_sim_record(0, NULL) == NULL; }
+ static bool kept0(void) { return t3m_sim.deletes == 0 && t3m_sim_record(0, NULL) != NULL; }
+@@ -140,10 +212,80 @@ static bool not_started(void) { return t3m_sim.selects == 0 && t3m_sim.running <
+ static bool stopped(void) { return t3m_sim.running < 0 && t3m_sim.stops >= 1; }
+ static bool no_toggle_left(void)
+ {
+-	t3p_t p;
+-	bool tx;
+-	return ui_svc_t3m_read(0, &p, &tx) && !tx && (p.opts & (uint16_t)~T3P_OPTS_ALLOWED) == 0 &&
+-	       (p.opts & T3P_OPT_NO_ROAM) != 0;
++	return read0(0) && (got.opts & (uint16_t)~T3P_OPTS_ALLOWED) == 0 && (got.opts & T3P_OPT_NO_ROAM) != 0;
++}
++// A draft is stored, unknown fields kept unknown, and the radio's loader finds no control channel
++static bool saved_draft(void)
++{
++	int len;
++	const uint8_t *e = t3m_sim_entry(0, &len);
++	return t3m_sim.saves == 1 && read0(0) && (got.unknown & T3P_UNK_MODEL) != 0 && !t3m_sim_usable(0, NULL, NULL) &&
++	       e != NULL && (e[3] & T3P_EF_CONTROL) == 0 && (e[3] & T3P_EF_CAND) != 0 && got.chan[0].ctrl;
++}
++static bool draft_completed(void)
++{
++	return t3m_sim.saves == 1 && read0(0) && got.unknown == 0 && got.model == 0 && got.cc == 3 &&
++	       t3m_sim_usable(0, NULL, NULL);
++}
++// Channel 2 added: LCN 2 at 451.0125 MHz typed (explicit, off the plan), TX unknown, traffic
++static bool chan_added(void)
++{
++	return t3m_sim.saves == 1 && read0(0) && got.nchan == 2 && got.chan[1].lcn == 4 &&
++	       got.chan[1].rx_hz == 451012500u && got.chan[1].tx_hz == 0 && !got.chan[1].ctrl && !got.chan[1].plan &&
++	       t3m_sim_usable(0, NULL, NULL);
++}
++static bool ctrl_added(void)
++{
++	return t3m_sim.saves == 1 && read0(0) && got.nchan == 2 && got.chan[1].ctrl && t3p_ctrl_count(&got) == 2;
++}
++static bool chan_deleted(void)
++{
++	int len;
++	return t3m_sim.saves == 1 && read0(0) && got.nchan == 0 && t3m_sim_entry(0, &len) == NULL &&
++	       !t3m_sim_usable(0, NULL, NULL);
++}
++static bool table_kept(void)
++{
++	return t3m_sim.saves == 1 && read0(0) && got.base_hz == 0 && got.nchan == 3 && got.chan[1].tx_hz == 0 &&
++	       t3m_sim_usable(0, NULL, NULL);
++}
++static bool site_added(void)
++{
++	int len;
++	const uint8_t *sys = t3m_sim_record(0, &len);
++	return t3m_sim.saves == 1 && read0(0) && got.nsite == 1 && strcmp(got.site[0].name, "SITE 1") == 0 &&
++	       got.site[0].id == 1 && !got.site[0].off && got.site[0].at != T3P_AT_NEW && sys != NULL &&
++	       len == (int)T3P_SYS_LEN + 2 && sys[T3P_SYS_HDR + 22] == 1 && sys[T3P_SYS_LEN] == 1;
++}
++static bool site_renamed(void) { return t3m_sim.saves == 1 && read0(0) && strcmp(got.site[0].name, "SITE 1A") == 0; }
++// The site that was off is on: both sites' control channels conflict (LCN 1 at two frequencies): stored as a draft
++static bool sites_conflict_draft(void)
++{
++	return t3m_sim.saves == 1 && read0(0) && !got.site[1].off && t3p_check(&got, NULL) == T3P_ERR_LCN_CONFLICT &&
++	       !t3m_sim_usable(0, NULL, NULL);
++}
++static bool south_usable_only(void)
++{
++	uint16_t lcn;
++	uint32_t rx;
++	return t3m_sim_usable(0, &lcn, &rx) && rx == 451000000u;	// the disabled site's control channel is skipped
++}
++static bool site_deleted(void) { return t3m_sim.saves == 1 && read0(0) && got.nsite == 1; }
++static bool pc_kept(void)
++{
++	int len, el;
++	const uint8_t *sys = t3m_sim_record(0, &len);
++	const uint8_t *tail = t3m_sim_entry(5, &el);
++	const uint8_t *row = t3m_sim_entry(6, &el);
++	if (sys == NULL || tail == NULL || row == NULL || !read0(0) || t3m_sim.saves != 1)
++		return false;
++	const uint8_t *b = &sys[T3P_SYS_HDR];
++	int tl;
++	t3m_sim_entry(5, &tl);
++	return (sys[1] & 0x03u) == 0 && sys[8] == 0x34 && sys[10] == 0x12 && b[7] == 9 && (b[15] & 0x02u) != 0 &&
++	       b[20] == (uint8_t)-95 && b[21] == 3 && b[22] == 2 && len == (int)T3P_SYS_LEN + 4 && got.cc == 7 &&
++	       got.nsite == 2 && got.site[0].at < T3P_AT_BLOCK && got.kept == 1 && tl == 18 && tail[15] == 0xAA &&
++	       tail[17] == 0xCC && row[7] == 4 && got.chan[0].rx_hz == PC_CTRL_HZ && !got.chan[0].plan;
+ }
+ 
+ static const flow_t flows[] = {
+@@ -151,33 +293,120 @@ static const flow_t flows[] = {
+ 	{ "Systems: 8 slots and Monitor", none, SYSTEMS, "screen=t3-systems count=9 focus=(empty)", NULL, "systems-empty" },
+ 	{ "Systems: a stored profile by name", two, SYSTEMS, "screen=t3-systems shows=LAB_A shows=LAB_C shows=Ready", NULL,
+ 	  "systems" },
++	{ "Systems: a draft is marked", draft, SYSTEMS, "screen=t3-systems shows=DRAFT_A shows=Draft", NULL,
++	  "systems-draft" },
+ 	{ "Systems: a record that may transmit is marked", tx_record, SYSTEMS "down", "focus=OTHER_TOOL shows=TX_record",
+ 	  NULL, NULL },
+-	{ "Empty slot opens a new profile", none, SYSTEMS "ok", "screen=t3-edit focus=Name shows=SYSTEM_1", nothing_saved,
+-	  "edit-new" },
++	{ "Empty slot opens a new profile", none, SYSTEMS "ok", "screen=t3-edit focus=Status shows=Ready shows=SYSTEM_1",
++	  nothing_saved, "edit-new" },
+ 	{ "Slot number opens it", two, SYSTEMS "3", "screen=t3-system shows=LAB_C focus=Listen", NULL, "system" },
+ 	{ "Editor says it never transmits", none, SYSTEMS "ok up up", "screen=t3-edit focus=Transmit shows=Never", NULL,
+ 	  "edit-transmit" },
+ 	{ "Transmit row cannot be changed", none, SYSTEMS "ok up up ok", "toast=This_radio_only_listens", nothing_saved,
+ 	  NULL },
+-	{ "New profile: type, save", none,
+-	  SYSTEMS "down ok down 1 2 ok down down down down down down down down down 7 ok up up up up up up up up up up up ok",
++	{ "New profile: type, save", none, SYSTEMS "down ok " TO_CC "7 ok " SAVE_FROM_CC,
+ 	  "screen=t3-systems toast=Saved", saved_slot1, "saved" },
+-	{ "Typing shows the digits", none, SYSTEMS "ok down 4 2", "screen=t3-edit focus=Control_LCN shows=<42", NULL,
++	{ "Typing shows the digits", none, SYSTEMS "ok " TO_NET "4 2", "screen=t3-edit focus=Network shows=<42", NULL,
+ 	  "edit-typing" },
+-	{ "BACK drops a number being typed", none, SYSTEMS "ok down 4 2 back",
+-	  "screen=t3-edit focus=Control_LCN hides=<42", NULL, NULL },
+-	{ "BACK leaves the editor unsaved", one, SYSTEMS "ok down ok down 9 ok back", "screen=t3-systems", nothing_saved,
++	{ "BACK drops a number being typed", none, SYSTEMS "ok " TO_NET "4 2 back",
++	  "screen=t3-edit focus=Network hides=<42", NULL, NULL },
++	{ "BACK leaves the editor unsaved", one, EDIT1 TO_NET "9 ok back", "screen=t3-systems", nothing_saved, NULL },
++	{ "Bad color code is refused", none, SYSTEMS "ok " TO_CC "2 2 ok " SAVE_FROM_CC,
++	  "screen=t3-edit toast=Not_saved:_Color_code_is_0-15", nothing_saved, NULL },
++	{ "Network too big is refused", none, SYSTEMS "ok " TO_NET "2 0 0 ok up up up up ok",
++	  "screen=t3-edit toast=Not_saved:_Network_too_big", nothing_saved, NULL },
++	{ "Name by keypad", one, EDIT1 TO_NAME "ok 2 2 ok up up ok", "screen=t3-systems toast=Saved", lab_renamed, NULL },
++	{ "Toggles stay listen-only", one, EDIT1 "up up up ok down down ok", "toast=Saved", no_toggle_left, NULL },
++	{ "Busy store refuses the save", busy, EDIT1 "up ok", "screen=t3-edit toast=Busy", NULL, NULL },
++	// Unknown fields and drafts
++	{ "Hold OK: model unknown", one, EDIT1 TO_MODEL "long:ok",
++	  "screen=t3-edit focus=Model shows=Unknown_(needed) shows=Draft toast=Set_to_unknown", nothing_saved, "edit-unknown" },
++	{ "Status says why it is a draft", one, EDIT1 TO_MODEL "long:ok " U2 "ok", "focus=Status toast=Draft:_Model_unknown",
++	  NULL, NULL },
++	{ "An incomplete profile saves as a draft", one, EDIT1 TO_MODEL "long:ok up up up ok",
++	  "screen=t3-systems toast=Saved_as_draft:_Model_unknown shows=Draft", saved_draft, NULL },
++	{ "A draft's actions open at Edit", draft, SYSTEMS "ok", "screen=t3-system focus=Edit", NULL, NULL },
++	{ "A draft is not started", draft, SYSTEMS "ok up ok", "screen=t3-system toast=A_draft", not_started, NULL },
++	{ "A draft opens with its unknowns", draft, EDITD, "screen=t3-edit shows=Draft shows=Unknown_(needed)", NULL,
++	  "edit-draft" },
++	{ "Completing a draft makes it ready", draft, EDITD TO_MODEL "ok down down down 3 ok " SAVE_FROM_CC,
++	  "screen=t3-systems toast=Saved shows=Ready", draft_completed, NULL },
++	// The channel table
++	{ "Channels: the table", one, EDIT1 TO_CHANS "ok", "screen=t3-chans count=2 focus=3_Control shows=450.025",
++	  NULL, "chans" },
++	{ "Channels: BACK returns to the editor", one, EDIT1 TO_CHANS "ok back", "screen=t3-edit focus=Channels", NULL,
+ 	  NULL },
+-	{ "Bad color code is refused", none, SYSTEMS "ok down down down down down down down down down down 2 2 ok up up up up up up up up up up up ok", "screen=t3-edit toast=Color_code_is_0-15", nothing_saved, NULL },
+-	{ "Control LCN below the plan is refused", none, SYSTEMS "ok down 0 ok up up ok",
+-	  "screen=t3-edit toast=Control_LCN_below", nothing_saved, NULL },
+-	{ "Out-of-band control channel is refused", none, SYSTEMS "ok down down 2 0 0 0 0 0 0 0 ok up up up ok",
+-	  "screen=t3-edit toast=Control_channel_outside", nothing_saved, NULL },
+-	{ "Name by keypad", one, SYSTEMS "ok down ok ok 2 2 ok up ok", "screen=t3-systems toast=Saved", lab_renamed,
++	{ "Channel: one control channel", one, EDIT1 TO_CHANS "ok ok", "screen=t3-chan focus=LCN shows=Control", NULL,
++	  "chan" },
++	{ "Channel: add one with RX typed, TX unknown", one,
++	  EDIT1 TO_CHANS "ok down ok down 4 5 1 0 1 2 5 0 ok " D6 "ok back " SAVE_FROM_CHANS,
++	  "screen=t3-systems toast=Saved", chan_added, "chan-saved" },
++	{ "Channel: a new one shows its TX unknown", one, EDIT1 TO_CHANS "ok down ok down 4 5 1 0 1 2 5 0 ok down",
++	  "screen=t3-chan focus=TX_frequency shows=Unknown_(not_used) shows=451.0125", NULL, "chan-typed" },
++	{ "Channel: a second control channel", one, EDIT1 TO_CHANS "ok down ok " D4 "ok " D3 "ok back " SAVE_FROM_CHANS,
++	  "toast=Saved", ctrl_added, NULL },
++	{ "Channel: duplicate LCN refused", one, EDIT1 TO_CHANS "ok down ok 3 ok " D7 "ok",
++	  "screen=t3-chan toast=That_LCN_is_already", nothing_saved, NULL },
++	{ "Channel: RX outside the bands refused", one, EDIT1 TO_CHANS "ok down ok down 2 0 0 0 0 0 0 0 ok " D6 "ok",
++	  "screen=t3-chan toast=RX_outside", nothing_saved, NULL },
++	{ "Channel: LCN 0 refused", one, EDIT1 TO_CHANS "ok down ok 0 ok " D7 "ok", "screen=t3-chan toast=LCN_must_be",
++	  nothing_saved, NULL },
++	{ "Channel: delete asks twice", one, EDIT1 TO_CHANS "ok ok up ok", "screen=t3-chan focus=OK_again:_delete",
++	  nothing_saved, "chan-delete" },
++	{ "Channel: delete moves away disarms", one, EDIT1 TO_CHANS "ok ok up ok up down",
++	  "screen=t3-chan focus=Delete", nothing_saved, NULL },
++	{ "Channel: deleted, then saved as a draft", one, EDIT1 TO_CHANS "ok ok up ok ok back " SAVE_FROM_CHANS,
++	  "screen=t3-systems toast=Saved_as_draft:_No_control_channel", chan_deleted, NULL },
++	{ "Channel: BACK drops the channel's changes", one, EDIT1 TO_CHANS "ok ok 9 ok back back " SAVE_FROM_CHANS,
++	  "toast=Saved", NULL, NULL },
++	{ "Channels: the table is full at 8", full_table, EDIT1 TO_CHANS "ok up ok",
++	  "screen=t3-chans toast=Table_full", nothing_saved, "chans-full" },
++	{ "Channel: a fifth control channel refused", full_table, EDIT1 TO_CHANS "ok " D4 "ok " D4 "ok " D3 "ok",
++	  "screen=t3-chan toast=At_most_4", nothing_saved, NULL },
++	{ "Table only: no plan", table_only, EDIT1 TO_BASE "down",
++	  "screen=t3-edit focus=First_LCN shows=None_(table_only) shows=Not_used", NULL, "edit-table" },
++	{ "Table only: ready", table_only, EDIT1, "screen=t3-edit focus=Status shows=Ready", NULL, NULL },
++	{ "Table only: kept on save", table_only, EDIT1 "up ok", "screen=t3-systems toast=Saved", table_kept, NULL },
++	{ "Table only: a channel from the plan is refused", table_only, EDIT1 TO_CHANS "ok ok " D3 "ok",
++	  "screen=t3-chan toast=No_calculated_plan", nothing_saved, NULL },
++	{ "Hold OK on the plan base: table only", one, EDIT1 TO_BASE "long:ok " U8 "up up ok",
++	  "screen=t3-edit toast=Not_saved:_Channel_not_on_the_plan", nothing_saved, NULL },
++	{ "Status: not valid says why", one, EDIT1 TO_BASE "long:ok " U8 "up ok", "focus=Status shows=Not_valid toast=Not_valid:_Channel_not_on",
++	  nothing_saved, "edit-invalid" },
++	// Sites
++	{ "Sites: none set", one, EDIT1 TO_SITES, "screen=t3-edit focus=Sites shows=Any_(none_set)", NULL, NULL },
++	{ "Sites: the list", sites2, EDIT1 TO_SITES "ok", "screen=t3-sites shows=NORTH shows=SOUTH shows=Add_site", NULL,
++	  "sites" },
++	{ "Site: add one", one, EDIT1 TO_SITES "ok ok " D4 "ok back " U8 "up ok", "screen=t3-systems toast=Saved",
++	  site_added, "site-saved" },
++	{ "Site: the editor", one, EDIT1 TO_SITES "ok ok", "screen=t3-site focus=Name shows=SITE_1 shows=Enabled", NULL,
++	  "site" },
++	{ "Site: name by keypad, back in place", one, EDIT1 TO_SITES "ok ok ok 2 ok", "screen=t3-site shows=SITE_1A",
++	  NULL, "site-named" },
++	{ "Site: renamed and saved", one, EDIT1 TO_SITES "ok ok ok 2 ok " D4 "ok back " U8 "up ok", "toast=Saved",
++	  site_renamed, NULL },
++	{ "Site: ID too big for the model", one, EDIT1 TO_SITES "ok ok down 3 2 ok " D3 "ok",
++	  "screen=t3-site toast=Site_ID_too_big", nothing_saved, NULL },
++	{ "Site: two with one ID refused", sites2, EDIT1 TO_SITES "ok ok down 2 ok " D3 "ok",
++	  "screen=t3-site toast=Another_site", nothing_saved, NULL },
++	{ "Site: a disabled site's channels are skipped", sites2, SYSTEMS "ok", "screen=t3-system", south_usable_only,
+ 	  NULL },
+-	{ "Toggles stay listen-only", one, SYSTEMS "ok down ok up up up ok down down ok", "toast=Saved", no_toggle_left, NULL },
+-	{ "Busy store refuses the save", busy, SYSTEMS "ok down ok up ok", "screen=t3-edit toast=Busy", NULL, NULL },
++	{ "Site: enabling a conflicting site makes a draft", sites2, EDIT1 TO_SITES "ok down ok " D2 "ok " D2 "ok back " U8 "up ok",
++	  "screen=t3-systems toast=Saved_as_draft:_One_LCN", sites_conflict_draft, NULL },
++	{ "Site: every site disabled is a draft", sites2, EDIT1 TO_SITES "ok ok " D2 "ok " D2 "ok back " U8,
++	  "screen=t3-edit focus=Status shows=Draft", NULL, NULL },
++	{ "Site: not deleted while it has channels", sites2, EDIT1 TO_SITES "ok ok up ok ok",
++	  "screen=t3-site toast=Its_channels_first", nothing_saved, NULL },
++	{ "Site: delete asks twice", one, EDIT1 TO_SITES "ok ok " D4 "ok ok up ok",
++	  "screen=t3-site focus=OK_again:_delete", nothing_saved, "site-delete" },
++	{ "Site: deleted when it has no channels", sites2, EDIT1 TO_CHANS "ok down ok up ok ok back down ok down ok up ok ok back " U8
++	  "up ok", "toast=Saved", site_deleted, NULL },
++	{ "Channel: its site picked", sites2, EDIT1 TO_CHANS "ok down down ok " D6, "screen=t3-chan focus=Site shows=NORTH",
++	  NULL, NULL },
++	// What a PC tool wrote survives a save from the radio
++	{ "PC profile: a save keeps its other entries, tail, sites and hidden fields", pc,
++	  EDIT1 TO_CC "7 ok " SAVE_FROM_CC, "screen=t3-systems toast=Saved_(+1", pc_kept, NULL },
++	// Delete and listen
+ 	{ "Delete asks first", one, SYSTEMS "ok down down ok", "screen=t3-delete focus=Delete", kept0, "delete" },
+ 	{ "Delete: Keep keeps it", one, SYSTEMS "ok down down ok down ok", "screen=t3-system", kept0, NULL },
+ 	{ "Delete removes it", one, SYSTEMS "ok down down ok ok", "screen=t3-systems toast=Deleted focus=(empty)",
+@@ -189,25 +418,23 @@ static const flow_t flows[] = {
+ 	{ "Busy store refuses Listen", busy, SYSTEMS "ok ok", "screen=t3-system toast=Busy", not_started, NULL },
+ 	{ "Listening shows in the list", listening, SYSTEMS, "shows=Listening", NULL, NULL },
+ 	{ "Monitor: camped", listening, SYSTEMS "up ok",
+-	  "screen=t3-monitor shows=On_control_channel shows=LAB_A shows=LCN_3", NULL, "monitor" },
++	  "screen=t3-monitor shows=On_control_channel shows=LAB_A shows=LCN_3 shows=-87_dBm", NULL, "monitor" },
+ 	{ "Monitor: counters (scrolled to the end)", listening, SYSTEMS "up ok up",
+-	  "screen=t3-monitor focus=Stop_listening shows=-87_dBm shows=1234_/_7 shows=42_/_40 shows=0_/_0", NULL,
+-	  "monitor-counters" },
++	  "screen=t3-monitor focus=Stop_listening shows=Yes shows=0_/_0", NULL, "monitor-counters" },
++	{ "Monitor: CRC and grants", listening, SYSTEMS "up ok " D6 "down",
++	  "focus=Grants_/_followed shows=1234_/_7 shows=42_/_40", NULL, NULL },
++	{ "Monitor: unmapped, returns, other systems", listening, SYSTEMS "up ok " D8 "down",
++	  "focus=Returns_to_control shows=40 shows=Unmapped_grants", NULL, "monitor-stats" },
+ 	{ "Monitor: following a call", following, SYSTEMS "up ok",
+ 	  "screen=t3-monitor shows=Following_a_call shows=TG_9001001 shows=450.0375", NULL, "monitor-call" },
++	{ "Monitor: a private call shows no IDs", following_private, SYSTEMS "up ok",
++	  "screen=t3-monitor shows=Private_call hides=2345678", NULL, NULL },
+ 	{ "Monitor: transmit is not built", listening, SYSTEMS "up ok up", "shows=0_/_0_no_TX", NULL, NULL },
+-	{ "Monitor: off", none, SYSTEMS "up ok", "screen=t3-monitor shows=Off count=11", NULL, "monitor-off" },
++	{ "Monitor: off", none, SYSTEMS "up ok", "screen=t3-monitor shows=Off count=14", NULL, "monitor-off" },
+ 	{ "Monitor: Stop listening", listening, SYSTEMS "up ok up ok", "screen=t3-monitor toast=Stopped", stopped, NULL },
+ 	{ "Actions: Stop listening", listening, SYSTEMS "ok", "screen=t3-system focus=Stop_listening", NULL, NULL },
+ 	{ "Monitor redraws at the fast rate", listening, SYSTEMS "up ok wait:300", "screen=t3-monitor", NULL, NULL },
+-	{ "PC profile: a save keeps its table, sites and hidden fields", pc,
+-	  SYSTEMS "ok down ok down down down down down down down down down down 7 ok up up up up up up up up up up up ok",
+-	  "screen=t3-systems toast=Saved_(+3", pc_cc_saved, NULL },
+-	{ "PC profile: a new control channel is made from the plan", pc, SYSTEMS "ok down ok down 5 ok up up ok",
+-	  "screen=t3-systems toast=Saved", pc_ctrl_moved, NULL },
+-	{ "Table-only plan is refused", table_only, SYSTEMS "ok down ok up ok", "screen=t3-edit toast=Table-only_plan",
+-	  nothing_saved, NULL },
+-	{ "BACK walks home", one, SYSTEMS "ok down ok back back back back", "screen=home", nothing_saved, NULL },
++	{ "BACK walks home", one, EDIT1 "back back back back", "screen=home", nothing_saved, NULL },
+ };
+ 
+ // The geometries a DM-32UV build draws (240x320) and the smaller classes, so a row that only fits the big screen shows
+@@ -278,10 +505,10 @@ static void hex(const uint8_t *b, size_t n)
+ static int records(void)
+ {
+ 	// The defaults of slot 0 and 3, and one with every allowed option and the other plan direction
+-	t3p_t p[3];
++	static t3p_t p[3];
+ 	t3p_default(&p[0], 0);
+ 	t3p_default(&p[1], 3);
+-	p[1].ctrl_lcn = 17;
++	p[1].chan[0].lcn = 17;
+ 	t3p_default(&p[2], 7);
+ 	snprintf(p[2].name, sizeof p[2].name, "%s", "VHF LAB 16CHARS!");
+ 	p[2].model = 2;
+@@ -295,31 +522,34 @@ static int records(void)
+ 	p[2].sep = 1;
+ 	p[2].tx_low = true;
+ 	p[2].split_hz = 4600000u;
+-	p[2].ctrl_lcn = 9;
++	p[2].chan[0].lcn = 9;
+ 	static const uint8_t slot[3] = { 0, 3, 7 };
+ 	printf("[\n");
+ 	for (int i = 0; i < 3; i++) {
+-		uint8_t sys[T3P_SYS_LEN], ent[T3P_ENTRY_LEN];
+-		if (!t3p_encode(&p[i], slot[i], sys, ent)) {
++		uint8_t sys[T3P_SYS_MAX], ent[T3P_ENTRY_LEN];
++		t3p_apply_plan(&p[i]);
++		int len = t3p_encode(&p[i], slot[i], sys);
++		if (len != (int)T3P_SYS_LEN || t3p_check(&p[i], NULL) != T3P_OK) {
+ 			fprintf(stderr, "t3mgrTest: profile %d does not encode\n", i);
+ 			return 1;
+ 		}
+-		uint32_t rx, tx;
+-		t3p_lcn_hz(&p[i], p[i].ctrl_lcn, &rx, &tx);
++		t3p_encode_chan(&p[i], 0, slot[i], true, ent);
++		const t3p_chan_t *c = &p[i].chan[0];
+ 		printf(" {\"system\": %u, \"name\": \"%s\", \"own_id\": %u, \"model\": %u, \"net\": %u, \"radio_par\": \"%c\","
+ 		       " \"cc\": %u, \"opts\": %u, \"base_tx_hz\": %u, \"first_lcn\": %u, \"sep_code\": %u, \"tx_low\": %s,"
+-		       " \"split_hz\": %u, \"ctrl_lcn\": %u, \"rx_hz\": %u, \"tx_hz\": %u, \"sys\": \"",
++		       " \"split_hz\": %u, \"ctrl_lcn\": %u, \"rx_hz\": %u, \"tx_hz\": %u, \"plan\": true, \"sys\": \"",
+ 		       slot[i], p[i].name, (unsigned)p[i].own_id, p[i].model, p[i].net, p[i].par == 2 ? 'b' : 'a', p[i].cc,
+ 		       p[i].opts, (unsigned)p[i].base_hz, p[i].first_lcn, p[i].sep, p[i].tx_low ? "true" : "false",
+-		       (unsigned)p[i].split_hz, p[i].ctrl_lcn, (unsigned)rx, (unsigned)tx);
+-		hex(sys, sizeof sys);
++		       (unsigned)p[i].split_hz, c->lcn, (unsigned)c->rx_hz, (unsigned)c->tx_hz);
++		hex(sys, (size_t)len);
+ 		printf("\", \"entry\": \"");
+ 		hex(ent, sizeof ent);
+ 		// decode it back: the same profile, and listen only
+-		t3p_t q;
++		static t3p_t q;
+ 		bool txf = true;
+-		bool back = t3p_decode(sys, sizeof sys, &q, &txf);
+-		q.ctrl_lcn = p[i].ctrl_lcn;
++		bool back = t3p_decode(sys, len, &q, &txf);
++		t3p_add_entry(&q, 0, ent, sizeof ent);
++		q.chan[0].at = c->at;
+ 		printf("\", \"round_trip\": %s, \"tx\": %s}%s\n", back && memcmp(&q, &p[i], sizeof q) == 0 ? "true" : "false",
+ 		       txf ? "true" : "false", i < 2 ? "," : "");
+ 	}
+@@ -327,17 +557,35 @@ static int records(void)
+ 	return 0;
+ }
+ 
+-// What t3p_check refuses: one field at a time off the defaults
++static void result(bool ok, const char *what)
++{
++	flows_run++;
++	if (!ok)
++		fails++;
++	printf("%s %s\n", ok ? "ok  " : "FAIL", what);
++}
++
++// The profile codec and its checks, without the screens
+ static void checks(void)
+ {
++	static t3p_t p, q;
++	// What may not be stored: one field at a time off the defaults
+ 	struct { const char *what; t3p_err_t want; } c[] = {
+ 		{ "name", T3P_ERR_NAME }, { "model", T3P_ERR_MODEL }, { "net", T3P_ERR_NET }, { "par", T3P_ERR_PAR },
+ 		{ "cc", T3P_ERR_CC }, { "opts tx", T3P_ERR_OPTS }, { "id", T3P_ERR_ID }, { "sep", T3P_ERR_SEP },
+ 		{ "lcn 0", T3P_ERR_LCN }, { "lcn 4095", T3P_ERR_LCN }, { "band", T3P_ERR_BAND },
++		{ "below the plan", T3P_ERR_PLAN }, { "tx freq", T3P_ERR_TX_FREQ }, { "chan cc", T3P_ERR_CHAN_CC },
++		{ "dup lcn", T3P_ERR_DUP_LCN }, { "5 control", T3P_ERR_CTRL_MAX }, { "missing site", T3P_ERR_GROUP },
++		{ "site id", T3P_ERR_SITE_ID }, { "site dup", T3P_ERR_SITE_DUP }, { "site name", T3P_ERR_SITE_NAME },
++		{ "9 channels", T3P_ERR_COUNT },
+ 	};
+ 	for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+-		t3p_t p;
+ 		t3p_default(&p, 0);
++		p.nsite = 2;
++		p.site[0] = (t3p_site_t){ .name = "A", .id = 1, .group = 0, .at = T3P_AT_NEW };
++		p.site[1] = (t3p_site_t){ .name = "B", .id = 2, .group = 1, .at = T3P_AT_NEW };
++		p.nchan = 2;
++		p.chan[1] = chan(2, 451000000u, 0, false, 0);
+ 		switch (i) {
+ 		case 0: p.name[0] = 0; break;
+ 		case 1: p.model = 4; break;
+@@ -347,88 +595,289 @@ static void checks(void)
+ 		case 5: p.opts |= 0x0001u; break;	// listen only is the header's flag, never an option
+ 		case 6: p.own_id = 16776416u; break;
+ 		case 7: p.sep = 8; break;
+-		case 8: p.ctrl_lcn = 0; break;
+-		case 9: p.ctrl_lcn = 4095; break;
+-		default: p.base_hz = 200000000u; break;
+-		}
+-		t3p_err_t e = t3p_check(&p);
+-		flows_run++;
+-		if (e != c[i].want) {
+-			printf("FAIL t3p_check %s: %d, wanted %d\n", c[i].what, e, c[i].want);
+-			fails++;
+-		} else {
+-			printf("ok   t3p_check refuses %s\n", c[i].what);
++		case 8: p.chan[1].lcn = 0; break;
++		case 9: p.chan[1].lcn = 4095; break;
++		case 10: p.chan[1].rx_hz = 200000000u; break;
++		case 11: p.first_lcn = 2; break;
++		case 12: p.chan[1].tx_hz = 50000000u; break;
++		case 13: p.chan[1].cc = 16; break;
++		case 14: p.chan[1].lcn = 1; p.chan[1].group = T3P_GROUP_SYSTEM; break;
++		case 15:
++			p.nchan = 5;
++			for (uint8_t k = 1; k < 5; k++)
++				p.chan[k] = chan((uint16_t)(k + 1u), 451000000u, 0, true, T3P_GROUP_SYSTEM);
++			break;
++		case 16: p.chan[1].group = 5; break;
++		case 17: p.site[1].id = 32; break;	// small: 5 site bits
++		case 18: p.site[1].id = 1; break;
++		case 19: p.site[1].name[0] = 0; break;
++		default: p.nchan = 9; break;
+ 		}
++		uint8_t at;
++		t3p_err_t e = t3p_check_store(&p, &at);
++		char what[64];
++		snprintf(what, sizeof what, "t3p_check_store refuses %s (%d)", c[i].what, e);
++		result(e == c[i].want, what);
+ 	}
+ 	// Every option a lab profile may not hold (transmit, register, ambient listening, kill, bad CRC ...) is refused
+-	t3p_t p;
+ 	t3p_default(&p, 0);
+ 	int bad = 0;
+ 	for (unsigned b = 0; b < 16; b++) {
+ 		p.opts = (uint16_t)(1u << b);
+ 		bool allowed = (p.opts & T3P_OPTS_ALLOWED) != 0;
+-		if ((t3p_check(&p) == T3P_OK) != allowed)
++		if ((t3p_check(&p, NULL) == T3P_OK) != allowed)
+ 			bad++;
+ 	}
+-	flows_run++;
+-	if (bad) {
+-		printf("FAIL t3p_check options: %d of 16 bits wrong\n", bad);
+-		fails++;
+-	} else {
+-		printf("ok   t3p_check takes only the listen-only options\n");
++	result(bad == 0, "t3p_check takes only the listen-only options");
++	// What a draft may lack, and what may not start
++	struct { const char *what; t3p_err_t want; } d[] = {
++		{ "model unknown", T3P_ERR_NEED_MODEL }, { "net unknown", T3P_ERR_NEED_NET },
++		{ "category unknown", T3P_ERR_NEED_PAR }, { "cc unknown", T3P_ERR_NEED_CC },
++		{ "no control", T3P_ERR_NO_CTRL }, { "rx unknown", T3P_ERR_RX_UNKNOWN },
++		{ "lcn conflict", T3P_ERR_LCN_CONFLICT }, { "every site off", T3P_ERR_SITES_OFF },
++		{ "control only on a disabled site", T3P_ERR_NO_CTRL },
++	};
++	for (size_t i = 0; i < sizeof d / sizeof d[0]; i++) {
++		t3p_default(&p, 0);
++		switch (i) {
++		case 0: p.unknown = T3P_UNK_MODEL; break;
++		case 1: p.unknown = T3P_UNK_NET; break;
++		case 2: p.unknown = T3P_UNK_PAR; break;
++		case 3: p.unknown = T3P_UNK_CC; break;
++		case 4: p.chan[0].ctrl = false; break;
++		case 5: p.nchan = 2; p.chan[1] = chan(5, 0, 0, false, T3P_GROUP_SYSTEM); break;
++		case 6:
++			p.nsite = 1;
++			p.site[0] = (t3p_site_t){ .name = "A", .id = 1, .group = 0, .at = T3P_AT_NEW };
++			p.nchan = 2;
++			p.chan[1] = chan(1, 452000000u, 0, false, 0);
++			break;
++		case 7:
++			p.nsite = 1;
++			p.site[0] = (t3p_site_t){ .name = "A", .id = 1, .group = 0, .off = true, .at = T3P_AT_NEW };
++			break;
++		default:
++			p.nsite = 2;
++			p.site[0] = (t3p_site_t){ .name = "A", .id = 1, .group = 0, .off = true, .at = T3P_AT_NEW };
++			p.site[1] = (t3p_site_t){ .name = "B", .id = 2, .group = 1, .at = T3P_AT_NEW };
++			p.chan[0].group = 0;
++			break;
++		}
++		t3p_err_t e1 = t3p_check_store(&p, NULL), e2 = t3p_check(&p, NULL);
++		char what[80];
++		snprintf(what, sizeof what, "draft: %s stores (%d), does not start (%d)", d[i].what, e1, e2);
++		result(e1 == T3P_OK && e2 == d[i].want, what);
+ 	}
+-	// A table-only plan (no base) is refused: the editor computes its control channel from the plan
+-	t3p_default(&p, 0);
+-	p.base_hz = 0;
+-	flows_run++;
+-	if (t3p_check(&p) != T3P_ERR_PLAN) {
+-		printf("FAIL t3p_check base 0: %d\n", t3p_check(&p));
+-		fails++;
+-	} else {
+-		printf("ok   t3p_check refuses a table-only plan\n");
++	// A draft's control channel carries the candidate flag, never the generic control flag; a ready one the control flag
++	{
++		uint8_t e[T3P_ENTRY_LEN];
++		t3p_default(&p, 0);
++		t3p_encode_chan(&p, 0, 0, false, e);
++		bool ok = (e[3] & T3P_EF_CONTROL) == 0 && (e[3] & T3P_EF_CAND) != 0 && (e[3] & T3P_EF_PLAN) != 0;
++		t3p_encode_chan(&p, 0, 0, true, e);
++		ok = ok && (e[3] & T3P_EF_CONTROL) != 0 && (e[3] & T3P_EF_CAND) == 0;
++		result(ok, "a draft's control channel is never flagged control");
++	}
++	// Unknown fields round-trip as their markers; the transmit and key flags are never written
++	{
++		uint8_t sys[T3P_SYS_MAX];
++		bool tx = true;
++		t3p_default(&p, 0);
++		p.unknown = T3P_UNK_MODEL | T3P_UNK_NET | T3P_UNK_PAR | T3P_UNK_CC;
++		int len = t3p_encode(&p, 0, sys);
++		bool ok = len == (int)T3P_SYS_LEN && sys[1] == 0 && sys[T3P_SYS_HDR] == 0xFF && sys[T3P_SYS_HDR + 4] == 0xFF &&
++			  t3p_decode(sys, len, &q, &tx) && !tx && q.unknown == p.unknown;
++		result(ok, "unknown fields stored as markers and read back unknown");
++		p.opts = T3P_OPTS_ALLOWED;
++		p.unknown = 0;
++		len = t3p_encode(&p, 0, sys);
++		result(len > 0 && (sys[1] & 0x03u) == 0 && !t3p_record_tx(sys, len), "t3p_encode writes no transmit or key flag");
++	}
++	// The plan: channels marked from it follow it; table-only profiles need no plan; explicit ones stay put
++	{
++		t3p_default(&p, 0);
++		p.nchan = 2;
++		p.chan[1] = chan(9, 451012500u, 0, false, T3P_GROUP_SYSTEM);
++		p.sep = 1;
++		t3p_apply_plan(&p);
++		uint32_t rx, tx;
++		bool ok = t3p_lcn_hz(&p, 1, &rx, &tx) && p.chan[0].rx_hz == rx && p.chan[1].rx_hz == 451012500u;
++		p.base_hz = 0;
++		ok = ok && t3p_check_store(&p, NULL) == T3P_ERR_PLAN;
++		p.chan[0].plan = false;
++		ok = ok && t3p_check(&p, NULL) == T3P_OK && t3p_field(&p, T3P_F_PLAN) == T3P_NA;
++		result(ok, "plan channels follow the plan; a table-only profile is ready");
+ 	}
+-	// t3p_keep copies the hidden fields and the sites, never the flags or the plan, and cuts a short site list
++	// Field status (known / unknown / not applicable)
+ 	{
+-		uint8_t old[T3P_SYS_MAX], neu[T3P_SYS_MAX], e2[T3P_ENTRY_LEN];
+ 		t3p_default(&p, 0);
+-		t3p_encode(&p, 0, old, e2);
++		p.unknown = T3P_UNK_CC;
++		bool ok = t3p_field(&p, T3P_F_CC) == T3P_MISSING && t3p_field(&p, T3P_F_MODEL) == T3P_KNOWN &&
++			  t3p_field(&p, T3P_F_TX) == T3P_NA && t3p_field(&p, T3P_F_SITES) == T3P_NA &&
++			  t3p_field(&p, T3P_F_OWN_ID) == T3P_KNOWN;
++		result(ok, "field status: known, missing, not applicable");
++	}
++	// Entries: channels and sites decode; entries past the table, short ones and plan rows are kept, not held
++	{
++		uint8_t sys[T3P_SYS_MAX], e[T3P_SITE_LEN];
++		bool tx;
++		t3p_default(&p, 0);
++		p.nsite = 1;
++		p.site[0] = (t3p_site_t){ .name = "HILL", .id = 3, .group = 2, .off = true, .at = T3P_AT_NEW };
++		p.chan[0].group = 2;
++		int len = t3p_encode(&p, 0, sys);
++		t3p_decode(sys, len, &q, &tx);
++		for (uint8_t i = 0; i < 10; i++) {
++			t3p_encode_chan(&p, 0, 0, true, e);
++			e[4] = (uint8_t)(i + 1);
++			t3p_add_entry(&q, i, e, T3P_ENTRY_LEN);
++		}
++		t3p_add_entry(&q, 10, e, 8);			// short
++		static const uint8_t row[] = { 0, 2, 0, 0, 1 };
++		t3p_add_entry(&q, 11, row, sizeof row);		// a plan row
++		t3p_encode_site(&p, 0, 0, e);
++		t3p_add_entry(&q, 12, e, T3P_SITE_LEN);
++		bool ok = len == (int)T3P_SYS_LEN && sys[T3P_SYS_HDR + 22] == 0 && q.nchan == T3P_CHANS && q.kept == 4 &&
++			  q.nsite == 1 && q.site[0].off && q.site[0].id == 3 && strcmp(q.site[0].name, "HILL") == 0 &&
++			  q.site[0].at == 12 && q.chan[7].at == 7;
++		result(ok, "entries decode; extra, short and plan-row entries are kept untouched");
++	}
++	// The record's site list (a PC tool's, no entries) becomes sites; site entries replace it
++	{
++		uint8_t sys[T3P_SYS_MAX], e[T3P_SITE_LEN];
++		bool tx;
++		t3p_default(&p, 0);
++		p.nsite = 2;
++		p.site[0] = (t3p_site_t){ .name = "X", .id = 4, .group = 0, .at = T3P_AT_NEW };
++		p.site[1] = (t3p_site_t){ .name = "Y", .id = 7, .group = 1, .at = T3P_AT_NEW };
++		int len = t3p_encode(&p, 0, sys);
++		t3p_decode(sys, len, &q, &tx);
++		bool ok = len == (int)T3P_SYS_LEN + 4 && q.nsite == 2 && q.site[1].id == 7 && q.site[1].at == T3P_AT_BLOCK &&
++			  strcmp(q.site[1].name, "SITE 7") == 0;
++		t3p_encode_site(&p, 0, 0, e);
++		t3p_add_entry(&q, 3, e, T3P_SITE_LEN);
++		ok = ok && q.nsite == 1 && q.site[0].at == 3 && strcmp(q.site[0].name, "X") == 0;
++		result(ok, "a record's site list becomes sites until site entries are read");
++	}
++	// Deleting: a channel is noted for removal; a site only without channels
++	{
++		t3p_default(&p, 0);
++		p.chan[0].at = 4;
++		p.nsite = 1;
++		p.site[0] = (t3p_site_t){ .name = "A", .id = 1, .group = 0, .at = 9 };
++		p.nchan = 2;
++		p.chan[1] = chan(2, 451000000u, 0, false, 0);
++		bool ok = !t3p_del_site(&p, 0) && p.nsite == 1;
++		t3p_del_chan(&p, 1);
++		ok = ok && t3p_del_site(&p, 0) && p.nsite == 0;
++		t3p_del_chan(&p, 0);
++		ok = ok && p.nchan == 0 && p.ngone == 2 && p.gone[0] == 9 && p.gone[1] == 4;
++		result(ok, "deletes note their entries; a site with channels stays");
++	}
++	// t3p_keep copies the hidden fields, never the flags or the plan
++	{
++		uint8_t old[T3P_SYS_MAX], neu[T3P_SYS_MAX];
++		t3p_default(&p, 0);
++		t3p_encode(&p, 0, old);
+ 		old[1] = 0x03u;				// transmit and needs-key, as another tool may set them
+ 		old[T3P_SYS_HDR + 8] = 0x77;		// another plan base: the editor's wins
+-		old[T3P_SYS_HDR + 22] = 3;		// three sites, but only two stored
+-		memset(&old[T3P_SYS_LEN], 0xA5, 4);
+-		t3p_encode(&p, 0, neu, e2);
+-		int len = t3p_keep(old, (int)T3P_SYS_LEN + 4, neu);
+-		bool ok = len == (int)T3P_SYS_LEN + 4 && neu[1] == 0 && neu[T3P_SYS_HDR + 8] != 0x77 &&
+-			  neu[T3P_SYS_HDR + 22] == 2 && neu[T3P_SYS_LEN] == 0xA5 && neu[T3P_SYS_LEN + 3] == 0xA5 &&
+-			  t3p_keep(NULL, -1, neu) == (int)T3P_SYS_LEN;
+-		flows_run++;
+-		if (!ok) {
+-			printf("FAIL t3p_keep: length %d, flags 0x%02x\n", len, neu[1]);
+-			fails++;
+-		} else {
+-			printf("ok   t3p_keep keeps sites and hidden fields, never the flags\n");
++		old[T3P_SYS_HDR + 20] = 0xA0;
++		t3p_encode(&p, 0, neu);
++		t3p_keep(old, (int)T3P_SYS_LEN, neu);
++		result(neu[1] == 0 && neu[T3P_SYS_HDR + 8] != 0x77 && neu[T3P_SYS_HDR + 20] == 0xA0,
++		       "t3p_keep keeps hidden fields, never the flags");
++	}
++	// Memory: what the editor holds (twice, static) and a save writes in one batch
++	{
++		char what[96];
++		snprintf(what, sizeof what, "memory: t3p_t %zu octets (limit 480), a save at most %u entries",
++			 sizeof(t3p_t), 1u + T3P_CHANS + T3P_SITES_MAX + T3P_GONE_MAX);
++		result(sizeof(t3p_t) <= 480u, what);
++	}
++}
++
++static int roundtrip(const char *path)
++{
++	FILE *f = fopen(path, "r");
++	if (f == NULL) {
++		fprintf(stderr, "t3mgrTest: %s: cannot read\n", path);
++		return 2;
++	}
++	static t3p_t p;
++	char line[256];
++	int sysn = -1;
++	t3m_sim_reset();
++	while (fgets(line, sizeof line, f) != NULL) {
++		unsigned key, n = 0;
++		char hx[200];
++		uint8_t b[T3P_SYS_MAX + 8];
++		if (sscanf(line, "%x %199s", &key, hx) != 2)
++			continue;
++		for (size_t i = 0; hx[2 * i] && hx[2 * i + 1] && n < sizeof b; i++) {
++			unsigned v;
++			sscanf(&hx[2 * i], "%2x", &v);
++			b[n++] = (uint8_t)v;
++		}
++		if (key >= 0x0100 && key < 0x0100 + T3P_SYSTEMS) {
++			sysn = (int)(key - 0x0100);
++			// a record: as a save stores it (the slot used), then its bytes as read
++			t3p_t blank;
++			t3p_default(&blank, (uint8_t)sysn);
++			blank.nchan = 0;
++			t3m_sim_put((uint8_t)sysn, &blank, false);
++			int len;
++			uint8_t *r = t3m_sim_record((uint8_t)sysn, &len);
++			memcpy(r, b, n);
++			t3m_sim_set_len((uint8_t)sysn, (int)n);
++		} else if (key >= 0x0200 && key < 0x02FF) {
++			t3m_sim_entry_put((uint8_t)(key - 0x0200), b, (int)n);
+ 		}
+ 	}
+-	// The record never carries the transmit or needs-key flag
+-	uint8_t sys[T3P_SYS_LEN], ent[T3P_ENTRY_LEN];
+-	t3p_default(&p, 0);
+-	p.opts = T3P_OPTS_ALLOWED;
+-	flows_run++;
+-	if (!t3p_encode(&p, 0, sys, ent) || (sys[1] & 0x03u) != 0 || t3p_record_tx(sys, sizeof sys)) {
+-		printf("FAIL t3p_encode: header flags 0x%02x\n", sys[1]);
+-		fails++;
+-	} else {
+-		printf("ok   t3p_encode writes no transmit or key flag\n");
++	fclose(f);
++	bool tx;
++	if (sysn < 0 || !ui_svc_t3m_read((uint8_t)sysn, &p, &tx)) {
++		fprintf(stderr, "t3mgrTest: no system record\n");
++		return 2;
++	}
++	// write it again as the editor does, into a store holding nothing else
++	t3m_sim_reset();
++	for (uint8_t i = 0; i < p.nchan; i++)
++		p.chan[i].at = T3P_AT_NEW;
++	for (uint8_t i = 0; i < p.nsite; i++)
++		p.site[i].at = T3P_AT_NEW;
++	if (!ui_svc_t3m_save((uint8_t)sysn, &p)) {
++		uint8_t at;
++		printf("refused %d\n", t3p_check_store(&p, &at));
++		return 1;
++	}
++	int len;
++	const uint8_t *r = t3m_sim_record((uint8_t)sysn, &len);
++	printf("0x%04X ", 0x0100 + sysn);
++	hex(r, (size_t)len);
++	printf("\n");
++	for (unsigned i = 0; i < T3M_SIM_ENTRIES; i++) {
++		const uint8_t *e = t3m_sim_entry((uint8_t)i, &len);
++		if (e != NULL) {
++			printf("0x%04X ", 0x0200 + i);
++			hex(e, (size_t)len);
++			printf("\n");
++		}
+ 	}
++	t3p_err_t e = t3p_check(&p, NULL);
++	printf("ready %d %d\n", e == T3P_OK, (int)e);
++	return 0;
+ }
+ 
+ int main(int argc, char **argv)
+ {
+ 	if (argc > 1 && strcmp(argv[1], "--records") == 0)
+ 		return records();
++	if (argc > 2 && strcmp(argv[1], "--roundtrip") == 0)
++		return roundtrip(argv[2]);
+ 	if (argc > 3 && strcmp(argv[1], "--run") == 0) {	// --run SETUP KEYS: one script, then the screen's texts
+ 		static const struct { const char *n; void (*f)(void); } st[] = {
+ 			{ "none", none }, { "one", one }, { "two", two }, { "tx", tx_record }, { "listening", listening },
++			{ "draft", draft }, { "table", table_only }, { "sites2", sites2 }, { "full", full_table }, { "pc", pc },
+ 		};
+ 		sim_reset(sim_geom_find(runs[0].geom), runs[0].map);
+ 		t3m_sim_reset();
+-- 
+2.43.0
+

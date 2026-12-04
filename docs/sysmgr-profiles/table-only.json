@@ -1,0 +1,20 @@
+{
+ "format": "dm32-t3-profile/1",
+ "comment": "SYNTHETIC lab profile: no calculated plan, every channel typed; one TX frequency unknown",
+ "system": 1,
+ "name": "LAB TABLE",
+ "own_id": 0,
+ "model": "small",
+ "net": 22,
+ "category": "A",
+ "cc": 3,
+ "options": ["monitor"],
+ "plan": null,
+ "sites": [],
+ "channels": [
+  {"lcn": 10, "rx_mhz": "451.01250", "tx_mhz": "456.01250", "role": "control"},
+  {"lcn": 14, "rx_mhz": "451.11250", "tx_mhz": "456.11250", "role": "control"},
+  {"lcn": 11, "rx_mhz": "451.03750", "tx_mhz": "unknown", "role": "traffic"},
+  {"lcn": 12, "rx_mhz": "451.06250", "tx_mhz": "456.06250", "role": "traffic", "cc": 3}
+ ]
+}

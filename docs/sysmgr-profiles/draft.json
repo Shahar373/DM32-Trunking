@@ -1,0 +1,18 @@
+{
+ "format": "dm32-t3-profile/1",
+ "comment": "SYNTHETIC draft: model and colour code not known yet, one traffic channel's RX unknown. Stored, never started",
+ "system": 3,
+ "name": "LAB DRAFT",
+ "own_id": 0,
+ "model": "unknown",
+ "net": 24,
+ "category": "A",
+ "cc": "unknown",
+ "options": ["monitor"],
+ "plan": null,
+ "sites": [],
+ "channels": [
+  {"lcn": 5, "rx_mhz": "451.30000", "tx_mhz": "unknown", "role": "control"},
+  {"lcn": 6, "rx_mhz": "unknown", "tx_mhz": "unknown", "role": "traffic"}
+ ]
+}

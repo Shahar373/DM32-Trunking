@@ -1,0 +1,23 @@
+{
+ "format": "dm32-t3-profile/1",
+ "comment": "SYNTHETIC lab profile: two sites with their own channels; SOUTH disabled (its channels are not read)",
+ "system": 2,
+ "name": "LAB MULTI",
+ "own_id": 0,
+ "model": "small",
+ "net": 23,
+ "category": "A",
+ "cc": 7,
+ "options": ["monitor", "no_roaming"],
+ "plan": null,
+ "sites": [
+  {"name": "NORTH", "id": 1, "enabled": true},
+  {"name": "SOUTH", "id": 2, "enabled": false}
+ ],
+ "channels": [
+  {"lcn": 1, "rx_mhz": "451.20000", "tx_mhz": "456.20000", "role": "control", "site": "NORTH"},
+  {"lcn": 2, "rx_mhz": "451.21250", "tx_mhz": "unknown", "role": "traffic", "site": "NORTH"},
+  {"lcn": 1, "rx_mhz": "452.20000", "tx_mhz": "unknown", "role": "control", "site": "SOUTH"},
+  {"lcn": 2, "rx_mhz": "452.21250", "tx_mhz": "unknown", "role": "traffic", "site": "SOUTH"}
+ ]
+}

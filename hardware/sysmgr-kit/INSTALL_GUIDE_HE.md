@@ -9,6 +9,8 @@
 ה-images האמיתיים וקודק סינתטי. **בדיקת ה-RF החיצונית לא בוצעה (NOT RUN)**, והיא עדיין תנאי מוקדם לשדרוג: בלעדיה
 סקריפט השדרוג מסרב לרוץ. Tier III, Capacity Max ו-Capacity Plus **לא אומתו**.
 
+**עדכון (שלב 10):** השדרוג הזה בוצע. המכשיר מריץ את `af98e843` (דיווח הבעלים). מדריך השימוש בעברית: [`docs/SYSMGR_USER_GUIDE_HE.md`](../../docs/SYSMGR_USER_GUIDE_HE.md). תוכנית העדכון לשלב 10 והחזרה ל-`af98e843`: [`docs/sysmgr-update-plan.md`](../../docs/sysmgr-update-plan.md).
+
 מסמך התכנון המלא: [`research/28`](../../research/28_PHASE9_INTEGRATED_SYSMGR_CODEC.md). תקציר באנגלית:
 [`README.md`](README.md).
 

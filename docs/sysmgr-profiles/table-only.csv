@@ -1,0 +1,14 @@
+type,field,value,lcn,rx_mhz,tx_mhz,role,cc,site,site_id,enabled,from_plan
+system,format,dm32-t3-profile/1,,,,,,,,,
+system,system,1,,,,,,,,,
+system,name,LAB TABLE,,,,,,,,,
+system,own_id,0,,,,,,,,,
+system,model,small,,,,,,,,,
+system,net,22,,,,,,,,,
+system,category,A,,,,,,,,,
+system,cc,3,,,,,,,,,
+system,options,monitor,,,,,,,,,
+channel,,,10,451.01250,456.01250,control,system,system,,,no
+channel,,,14,451.11250,456.11250,control,system,system,,,no
+channel,,,11,451.03750,unknown,traffic,system,system,,,no
+channel,,,12,451.06250,456.06250,traffic,3,system,,,no

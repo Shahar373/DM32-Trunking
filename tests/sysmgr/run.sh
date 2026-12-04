@@ -22,6 +22,9 @@ tail -1 "$LOG/t3mgrTest.log"
 grep -E '^(FAIL|LAYOUT)' "$LOG/t3mgrTest.log" || true
 (cd "$T" && ./t3mgrTest --records) > "$LOG/records.json"
 python3 "$ROOT/tests/sysmgr/check_records.py" "$LOG/records.json" || rc=1
+python3 "$ROOT/tests/sysmgr/check_records.py" --roundtrip "$T/t3mgrTest" "$ROOT/docs/sysmgr-profiles" > "$LOG/roundtrip.log" 2>&1 || rc=1
+tail -1 "$LOG/roundtrip.log"
+grep '^FAIL' "$LOG/roundtrip.log" || true
 (cd "$T" && ./uiFlowTest) > "$LOG/uiFlowTest.log" 2>&1 && echo "# upstream uiFlowTest on the overlay: PASSED" \
 	|| { echo "# upstream uiFlowTest on the overlay: FAILED (see $LOG/uiFlowTest.log)"; rc=1; }
 make -C "$T" --no-print-directory -s -j"$JOBS" -f Makefile -f "$ROOT/tests/rxonly/rxonly.mk" RXDIR="$ROOT/tests/rxonly" rxonly-all

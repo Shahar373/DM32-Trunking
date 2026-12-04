@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 The DM32-Trunking Authors
+"""tools/dm32-t3-profile.py: the PC side of the on-radio System Manager's profiles (Phase 10). The radio's rules
+(t3_profile.c) on synthetic profiles, JSON and CSV round trips, records and read-back, comparison, limits. The records
+are checked byte for byte against the radio's own code by tests/sysmgr/check_records.py --roundtrip (needs the
+overlay); here they are checked against hand-built layouts."""
+import copy
+import importlib.util
+import json
+import os
+import struct
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+spec = importlib.util.spec_from_file_location("t3prof", os.path.join(ROOT, "tools", "dm32-t3-profile.py"))
+tp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tp)
+EX = os.path.join(ROOT, "docs", "sysmgr-profiles")
+
+
+def example(name):
+    with open(os.path.join(EX, name)) as f:
+        return json.load(f)
+
+
+def run(*argv):
+    lines = []
+    rc = tp.main(list(argv), out=lines.append)
+    return rc, lines
+
+
+class Examples(unittest.TestCase):
+    def test_states(self):
+        for name, rc in (("calculated.json", 0), ("table-only.json", 0), ("table-only.csv", 0), ("multisite.json", 0),
+                         ("draft.json", 1), ("invalid.json", 2)):
+            with self.subTest(name):
+                self.assertEqual(run("validate", os.path.join(EX, name))[0], rc)
+
+    def test_invalid_reasons_are_readable(self):
+        rc, lines = run("validate", os.path.join(EX, "invalid.json"))
+        text = "\n".join(lines)
+        self.assertIn("colour code: 16, must be 0-15", text)
+        self.assertIn("LCN 7 already used by channel 1", text)
+        self.assertIn("RX 200.00000 MHz outside 136-174 / 400-480 MHz", text)
+        self.assertIn("NOT VALID", lines[-1])
+
+    def test_csv_example_matches_json(self):
+        a = tp.load(os.path.join(EX, "table-only.json"))
+        b = tp.load(os.path.join(EX, "table-only.csv"))
+        self.assertEqual(tp.compare(a, b), [])
+
+
+class Rules(unittest.TestCase):
+    def base(self):
+        return tp.normalize(example("table-only.json"))
+
+    def errs(self, p):
+        return tp.check(p)
+
+    def test_duplicate_lcn_per_site_only(self):
+        p = tp.normalize(example("multisite.json"))
+        self.assertEqual(tp.check(p), ([], []))      # LCN 1 at both sites: fine while SOUTH is off
+        p["sites"][1]["enabled"] = True
+        e, d = tp.check(p)
+        self.assertEqual(e, [])
+        self.assertTrue(any("also channel 1 at another frequency" in x for x in d))
+        p["channels"][2]["site"] = "NORTH"
+        self.assertTrue(any("already used" in x for x in tp.check(p)[0]))
+
+    def test_all_sites_off_is_a_draft(self):
+        p = tp.normalize(example("multisite.json"))
+        for s in p["sites"]:
+            s["enabled"] = False
+        self.assertTrue(any("every site is disabled" in x for x in tp.check(p)[1]))
+
+    def test_control_limit(self):
+        p = self.base()
+        p["channels"] = [dict(p["channels"][0], lcn=20 + i) for i in range(5)]
+        self.assertTrue(any("at most 4" in x for x in tp.check(p)[0]))
+
+    def test_channel_limit(self):
+        p = self.base()
+        p["channels"] = [dict(p["channels"][2], lcn=20 + i) for i in range(9)]
+        self.assertTrue(any("at most 8" in x for x in tp.check(p)[0]))
+
+    def test_site_id_range(self):
+        p = tp.normalize(example("multisite.json"))
+        p["sites"][0]["id"] = 32     # small: 5 site bits
+        self.assertTrue(any("too big for the small model" in x for x in tp.check(p)[0]))
+
+    def test_no_plan_channel_from_plan(self):
+        p = self.base()
+        p["channels"][0]["from_plan"] = True
+        self.assertTrue(any("no calculated plan" in x for x in tp.check(p)[0]))
+
+    def test_tx_unknown_is_fine(self):
+        p = self.base()
+        for c in p["channels"]:
+            c["tx_hz"] = 0
+        self.assertEqual(tp.check(p), ([], []))
+
+    def test_rx_unknown_only_a_draft(self):
+        p = self.base()
+        p["channels"][2]["rx_hz"] = 0
+        e, d = tp.check(p)
+        self.assertEqual(e, [])
+        self.assertTrue(d)
+
+    def test_no_control_is_a_draft(self):
+        p = self.base()
+        for c in p["channels"]:
+            c["control"] = False
+        self.assertTrue(any("no control channel" in x for x in tp.check(p)[1]))
+
+    def test_transmit_refused(self):
+        d = example("table-only.json")
+        d["transmit"] = True
+        with self.assertRaises(tp.ProfileError):
+            tp.normalize(d)
+        d = example("table-only.json")
+        d["options"] = ["monitor", "register"]
+        self.assertTrue(tp.check(tp.normalize(d))[0])
+
+    def test_unreadable_values(self):
+        d = example("table-only.json")
+        d["channels"][0]["rx_mhz"] = "abc"
+        with self.assertRaises(tp.ProfileError):
+            tp.normalize(d)
+        d = example("table-only.json")
+        d["channels"][0]["role"] = "master"
+        with self.assertRaises(tp.ProfileError):
+            tp.normalize(d)
+
+    def test_missing_identity_is_unknown_not_a_default(self):
+        d = example("table-only.json")
+        for k in ("model", "net", "category", "cc"):
+            del d[k]
+        p = tp.normalize(d)
+        self.assertEqual((p["model"], p["net"], p["category"], p["cc"]), (None, None, None, None))
+        self.assertEqual(len(tp.check(p)[1]), 4)
+
+    def test_fields(self):
+        p = tp.normalize(example("draft.json"))
+        st = {f: s for f, s, v in tp.field_status(p)}
+        self.assertTrue(st["model"].startswith("unknown"))
+        self.assertEqual(st["network"], "known")
+        self.assertTrue(st["transmit"].startswith("not applicable"))
+        self.assertTrue(st["calculated plan"].startswith("not applicable"))
+
+
+class Records(unittest.TestCase):
+    def test_layout(self):
+        p = tp.normalize(example("multisite.json"))
+        r = tp.records(p)
+        sys_ = r[0x0102]
+        self.assertEqual(sys_[0], 1)
+        self.assertEqual(sys_[1] & 0x03, 0)                  # never transmit, never needs a key
+        self.assertEqual(len(sys_), 51 + 2)                  # one enabled site in the list
+        self.assertEqual(struct.unpack_from("<H", sys_, 51)[0], 1)
+        ch = r[0x0200]
+        self.assertEqual((ch[0], ch[1], ch[2], ch[3]), (2, 0, 0, 0x01))   # NORTH's group 0, control
+        self.assertEqual(r[0x0202][2], 1)                    # SOUTH's channel in group 1
+        site = r[0x0205]
+        self.assertEqual((site[1], site[2], site[3]), (1, 1, 0x10))      # SOUTH: off
+        self.assertEqual(site[6:11], b"SOUTH")
+
+    def test_draft_has_no_control_flag(self):
+        r = tp.records(tp.normalize(example("draft.json")))
+        e = r[0x0200]
+        self.assertEqual(e[3] & 0x01, 0)
+        self.assertEqual(e[3] & 0x10, 0x10)
+        b = r[0x0103]
+        self.assertEqual(b[28], 0xFF)                        # model unknown
+        self.assertEqual(b[32], 0xFF)                        # colour code unknown
+
+    def test_plan_channels(self):
+        p = tp.normalize(example("calculated.json"))
+        r = tp.records(p)
+        lcn, rx, tx = struct.unpack_from("<HII", r[0x0201], 4)
+        self.assertEqual((lcn, rx, tx), (2, 450012500, 455012500))
+        self.assertEqual(r[0x0201][3], 0x20)                 # from the plan, traffic
+
+    def test_invalid_refused(self):
+        with self.assertRaises(tp.ProfileError):
+            tp.records(tp.normalize(example("invalid.json")))
+
+    def test_readback_round_trip(self):
+        for name in ("calculated.json", "table-only.json", "multisite.json", "draft.json"):
+            with self.subTest(name):
+                p = tp.normalize(example(name))
+                tp.apply_plan(p)
+                back = tp.from_records(tp.records(copy.deepcopy(p)), p["system"])
+                self.assertEqual(tp.compare(p, back), [])
+
+    def test_readback_keeps_count_of_other_entries(self):
+        p = tp.normalize(example("table-only.json"))
+        r = tp.records(p)
+        r[0x0210] = bytes([1, 2, 0, 0, 9, 9])               # a plan row
+        r[0x0211] = bytes([1, 0, 0xFF, 0, 1])               # too short for a channel
+        self.assertEqual(tp.from_records(r, 1)["kept_entries"], 2)
+
+    def test_readback_refuses_transmit(self):
+        r = tp.records(tp.normalize(example("table-only.json")))
+        b = bytearray(r[0x0101])
+        b[1] |= 0x02
+        r[0x0101] = bytes(b)
+        with self.assertRaises(tp.ProfileError):
+            tp.from_records(r, 1)
+
+
+class Commands(unittest.TestCase):
+    def test_convert_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("calculated.json", "multisite.json", "draft.json"):
+                with self.subTest(name):
+                    c, j = os.path.join(d, "p.csv"), os.path.join(d, "p.json")
+                    self.assertIn(run("convert", os.path.join(EX, name), c)[0], (0, 1))
+                    self.assertIn(run("convert", c, j)[0], (0, 1))
+                    self.assertEqual(run("compare", os.path.join(EX, name), j)[0], 0)
+
+    def test_convert_refuses_invalid(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "x.csv")
+            self.assertEqual(run("convert", os.path.join(EX, "invalid.json"), out)[0], 2)
+            self.assertFalse(os.path.exists(out))
+
+    def test_records_then_readback_compare(self):
+        with tempfile.TemporaryDirectory() as d:
+            rc, lines = run("records", os.path.join(EX, "multisite.json"))
+            self.assertEqual(rc, 0)
+            path = os.path.join(d, "back.json")
+            with open(path, "w") as f:
+                f.write("\n".join(lines))
+            self.assertEqual(run("compare", os.path.join(EX, "multisite.json"), path)[0], 0)
+            rc, lines = run("compare", os.path.join(EX, "table-only.json"), path)
+            self.assertEqual(rc, 1)
+            self.assertTrue(any(l.startswith("name:") for l in lines))
+
+    def test_readback_secret_keys_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = tp.records(tp.normalize(example("table-only.json")))
+            j = {"0x%04X" % k: v.hex() for k, v in r.items()}
+            j["0x0301"] = "00" * 16
+            path = os.path.join(d, "back.json")
+            with open(path, "w") as f:
+                json.dump(j, f)
+            rc, lines = run("readback", path)
+            self.assertEqual(rc, 0)
+            self.assertNotIn("0x0301", "\n".join(lines))
+
+    def test_fields_and_limits(self):
+        rc, lines = run("fields", os.path.join(EX, "draft.json"))
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(l.startswith("model") and "unknown" in l for l in lines))
+        rc, lines = run("limits")
+        self.assertEqual(rc, 0)
+        self.assertTrue(any("channels per profile" in l and "8" in l for l in lines))
+
+    def test_csv_bad_type(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "bad.csv")
+            with open(path, "w") as f:
+                f.write(",".join(tp.CSV_COLS) + "\nbogus,,,,,,,,,,,\n")
+            rc, lines = run("validate", path)
+            self.assertEqual(rc, 2)
+            self.assertIn("type 'bogus'", lines[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

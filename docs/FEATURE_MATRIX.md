@@ -1,6 +1,7 @@
 # Feature matrix: DM-32UV running RadioFoundry (lab RX-only image + owner's codec)
 
-Updated 2026-12-03 in phase 8 (research/27). Upstream pin `a8941a69`. One row per feature, three kinds of
+Updated 2026-12-04 in phase 10 (research/29). The radio now runs the integrated Phase 9 image `af98e843` (System
+Manager `bbcce04a` + NRF-049 codec); its results below are owner-reported (research/29 §1). Upstream pin `a8941a69`. One row per feature, three kinds of
 evidence kept apart: the **host** (builds, unit and simulation tests in this repository), the **radio** (the owner's
 DM-32UV: tool, firmware-reported or observation, research/18 §1), and **on air** (an external instrument or an
 authorised system). A blank or NOT RUN is never a pass.
@@ -23,10 +24,10 @@ REMOVED (by the RX-only build) / NOT RUN / UNKNOWN.
 |---|---|---|---|---|---|
 | FM receive | upstream tests | PASS (observation) | — | **VERIFIED (owner)** | research/18 §2 |
 | DMR Tier II receive (voice bursts, LC, CRC) | Tier II set 24/24 | 7 calls, 0 lost, 0 CRC errors | — | **VERIFIED (owner, firmware-reported)** | research/18 §3, §8 |
-| AMBE+2 voice decode (owner's NRF-049 codec, `dm32-049`) | merge checked (`dm32-codec-check`) | 594 frames, 0 lost, 0 concealed; clear audio | — | **VERIFIED (owner)** | research/18 §8 |
+| AMBE+2 voice decode (owner's NRF-049 codec, `dm32-049`) | merge checked (`dm32-codec-check`) | 594 frames, 0 lost, 0 concealed; clear audio. Phase 9 image: 2 calls, 48 bursts, 144 frames, 0 lost | — | **VERIFIED (owner)** | research/18 §8 |
 | DMR data receive (SMS, GPS LC) | upstream host tests | NOT RUN | — | IMPLEMENTED_NOT_TESTED | |
 | Basic / enhanced privacy | upstream host tests | NOT RUN (no key) | — | IMPLEMENTED_NOT_TESTED | |
-| Any transmission (FM, DMR voice, data, emergency, CSBK) | the keying code is absent from the image (`check-no-rf`); 0 sends in every test | firmware TX counters 0 | **NOT RUN** (external RF, both bands) | **REMOVED** by construction; RX-only on air **NOT VERIFIED** | research/09, RF_MONITOR_PLAN |
+| Any transmission (FM, DMR voice, data, emergency, CSBK) | the keying code is absent from the image (`check-no-rf`); 0 sends in every test | firmware TX counters 0 (Phase 9 image) | operator-reported PASS 14/14, measurement documentation limited | **REMOVED** by construction; RX-only on air **PARTIAL** (operator-reported, not independently documented) | research/09, 29 §1, RF_MONITOR_PLAN |
 
 ## Trunking
 
@@ -39,12 +40,17 @@ REMOVED (by the RX-only build) / NOT RUN / UNKNOWN.
 | Capacity Max, Advantage Mode | — | — | — | **NOT_SUPPORTED** (Motorola proprietary signalling) | research/05, 13 |
 | Capacity Plus, Linked Capacity Plus, Connect Plus | — | — | — | **NOT_SUPPORTED** (proprietary) | research/05 |
 | Tier III System Manager: lab profile, records, validation | `dm32-t3-lab`, `dm32-t3-records`, `dm32-sysmgr` tests | NOT RUN (no write to the codeplug by this project) | — | PARTIAL (PC side, offline) | research/22 |
-| Tier III System Manager on the radio: 8 profiles (create, edit, delete, select), listen only | `rx-only-sysmgr` variant (`CONFIG_T3_MGR`): `make test-sysmgr` (89 UI flows, records byte-identical to the PC tools, no TX bit) | **NOT RUN** (variant not flashed) | — | IMPLEMENTED_NOT_TESTED | research/27 §4, 28 §5 |
-| System Manager editor: calculated plan with one control channel | host flows | **NOT RUN** | — | IMPLEMENTED_NOT_TESTED | research/28 §5 |
-| System Manager editor: explicit channel tables, control candidates, sites, hidden fields | kept on save (overlay 0003); edited with the PC tools only; table-only plans refused on the radio | — | — | **NOT_IMPLEMENTED** on the radio (PC: PARTIAL) | research/28 §5 |
-| Integrated image: RX-only System Manager + NRF-049 codec (owner merge) | `make sysmgr-package`, `dm32-sysmgr-prep.py` (slot identity, layout, rehearsals a-i offline) | **NOT RUN** (not flashed) | NOT RUN | IMPLEMENTED_NOT_TESTED; layout and no overlap VERIFIED by build | research/28 §1-4 |
-| Upgrade / rollback kit (`hardware/sysmgr-kit`, `--keep-from 0xE8000`) | emulated radio: upgrade, interrupted, rollback, refusals, stock; static PS checks | **NOT RUN** | — | IMPLEMENTED_NOT_TESTED | research/28 §3-4 |
-| Trunking monitor screen (state, channel, signal, counters, TX sent 0) | host renders, `t3mgrTest` | **NOT RUN** | — | IMPLEMENTED_NOT_TESTED | research/27 §4 |
+| Tier III System Manager on the radio: 8 profiles (create, edit, delete, select), listen only | `rx-only-sysmgr` variant (`CONFIG_T3_MGR`): `make test-sysmgr` (203 UI flows in two geometries, records byte-identical to the PC tools, no TX bit) | Phase 9 image: UI PASS, profile persistence tested by the owner | — | **VERIFIED (owner)** for Phase 9; Phase 10 IMPLEMENTED_NOT_TESTED | research/27 §4, 28 §5, 29 |
+| System Manager editor: calculated plan with one control channel | host flows | Phase 9: UI PASS (owner) | — | **VERIFIED (owner)** | research/28 §5, 29 §1 |
+| System Manager editor: explicit channel table (≤8 channels, ≤4 control, RX/TX/LCN/role/CC, TX unknown, add/edit/delete, duplicate LCN and band checks, table-only) | overlay 0004, `t3mgrTest`; PC `dm32-t3-profile.py` | **NOT RUN** | — | IMPLEMENTED_NOT_TESTED | research/29 §2 |
+| System Manager: unknown fields and drafts (stored, never started) | overlay 0004 (`t3p_check_store` / `t3p_check`, control stored as candidate); PC tool | **NOT RUN** | — | IMPLEMENTED_NOT_TESTED | research/29 §3 |
+| System Manager: sites (name, ID, enable, per-site channels; disabled site's channels not loaded) | overlay 0004 (editor and loader); PC tool | **NOT RUN** | — | IMPLEMENTED_NOT_TESTED | research/29 §4 |
+| PC profile tool: JSON/CSV import-export, validation, fields, records, read-back, compare, limits | `tests/tools/test_t3_profile.py`; byte-identical to the radio's encoder (`check_records.py --roundtrip`, 5 profiles) | — (offline only) | — | **VERIFIED (host)** | research/29 §6 |
+| Integrated image: RX-only System Manager + NRF-049 codec (owner merge) | `dm32-sysmgr-prep.py`, layout and no overlap by build | merged `af98e843` installed; program flash verification PASS; DMR audio 144 frames, 0 lost | operator-reported PASS (see transmission) | **VERIFIED (owner)** | research/28 §1-4, 29 §1 |
+| Upgrade kit Phase 9 (`hardware/sysmgr-kit`, `--keep-from 0xE8000`) | emulated radio rehearsals | upgrade done by the owner, flash verify PASS; rollback NOT RUN on the radio | — | **VERIFIED (upgrade)**; rollback IMPLEMENTED_NOT_TESTED | research/28 §3-4, 29 §1 |
+| Phase 10 update plan (`dm32-sysmgr-update-prep.py`, `SYSMGR_UPDATE_MANIFEST.txt`, rollback to `af98e843`) | rehearsals a-i on the emulated radio, synthetic codec | **NOT RUN** | — | prep IMPLEMENTED_NOT_TESTED; Windows write scripts NOT_IMPLEMENTED | docs/sysmgr-update-plan.md, research/29 §8 |
+| Trunking monitor screen (state, channel, signal, counters, TX sent 0) | host renders, `t3mgrTest` | Phase 9 screen shown on the radio (UI PASS); never on a live trunked system | NOT RUN | PARTIAL: screen VERIFIED (owner), live data NOT RUN | research/27 §4, 29 §1 |
+| Phase 10 monitor rows (profile, CSBK CRC ok/bad, grants/followed, unmapped, returns, hunts, other systems, RX-only) | `t3mgrTest` flows on simulated counters; talkgroup only, no subscriber IDs | **NOT RUN** (Phase 10 not flashed) | NOT RUN | IMPLEMENTED_NOT_TESTED (simulated) | research/29 §5 |
 | Receive path end to end (TSCC → grant → retune → voice → return) | `make test-simcore`: 14 runs, voice LC (header, embedded, terminator) over the simulated air, no ground-truth injection; 90-97 % voice decoded, 0 TX | engine never staged | NOT RUN | IMPLEMENTED_NOT_TESTED | research/27 §2, 28 §6 |
 | Offline replay converter (synthetic and authorised lab captures) | `tools/dm32-t3-convert.py`, 12 tests | — | no real capture yet | IMPLEMENTED (offline) | research/27 §3 |
 | Tier III monitor (read-only watcher, TX alarm) | tests on recorded views | 45 snapshots, no TX indicator (engine off) | — | IMPLEMENTED; on a live system NOT RUN | research/21 |

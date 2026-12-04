@@ -13,6 +13,11 @@ Status: **NEVER RUN ON A RADIO.** Every step was rehearsed offline only, on upst
 images and a synthetic codec. External RF verification stays **NOT RUN** and is still a precondition (the approval
 below names it).
 
+Phase 10: the radio now runs this kit's result, `af98e843` (owner-reported). The next step, from `af98e843` to the
+Phase 10 application, is described in `SYSMGR_UPDATE_MANIFEST.txt` and
+[`docs/sysmgr-update-plan.md`](../../docs/sysmgr-update-plan.md). Its offline preparation is
+`tools/dm32-sysmgr-update-prep.py`. Its write scripts are not written yet.
+
 ## What changes on the radio
 
 | Area | Upgrade | Rollback |
