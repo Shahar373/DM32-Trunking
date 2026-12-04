@@ -72,9 +72,24 @@ foreach ($f in (Get-ChildItem (Join-Path $repo 'hardware\sysmgr-update-kit') -Fi
 	T (-not ([IO.File]::ReadAllBytes($f.FullName) | Where-Object { $_ -gt 127 })) "ASCII $($f.Name)"
 }
 
-# 1. the synthetic tree; upstream through a junction (read: stub\stubtool.py, tools\hrc7000_codec.py, the board layout)
+# 1. the synthetic tree; upstream through one junction per directory (read: stub\stubtool.py, the board layout), its
+# tools\ copied with the fake rfoundry_debug.py in it (the live run-time check answers from a capture, no port)
 T ((Invoke-PyTool @((Join-Path $repo 'tests\windows\make_update_world.py'), '--repo', $repo, '--root', $root)) -eq 0) 'synthetic C:\dm32 tree made'
-New-Item -ItemType Junction -Path (Join-Path $root 'RadioFoundry') -Target (Join-Path $repo 'upstream\RadioFoundry') | Out-Null
+$rfRoot = Join-Path $root 'RadioFoundry'
+New-Item -ItemType Directory -Force -Path $rfRoot | Out-Null
+$junctions = @()
+foreach ($c in (Get-ChildItem -Force (Join-Path $repo 'upstream\RadioFoundry'))) {
+	if ($c.Name -eq 'tools' -or $c.Name -eq '.git') { continue }
+	if ($c.PSIsContainer) {
+		$j = Join-Path $rfRoot $c.Name
+		New-Item -ItemType Junction -Path $j -Target $c.FullName | Out-Null
+		$junctions += $j
+	} else {
+		Copy-Item $c.FullName $rfRoot
+	}
+}
+Copy-Item -Recurse (Join-Path $repo 'upstream\RadioFoundry\tools') (Join-Path $rfRoot 'tools')
+Copy-Item -Force (Join-Path $repo 'tests\windows\fake\rfoundry_debug.py') (Join-Path $rfRoot 'tools\rfoundry_debug.py')
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 $env:DM32_FAKE_DIR = $fake
 $env:DM32_FAKE_LOG = Join-Path $fake 'written.log'
@@ -90,10 +105,31 @@ T ($LASTEXITCODE -eq 0) 'evidence: Record-Dm32RfTest.ps1 offline on the PASS fix
 $rfLog = Join-Path $logs 'evidence-rf.log'
 Copy-Item (Get-ChildItem $logs -Filter '*rf-test.log' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName $rfLog
 Start-Sleep -Milliseconds 1100
-$r = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $wk 'Test-Dm32CodecRuntime.ps1') -Expect codec -FromLog (Join-Path $fix 'dm32-runtime-codec.capture.txt') -Root $root 2>&1
-T ($LASTEXITCODE -eq 0) 'evidence: Test-Dm32CodecRuntime.ps1 -Expect codec offline on the codec fixture'
-$rtLog = Join-Path $logs 'evidence-runtime.log'
-Copy-Item (Get-ChildItem $logs -Filter '*codec-runtime-codec.log' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName $rtLog
+function Get-RuntimeEvidence([string[]]$ScriptArgs, [string]$Name) {
+	Start-Sleep -Milliseconds 1100
+	$ErrorActionPreference = 'Continue'
+	$null = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $wk 'Test-Dm32CodecRuntime.ps1') @ScriptArgs -Root $root 2>&1
+	$code = $LASTEXITCODE
+	$dst = Join-Path $logs $Name
+	Copy-Item (Get-ChildItem $logs -Filter '*codec-runtime-codec.log' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName $dst
+	return @{ Code = $code; File = $dst }
+}
+$fixText = [IO.File]::ReadAllText((Join-Path $fix 'dm32-runtime-codec.capture.txt'))
+$capP9 = Join-Path $root 'capture-installed.txt'
+[IO.File]::WriteAllText($capP9, $fixText.Replace('git=a8941a69', 'git=4dd4e9d4'))
+$capP10 = Join-Path $root 'capture-p10.txt'
+[IO.File]::WriteAllText($capP10, $fixText.Replace('git=a8941a69', 'git=928a40b9'))
+$env:DM32_FAKE_CAPTURE = $capP9
+$e = Get-RuntimeEvidence @('-Port', 'COM9', '-Expect', 'codec') 'evidence-runtime.log'
+$rtLog = $e.File
+T ($e.Code -eq 0 -and (Select-String -Quiet -Pattern '^\s+git=4dd4e9d4\s*$' $rtLog)) "evidence: Test-Dm32CodecRuntime.ps1 -Port -Expect codec live on the (emulated) installed image (exit $($e.Code))"
+$e = Get-RuntimeEvidence @('-Expect', 'codec', '-FromLog', $capP9) 'evidence-runtime-replay.log'
+$rtReplay = $e.File
+T ($e.Code -eq 0) 'bad evidence made: a PASS that only re-evaluates a capture (-FromLog)'
+$env:DM32_FAKE_CAPTURE = Join-Path $fix 'dm32-runtime-codec.capture.txt'
+$e = Get-RuntimeEvidence @('-Port', 'COM9', '-Expect', 'codec') 'evidence-runtime-lab.log'
+$rtLab = $e.File
+T ($e.Code -eq 0) 'bad evidence made: a live PASS on another image (the lab image, git=a8941a69)'
 $badRf = Join-Path $logs 'evidence-rf-oneband.log'
 'RESULT: all 9 attempts PASS against an instrument (positive control 40 dB).' | Set-Content -Encoding ascii $badRf
 
@@ -138,6 +174,18 @@ $r = Run 'New-Dm32ApprovalFile.ps1' "$common -RfLog '$rfLog' -RuntimeLog '$logs\
 T ($r.Code -eq 1 -and $r.Text -match 'RuntimeLog: no file' -and -not (Test-Path $ap)) "approval helper: a missing runtime log is refused (exit $($r.Code))"
 $r = Run 'New-Dm32ApprovalFile.ps1' "-ApprovedBy 'test' -Site 'Isolated lab bench' -RfMonitor 'SDR' -RfLog '$rfLog' -RuntimeLog '$rfLog' -ProfileExport '$export' -GoNoGo 'all gates GO'"
 T ($r.Code -eq 1 -and $r.Text -match 'ApprovedBy: a real value' -and $r.Text -match 'RuntimeLog .* is not a PASS' -and -not (Test-Path $ap)) "approval helper: a placeholder name and a wrong runtime log are refused (exit $($r.Code))"
+$r = Run 'New-Dm32ApprovalFile.ps1' "$common -RfLog '$rfLog' -RuntimeLog '$rtReplay' -ProfileExport '$export' -GoNoGo 'all gates GO'"
+T ($r.Code -eq 1 -and $r.Text -match "holds no 'version' answer" -and -not (Test-Path $ap)) "approval helper: a re-evaluated (-FromLog) runtime log is not evidence (exit $($r.Code))"
+$r = Run 'New-Dm32ApprovalFile.ps1' "$common -RfLog '$rfLog' -RuntimeLog '$rtLab' -ProfileExport '$export' -GoNoGo 'all gates GO'"
+T ($r.Code -eq 1 -and $r.Text -match 'git=a8941a69, not the installed Phase 9 image' -and -not (Test-Path $ap)) "approval helper: a runtime log of another image is refused (exit $($r.Code))"
+$garbage = Join-Path $logs 'garbage.json'
+'{"not": "an export"}' | Set-Content -Encoding ascii $garbage
+$r = Run 'New-Dm32ApprovalFile.ps1' "$common -RfLog '$rfLog' -RuntimeLog '$rtLog' -ProfileExport '$garbage' -GoNoGo 'all gates GO'"
+T ($r.Code -eq 1 -and $r.Text -match 'ProfileExport .* rollback check exit [23]' -and -not (Test-Path $ap)) "approval helper: a file that is not a profile export is refused (exit $($r.Code))"
+$r = Run 'New-Dm32ApprovalFile.ps1' "-ApprovedBy 'Lab Owner' -Site 'Isolated lab bench' -RfMonitor 'SDR on both bands' -RfLog '$rfLog' -RuntimeLog '$rtLog' -ProfileExport '$export' -GoNoGo 'all gates GO' -Date '$((Get-Date).AddDays(1).ToString('yyyy-MM-dd'))'"
+T ($r.Code -eq 1 -and $r.Text -match 'in the future' -and -not (Test-Path $ap)) "approval helper: a future date is refused (exit $($r.Code))"
+$r = Run 'New-Dm32ApprovalFile.ps1' "-ApprovedBy 'Lab Owner' -Site 'Isolated lab bench' -RfMonitor 'SDR on both bands' -RfLog '$rfLog' -RuntimeLog '$rtLog' -ProfileExport '$export' -GoNoGo 'all gates GO' -Note 'line one`nline two'"
+T ($r.Code -eq 1 -and $r.Text -match 'Note: one ASCII line' -and -not (Test-Path $ap)) "approval helper: a two-line note is refused (exit $($r.Code))"
 $r = Run 'New-Dm32ApprovalFile.ps1' "$common -RfLog '$rfLog' -RuntimeLog '$rtLog' -ProfileExport '$export' -GoNoGo 'all gates GO' -Date '2020-01-01'"
 T ($r.Code -eq 1 -and $r.Text -match 'more than 14 days old') "approval helper: an old date is refused (exit $($r.Code))"
 $r = Run 'New-Dm32ApprovalFile.ps1' "$common -RfLog '$rfLog' -RuntimeLog '$rtLog' -ProfileExport '$export' -GoNoGo 'all gates GO'"
@@ -168,6 +216,39 @@ $other = Join-Path $logs 'other.txt'
 ($good -replace '^image-sha256: .*$', ('image-sha256: ' + ('ab' * 32))) | Set-Content -Encoding ascii $other
 $r = Run 'New-Dm32ApprovalFile.ps1' "-Check '$other'"
 T ($r.Code -eq 1 -and $r.Text -match 'names another image') "approval -Check: another image's SHA-256 is refused (exit $($r.Code))"
+# more files the installer reads (-Check uses the installer's own check): edited by hand after the helper wrote them
+function Edited([string]$name, [string]$pattern, [string]$line) {
+	$f = Join-Path $logs $name
+	($good | ForEach-Object { if ($_ -match $pattern) { $line } else { $_ } } | Where-Object { $_ -ne '<drop>' }) | Set-Content -Encoding ascii $f
+	return $f
+}
+$cases = @(
+	@('rb.txt', '^rollback-image-sha256:', ('rollback-image-sha256: ' + ('cd' * 32)), 'rollback-image-sha256 must be the installed Phase 9 image', 'another rollback image'),
+	@('future.txt', '^date:', ('date: ' + (Get-Date).AddDays(2).ToString('yyyy-MM-dd')), 'in the future', 'a future date'),
+	@('baddate.txt', '^date:', 'date: 04.12.2026', 'date is not yyyy-MM-dd', 'a date not yyyy-MM-dd'),
+	@('nogo.txt', '^go-no-go:', '<drop>', "no 'go-no-go:' line", 'no go-no-go line'),
+	@('nogo2.txt', '^go-no-go:', 'go-no-go: NO-GO, RF gate open', "go-no-go must read 'all gates GO'", 'a NO-GO decision'),
+	@('norf.txt', '^rf-before:', "rf-before: $logs\no-such-rf.log", 'rf-before: no file', 'an RF log that is not there'),
+	@('replay.txt', '^runtime-before:', "runtime-before: $rtReplay", "runtime-before: .* holds no 'version' answer", 'a re-evaluated runtime log'),
+	@('labrt.txt', '^runtime-before:', "runtime-before: $rtLab", 'runtime-before: .* not the installed Phase 9 image', 'a runtime log of another image'),
+	@('noexp.txt', '^profile-export:', "profile-export: $logs\no-such.json", 'profile-export: no file', 'a profile export that is not there'),
+	@('empty.txt', '^approved-by:', 'approved-by:', "no 'approved-by:' line", 'an empty approved-by')
+)
+foreach ($c in $cases) {
+	$f = Edited $c[0] $c[1] $c[2]
+	$r = Run 'New-Dm32ApprovalFile.ps1' "-Check '$f'"
+	T ($r.Code -eq 1 -and $r.Text -match $c[3]) "approval -Check: $($c[4]) is refused (exit $($r.Code))"
+}
+$lfOnly = Join-Path $logs 'lf.txt'
+[IO.File]::WriteAllText($lfOnly, (($good -join "`n") + "`n"))
+$r = Run 'New-Dm32ApprovalFile.ps1' "-Check '$lfOnly'"
+T ($r.Code -eq 0 -and $r.Text -match '0 CRLF, \d+ LF') "approval -Check: LF line ends are read as the installer reads them, accepted (exit $($r.Code))"
+$bom = Join-Path $logs 'bom.txt'
+[IO.File]::WriteAllText($bom, (($good -join "`r`n") + "`r`n"), (New-Object Text.UTF8Encoding $true))
+$r = Run 'New-Dm32ApprovalFile.ps1' "-Check '$bom'"
+T ($r.Code -eq 0 -and $r.Text -match 'UTF-8 with BOM') "approval -Check: a UTF-8 BOM is reported and the keys still read (exit $($r.Code))"
+$r = Run 'New-Dm32ApprovalFile.ps1' "-Check '$logs\no-such-approval.txt'"
+T ($r.Code -eq 1 -and $r.Text -match 'no file') "approval -Check: a missing file (exit $($r.Code))"
 
 # 6. readiness
 $r = Run 'Test-Dm32P10Ready.ps1' '-SkipToolCheck'
@@ -192,6 +273,25 @@ $tampered = [byte[]]$expBack.Clone(); $tampered[0x90000] = 0
 $r = Run 'Install-Dm32P10Image.ps1' '-Port COM9' "WRITE $sha8"
 T ($r.Code -eq 1 -and $r.Text -match '0x7A000..0x100000 .* identical \(1 sector' -and (Written).Count -eq 0) "install: an expected flash that changes the empty sectors is refused (exit $($r.Code))"
 [IO.File]::WriteAllBytes($expP10, $expBack)
+$upd = Join-Path $fw 'rfoundry_dm32_rx-only-sysmgr-p10_codec.bin'
+$updBack = [IO.File]::ReadAllBytes($upd)
+$t = [byte[]]$updBack.Clone(); $t[0x1000] = $t[0x1000] -bxor 0xFF
+[IO.File]::WriteAllBytes($upd, $t)
+$r = Run 'Install-Dm32P10Image.ps1' '-Port COM9' "WRITE $sha8"
+T ($r.Code -eq 1 -and $r.Text -match 'is the one PREP-SYSMGR-P10.txt checked' -and (Written).Count -eq 0) "install: an update image changed after the prep is refused (exit $($r.Code))"
+[IO.File]::WriteAllBytes($upd, $updBack)
+$man = Join-Path $root 'DM32-Trunking\hardware\sysmgr-kit\SYSMGR_UPDATE_MANIFEST.txt'
+$manBack = [IO.File]::ReadAllText($man)
+[IO.File]::WriteAllText($man, ($manBack -replace '(?m)^keep-from: 0x7A000', 'keep-from: 0xE8000'))
+$r = Run 'Install-Dm32P10Image.ps1' '-Port COM9' "WRITE $sha8"
+T ($r.Code -ne 0 -and $r.Text -match 'keep-from 0xE8000' -and (Written).Count -eq 0) "install: a manifest with another keep-from is refused (exit $($r.Code))"
+[IO.File]::WriteAllText($man, $manBack)
+Move-Item $prep "$prep.away"
+$r = Run 'Install-Dm32P10Image.ps1' '-Port COM9' "WRITE $sha8"
+T ($r.Code -eq 1 -and $r.Text -match 'PREP-SYSMGR-P10.txt passed' -and (Written).Count -eq 0) "install: no PREP-SYSMGR-P10.txt is refused (exit $($r.Code))"
+Move-Item "$prep.away" $prep
+$r = Run 'Install-Dm32P10Image.ps1' '-Port COM9x' "WRITE $sha8"
+T ($r.Text -match 'COM9x' -and $r.Text -notmatch 'WRITE BEGINS' -and (Written).Count -eq 0) "install: a port that is not COMn is refused by the parameter check (exit $($r.Code))"
 
 # 8. the radio does not hold what the update was made from (data above 0x7A000): refused by --keep-from before any write
 $orig = Radio
@@ -222,9 +322,13 @@ T (@($addr | Where-Object { $_ -lt 0xC000 -or $_ -ge 0x7A000 }).Count -eq 0) "ev
 T (@(Written | Where-Object { $_ -notmatch '^progmem ' }).Count -eq 0 -and (Sha (Join-Path $fake 'q128.bin')) -eq $q128Sha) 'the data flash (calibration, profiles) was never written'
 T (@($addr | Sort-Object -Unique).Count -le 110) 'at most 110 distinct sectors written'
 
-# 10. run time on the updated image (offline fixtures with the firmware's git= of each image)
-$p10Cap = Join-Path $logs 'runtime-p10.capture.txt'
-[IO.File]::WriteAllText($p10Cap, ([IO.File]::ReadAllText((Join-Path $fix 'dm32-runtime-codec.capture.txt'))).Replace('git=a8941a69', 'git=928a40b9'))
+# 10. run time on the updated image: live through the fake debug tool, then offline fixtures with each image's git=
+$env:DM32_FAKE_CAPTURE = $capP10
+$r = Run 'Test-Dm32P10Runtime.ps1' '-Port COM9 -Image p10'
+T ($r.Code -eq 0 -and $r.Text -match 'RESULT: PASS p10 runtime \(git=928a40b9, codec=dm32-049, heap least free \d+ B, least free stack \d+ B, audio stack free \d+ B\)') "runtime -Port -Image p10 (live path): PASS with heap and stack readings (exit $($r.Code))"
+$r = Run 'Test-Dm32P10Runtime.ps1' '-Port COM9 -Image sysmgr'
+T ($r.Code -eq 1 -and $r.Text -match 'another firmware runs') "runtime -Port -Image sysmgr on the Phase 10 firmware: FAIL (exit $($r.Code))"
+$p10Cap = $capP10
 $r = Run 'Test-Dm32P10Runtime.ps1' "-Image p10 -FromLog '$p10Cap'"
 T ($r.Code -eq 0 -and $r.Text -match 'RESULT: PASS p10 runtime \(git=928a40b9, codec=dm32-049, heap least free \d+ B, least free stack \d+ B') "runtime -Image p10: PASS with heap and stack readings (exit $($r.Code))"
 $r = Run 'Test-Dm32P10Runtime.ps1' "-Image sysmgr -FromLog '$p10Cap'"
@@ -238,6 +342,15 @@ New-Item -ItemType Directory -Force -Path $aside | Out-Null
 Move-Item (Join-Path $root 'profiles\*.json') $aside
 $r = Run 'Restore-Dm32SysmgrBaseline.ps1' '-Port COM9' 'ROLLBACK 00000000'
 T ($r.Code -eq 1 -and $r.Text -match 'no profile export' -and (Same-Range (Radio) $updated 0 0x100000)) "rollback: refused without a profile export (exit $($r.Code))"
+$r = Run 'Restore-Dm32SysmgrBaseline.ps1' "-Port COM9 -ProfileExport '$garbage' -AcceptProfileWarnings" 'ROLLBACK 00000000'
+T ($r.Code -eq 1 -and $r.Text -match 'gave no verdict' -and (Same-Range (Radio) $updated 0 0x100000)) "rollback: a file that is not an export gives no verdict, refused (exit $($r.Code))"
+$rbImg = Join-Path $fw 'rfoundry_dm32_rx-only-sysmgr_codec.bin'
+$rbBack = [IO.File]::ReadAllBytes($rbImg)
+$t = [byte[]]$rbBack.Clone(); $t[0x2000] = $t[0x2000] -bxor 0xFF
+[IO.File]::WriteAllBytes($rbImg, $t)
+$r = Run 'Restore-Dm32SysmgrBaseline.ps1' '-Port COM9 -Emergency' 'ROLLBACK 00000000'
+T ($r.Code -eq 1 -and $r.Text -match 'not the installed Phase 9 image' -and (Same-Range (Radio) $updated 0 0x100000)) "rollback: a changed rollback image is refused, -Emergency too (exit $($r.Code))"
+[IO.File]::WriteAllBytes($rbImg, $rbBack)
 T ((Invoke-PyTool @((Join-Path $repo 'tests\windows\make_update_world.py'), '--repo', $repo, '--root', $root, '--profiles', 'hazard')) -eq 0) 'fake radio: a profile with a disabled site stored unparked (as an older PC tool would)'
 $r = Run 'Export-Dm32Profiles.ps1' '-Port COM9 -Label before-rollback'
 T ($r.Code -eq 2 -and $r.Text -match 'HAZARD') "export before rollback: HAZARD found (exit $($r.Code))"
@@ -265,6 +378,9 @@ $p9Cap = Join-Path $logs 'runtime-p9.capture.txt'
 [IO.File]::WriteAllText($p9Cap, ([IO.File]::ReadAllText((Join-Path $fix 'dm32-runtime-codec.capture.txt'))).Replace('git=a8941a69', 'git=4dd4e9d4'))
 $r = Run 'Test-Dm32P10Runtime.ps1' "-Image sysmgr -FromLog '$p9Cap'"
 T ($r.Code -eq 0 -and $r.Text -match 'RESULT: PASS sysmgr runtime \(git=4dd4e9d4') "runtime -Image sysmgr after the rollback: PASS (exit $($r.Code))"
+$env:DM32_FAKE_CAPTURE = $capP9
+$r = Run 'Test-Dm32P10Runtime.ps1' '-Port COM9 -Image sysmgr'
+T ($r.Code -eq 0 -and $r.Text -match 'RESULT: PASS sysmgr runtime \(git=4dd4e9d4') "runtime -Port -Image sysmgr after the rollback (live path): PASS (exit $($r.Code))"
 
 # 12. an update interrupted, then the emergency rollback from the mixed flash (no profile export possible)
 Move-Item (Join-Path $aside '*.json') (Join-Path $root 'profiles')
@@ -277,7 +393,7 @@ $r = Run 'Restore-Dm32SysmgrBaseline.ps1' '-Port COM9 -Emergency' "ROLLBACK $rb8
 T ($r.Code -eq 0 -and $r.Text -match 'profile check is SKIPPED' -and (Same-Range (Radio) $installed 0 0x100000)) "emergency rollback from the mixed flash: exactly the installed state (exit $($r.Code))"
 T ((Sha (Join-Path $fake 'q128.bin')) -eq $q128Sha) 'the data flash is unchanged after every run'
 
-[IO.Directory]::Delete((Join-Path $root 'RadioFoundry'), $false)    # the junction only, first: never recurse into the checkout
+foreach ($j in $junctions) { [IO.Directory]::Delete($j, $false) }    # the junctions only, first: never recurse into the checkout
 Remove-Item -Recurse -Force $root
 Write-Host ''
 if ($script:fails -eq 0) { Write-Host "RESULT: all $script:count Phase 10 update kit tests PASS (emulated radio, synthetic files)"; exit 0 }

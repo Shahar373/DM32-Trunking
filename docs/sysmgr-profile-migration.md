@@ -64,9 +64,9 @@ Phase 10 itself never wrote: class-0 channels of a disabled site written by a PC
    - never a set or a remove.
 
    The approval file names it. Keep it with the lab log.
-2. **After the update**, before editing anything: export again (`-Label after-p10`), then compare it with the first:
-   `py tools\dm32-t3-profile.py compare <before> <after> --system N`. They must be identical: the update does not
-   write the data flash.
+2. **After the update**, before editing anything: export again (`-Label after-p10`). Its `records-sha256` must equal
+   the first export's: the update does not write the data flash. If they differ, compare each system:
+   `py tools\dm32-t3-profile.py compare <before> <after> --system N`, with N as in the export's `system N` lines.
 3. **Before a rollback**, with the radio on Phase 10: `.\Export-Dm32Profiles.ps1 -Port COMx -Label before-rollback`.
    Its rollback check (`dm32-t3-profile.py compat`) must be:
 

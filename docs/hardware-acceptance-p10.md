@@ -10,7 +10,13 @@ run on a radio.**
 - Record each result as PASS / FAIL / NOT RUN in the lab log (`hardware/windows-kit/LAB_LOG_TEMPLATE.md`), with the
   log file each script wrote.
 
-Stop at the first FAIL of A, B or H. Then roll back (`Restore-Dm32SysmgrBaseline.ps1`, after the profile export).
+Stop rules:
+- **A FAIL of A, B, E, H or L, or a crash record in K: stop at once.** Switch the radio off (for L: at once, PTT
+  released). Then roll back (`Export-Dm32Profiles.ps1 -Label before-rollback`, `Restore-Dm32SysmgrBaseline.ps1`,
+  `Test-Dm32P10Progmem.ps1 -Against sysmgr`).
+- A FAIL of C, D, F, G, I, J or M: record it, finish the read-only checks, then roll back unless the project says
+  otherwise in writing.
+- Phase 10 is accepted only when every check is PASS. NOT RUN is not a PASS.
 
 | # | Check | How | PASS when |
 |---|---|---|---|
@@ -22,7 +28,7 @@ Stop at the first FAIL of A, B or H. Then roll back (`Restore-Dm32SysmgrBaseline
 | **E** | External RF | `..\windows-kit\Record-Dm32RfTest.ps1`: an instrument on VHF and UHF, positive control each band, PTT attempts | `RESULT: all N attempts PASS … firmware TX counters 0` |
 | **F** | Explicit channel table UI | Tools → Trunked systems → a new synthetic profile: table only, 3 channels (1 control, 2 traffic), RX typed, TX unknown, one LCN duplicate refused, one out-of-band refused | the screens of `docs/sysmgr-screens/` with these values; the refusals show their reason; the profile is READY |
 | **G** | Profile persistence | after F: radio OFF/ON; `Export-Dm32Profiles.ps1 -Label after-p10`, then `dm32-t3-profile.py compare` against the PC copy of the profile (`records` → `readback`) | the profile is unchanged after the power cycle; compare: identical |
-| **H** | Profiles kept by the update | `dm32-t3-profile.py compare <before-p10> <after-p10> --system N` for each Phase 9 profile (before any edit) | identical: the update wrote no data flash |
+| **H** | Profiles kept by the update | before any edit: the `records-sha256` of the `before-p10` and `after-p10` exports; if they differ, `dm32-t3-profile.py compare <before-p10> <after-p10> --system N` (N as the export's `system N` lines) | the two `records-sha256` are equal (or compare: identical for every system): the update wrote no data flash |
 | **I** | Unknown fields and drafts | a synthetic profile with model and colour code "unknown", no control channel | stored as DRAFT; Monitor/Select refuse it with the reason; no hunt starts (`view --section t3` shows no activity) |
 | **J** | Multisite editing | a synthetic profile, sites A (ID 1) and B (ID 2), 2 channels each; disable B; save; export | B's channels are parked: `dm32-t3-profile.py compat` says "parked", no HAZARD; enable B: they are class 0 again (export, `records`) |
 | **K** | Runtime heap and stack | `Test-Dm32P10Runtime.ps1` after C-J (radio on for at least 30 min, the System Manager used) | heap least free ≥ 2048 B; least task stack free ≥ 64 B; audio stack ≥ 512 B; watchdog gap ≤ 1000 ms; no crash record. Record the values next to Phase 9's (4960 / 3700 B / 423 ms) |

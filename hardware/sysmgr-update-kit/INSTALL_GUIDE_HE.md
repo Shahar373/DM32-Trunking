@@ -153,7 +153,8 @@ Copy-Item .\rfoundry_dm32_rx-only-sysmgr-p10.bin C:\dm32\fw\
 כל אחת חייבת להסתיים ב-PASS:
 - RF: ‏`RESULT: all N attempts PASS … (VHF and UHF; … firmware TX counters 0)`;
 - זמן ריצה: ‏`RESULT: all checks PASS (-Expect codec, codec=dm32-049; …)`, וצריך לקלוט שיחת DMR קונבנציונלית
-  בזמן הריצה.
+  בזמן הריצה. הריצה חייבת להיות **חיה על המכשיר** (`-Port`): כלי האישור מסרב ללוג של הערכה חוזרת (`-FromLog`) וללוג
+  שבו המכשיר דיווח `git=` אחר מ-`4dd4e9d4`.
 
 **את קובץ האישור לא כותבים ב-Notepad.** משתמשים בכלי העזר, שכותב כל מפתח בשורה נפרדת, ב-ASCII עם CRLF.
 
@@ -224,13 +225,21 @@ Copy-Item .\rfoundry_dm32_rx-only-sysmgr-p10.bin C:\dm32\fw\
 ```powershell
 .\Test-Dm32P10Runtime.ps1 -Port COM4 -Image p10 -PttUe
 .\Export-Dm32Profiles.ps1 -Port COM4 -Label after-p10
-py C:\dm32\DM32-Trunking\tools\dm32-t3-profile.py compare C:\dm32\profiles\<before-p10>.json C:\dm32\profiles\<after-p10>.json --system 0
+Select-String '"records-sha256"' C:\dm32\profiles\*-before-p10.json, C:\dm32\profiles\*-after-p10.json
 ```
 
 | בדיקה | חייבת להראות |
 |---|---|
 | זמן ריצה | `RESULT: PASS p10 runtime (git=928a40b9, codec=dm32-049, heap least free … B, least free stack … B, …)` |
-| השוואת הפרופילים | `RESULT: identical` לכל מערכת (מחליפים את `--system 0` במספר המערכת) |
+| השוואת הפרופילים | שתי השורות של `records-sha256` זהות: כל רשומות הפרופילים (כל המערכות) לא השתנו |
+
+אם הן שונות, משווים מערכת אחר מערכת. `N` הוא המספר שמופיע בשורה `system N` בפלט של `Export-Dm32Profiles.ps1`:
+
+```powershell
+py C:\dm32\DM32-Trunking\tools\dm32-t3-profile.py compare C:\dm32\profiles\<before-p10>.json C:\dm32\profiles\<after-p10>.json --system N
+```
+
+התוצאה חייבת להיות `RESULT: identical`. מספר של מערכת שלא קיימת נדחה (`REFUSED: no system record`).
 
 את השוואת הפרופילים מריצים לפני שעורכים משהו. אחר כך ממשיכים לתוכנית הקבלה (`docs/hardware-acceptance-p10.md`):
 - FM ו-DMR;

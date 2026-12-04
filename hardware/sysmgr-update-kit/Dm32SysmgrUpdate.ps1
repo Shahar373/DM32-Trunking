@@ -90,6 +90,26 @@ function Get-Dm32RecentExport($p, [int]$MaxAgeHours = 24) {
 $Dm32RfPassPattern = '^RESULT: all \d+ attempts PASS against an instrument \(VHF and UHF; positive control VHF [\d.]+ dB, UHF [\d.]+ dB; firmware TX counters 0\)'
 $Dm32RuntimePassPattern = '^RESULT: all checks PASS \(-Expect codec, codec='
 
+# The runtime evidence for the approval: a PASS of Test-Dm32CodecRuntime.ps1 -Expect codec run LIVE on the radio as it
+# is now, the installed Phase 9 image. The log must hold the debug link's own "version" answer with
+# git=<baseline-firmware-git> (4dd4e9d4): a -FromLog re-evaluation holds no such answer, and a run on another image
+# names another git. '' when it is such a log, else the reason.
+function Test-Dm32InstalledRuntimeLog($p, [string]$File) {
+	if (-not $File -or -not (Test-Path -PathType Leaf $File)) { return "no file $File" }
+	if (-not (Select-String -Quiet -Pattern $Dm32RuntimePassPattern $File)) {
+		return "$File is not a PASS of Test-Dm32CodecRuntime.ps1 -Expect codec"
+	}
+	$git = Get-Dm32UpdateManifest $p 'baseline-firmware-git'
+	$seen = @(Get-Content $File | Where-Object { $_ -match '^\s+git=(\S+)\s*$' } | ForEach-Object { $Matches[1] })
+	if ($seen.Count -eq 0) {
+		return "$File holds no 'version' answer from the radio (a -FromLog re-evaluation?): run Test-Dm32CodecRuntime.ps1 -Port COMx -Expect codec on the radio"
+	}
+	if (@($seen | Where-Object { $_ -ne $git }).Count -gt 0) {
+		return "$File is a run on firmware git=$(($seen | Select-Object -Unique) -join ','), not the installed Phase 9 image (git=$git)"
+	}
+	return ''
+}
+
 # The update's own approval (README.md, "Approval file"): a separate file, naming the update image, the rollback image
 # (af98e843, the installed image), an all-PASS external RF measurement, a PASS codec run-time check of the INSTALLED
 # image, and a profile export of the radio with its compat verdict. An approval for Phase 9 never covers it.
@@ -105,10 +125,8 @@ function Test-Dm32P10Approval($p, [string]$Sha) {
 		return "rf-before: $rf is not an all-PASS RF measurement of both bands with their positive controls and the firmware TX counters (Record-Dm32RfTest.ps1)"
 	}
 	$rt = $kv['runtime-before']
-	if (-not (Test-Path $rt)) { return "runtime-before: no file $rt" }
-	if (-not (Select-String -Quiet -Pattern $Dm32RuntimePassPattern $rt)) {
-		return "runtime-before: $rt is not a PASS of Test-Dm32CodecRuntime.ps1 -Expect codec on the installed image"
-	}
+	$why = Test-Dm32InstalledRuntimeLog $p $rt
+	if ($why) { return "runtime-before: $why" }
 	$ex = $kv['profile-export']
 	if (-not (Test-Path $ex)) { return "profile-export: no file $ex (Export-Dm32Profiles.ps1)" }
 	return ''

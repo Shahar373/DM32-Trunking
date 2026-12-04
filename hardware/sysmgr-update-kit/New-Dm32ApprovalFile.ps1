@@ -12,7 +12,8 @@ The helper does not decide anything and never makes evidence. It only:
     from SYSMGR_UPDATE_MANIFEST.txt, so neither is typed;
   - checks the evidence files the owner names exist and say PASS: -RfLog an all-PASS Record-Dm32RfTest.ps1 log of
     both bands with their positive controls and firmware TX counters 0; -RuntimeLog a PASS of
-    Test-Dm32CodecRuntime.ps1 -Expect codec (the installed image); -ProfileExport an Export-Dm32Profiles.ps1 file
+    Test-Dm32CodecRuntime.ps1 -Expect codec run live on the radio with the installed image (its log holds the
+    radio's version answer, git=4dd4e9d4; a -FromLog re-evaluation is refused); -ProfileExport an Export-Dm32Profiles.ps1 file
     whose rollback check is not a hazard. Any of them missing or not PASS: nothing is written;
   - takes the owner's name, the site, the RF monitor and the go/no-go from the owner: -GoNoGo must be typed exactly
     'all gates GO' (GO_NO_GO.md), it is never filled in;
@@ -105,8 +106,9 @@ foreach ($kv in @(@('RfLog', $RfLog), @('RuntimeLog', $RuntimeLog), @('ProfileEx
 if ($files.ContainsKey('RfLog') -and -not (Select-String -Quiet -Pattern $Dm32RfPassPattern $files['RfLog'])) {
 	$why += "-RfLog $($files['RfLog']) is not an all-PASS RF measurement of both bands with their positive controls and firmware TX counters 0 (Record-Dm32RfTest.ps1)"
 }
-if ($files.ContainsKey('RuntimeLog') -and -not (Select-String -Quiet -Pattern $Dm32RuntimePassPattern $files['RuntimeLog'])) {
-	$why += "-RuntimeLog $($files['RuntimeLog']) is not a PASS of Test-Dm32CodecRuntime.ps1 -Expect codec"
+if ($files.ContainsKey('RuntimeLog')) {
+	$rtWhy = Test-Dm32InstalledRuntimeLog $p $files['RuntimeLog']
+	if ($rtWhy) { $why += "-RuntimeLog $rtWhy" }
 }
 if ($files.ContainsKey('ProfileExport')) {
 	$c = Test-Dm32ProfileCompat $p $log $files['ProfileExport']
