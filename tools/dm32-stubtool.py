@@ -30,6 +30,11 @@ image the merged codec image differs only in 0x77000..0x100000 (upstream's write
 matches), so the RX-only application sectors are never erased. Any sector below ADDR to write: refused before the
 first sector write (exit 2), e.g. when the radio does not hold the lab image the merge was made from.
 
+--keep-from ADDR (this front end's own option too): with --write-app, every sector the write would change must lie
+below ADDR. The System Manager upgrade and its rollback (research/28) use --keep-from 0xE8000: the codec slot already
+on the radio is byte-identical in the image, so only application sectors change, and a radio whose slot differs (no
+codec, stock) is refused before the first sector write (exit 2). Both options may be given together.
+
 Exit codes, so the caller can tell the two failures apart:
   0  done (written and verified, or a non-write command succeeded)
   2  failed BEFORE the first sector write: the radio's program flash is as it was
@@ -97,33 +102,39 @@ def stage_decision(st, key, head, image):
 
 
 class State:
-    def __init__(self, keep_below=None):
+    def __init__(self, keep_below=None, keep_from=None):
         self.started = False        # a sector write was sent to the radio
         self.notes = []
         self.keep_below = keep_below    # no progmem sector below this may be written (None: no limit)
+        self.keep_from = keep_from      # no progmem sector at or above this may be written (None: no limit)
         self.written = []           # sector addresses handed to write_sectors, in order
 
 
-def take_keep_below(argv):
-    """(argv without --keep-below, the address or None). Raises Refused on a bad or misplaced value."""
+def take_keep_below(argv, flag="--keep-below"):
+    """(argv without the flag, the address or None). Raises Refused on a bad or misplaced value."""
     out, keep, i = [], None, 0
     while i < len(argv):
         a = argv[i]
-        if a == "--keep-below" or a.startswith("--keep-below="):
+        if a == flag or a.startswith(flag + "="):
             v = a.split("=", 1)[1] if "=" in a else (argv[i + 1] if i + 1 < len(argv) else "")
             i += 1 if "=" in a else 2
             try:
                 keep = int(v, 0)
             except ValueError:
-                raise Refused("--keep-below needs an address, e.g. 0x77000")
+                raise Refused("%s needs an address, e.g. 0x77000" % flag)
             if keep % 0x1000 or not 0xC000 < keep < 0x100000:
-                raise Refused("--keep-below 0x%X: a 4 KB boundary inside 0xC000..0x100000" % keep)
+                raise Refused("%s 0x%X: a 4 KB boundary inside 0xC000..0x100000" % (flag, keep))
             continue
         out.append(a)
         i += 1
     if keep is not None and not any(a.split("=", 1)[0] == "--write-app" for a in out):
-        raise Refused("--keep-below only goes with --write-app")
+        raise Refused("%s only goes with --write-app" % flag)
     return out, keep
+
+
+def take_keep_from(argv):
+    """(argv without --keep-from, the address or None)."""
+    return take_keep_below(argv, "--keep-from")
 
 
 def install(st, state=None, out=print):
@@ -159,6 +170,14 @@ def install(st, state=None, out=print):
                                    % (state.keep_below, len(low), min(low)))
             if low:
                 raise st.DumpError("--keep-below 0x%X: refused a later write below it at 0x%X" % (state.keep_below, min(low)))
+        if state.keep_from is not None and mem == "progmem":
+            high = [a for a in todo if a >= state.keep_from]
+            if high and not state.started:
+                raise st.DumpError("--keep-from 0x%X: the write would change %d sector(s) at or above it (from 0x%X): "
+                                   "the radio does not hold the codec slot this image carries. Nothing written"
+                                   % (state.keep_from, len(high), min(high)))
+            if high:
+                raise st.DumpError("--keep-from 0x%X: refused a later write at 0x%X" % (state.keep_from, min(high)))
         state.written.extend(a for a in todo if mem == "progmem")
         if todo and not state.started:
             state.started = True
@@ -178,6 +197,9 @@ def main(argv=None, out=print, st=None):
     upstream, rest = argv[1], argv[2:]
     try:
         rest, keep = take_keep_below(rest)
+        rest, keep_from = take_keep_from(rest)
+        if keep is not None and keep_from is not None and keep >= keep_from:
+            raise Refused("--keep-below 0x%X and --keep-from 0x%X leave nothing to write" % (keep, keep_from))
         check_args(rest)
         st = st or load_stubtool(upstream)
     except Refused as e:
@@ -185,9 +207,11 @@ def main(argv=None, out=print, st=None):
         out("dm32-stubtool: RESULT: NOT WRITTEN (refused before any write; the program flash is as it was)")
         return EXIT_NOT_WRITTEN
     sys.modules.setdefault("stubtool", st)
-    state = install(st, State(keep), out=out)
+    state = install(st, State(keep, keep_from), out=out)
     if keep is not None:
         out("dm32-stubtool: --keep-below 0x%X: no sector below it will be written" % keep)
+    if keep_from is not None:
+        out("dm32-stubtool: --keep-from 0x%X: no sector at or above it will be written" % keep_from)
     try:
         rc = st.main(rest)
     except KeyboardInterrupt:

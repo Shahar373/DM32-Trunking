@@ -39,6 +39,13 @@ bad=$(git ls-files 'hardware/install-kit/*.ps1' | grep -v 'Dm32Install\.ps1$' | 
 	-e "'(claim|clear|detour)'" -e "(Loader|serial_loader)[^#]*'--stock'" \
 	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
 [ -z "$bad" ] || { echo "an install-kit script names a write outside Dm32Install.ps1:" >&2; echo "$bad" >&2; fail=1; }
+# The System Manager upgrade kit (research/28) the same: writes only through its guard Dm32Sysmgr.ps1 (which builds them
+# on the install kit's guard)
+bad=$(git ls-files 'hardware/sysmgr-kit/*.ps1' | grep -v 'Dm32Sysmgr\.ps1$' | xargs -r grep -n -E -i \
+	-e "'--(write|erase|flash|boot|rfoundry-enter|attach|yes|force|replace-stage|stub|load-base|legacy-stub|keep-)" \
+	-e "'(claim|clear|detour)'" -e "(Loader|serial_loader)[^#]*'--stock'" \
+	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[ -z "$bad" ] || { echo "a sysmgr-kit script names a write outside Dm32Sysmgr.ps1:" >&2; echo "$bad" >&2; fail=1; }
 # PowerShell 5.1 reads a file without a BOM as ANSI: every kit script stays ASCII
 bad=$(git ls-files 'hardware/*/*.ps1' | xargs -r grep -l -P '[^\x00-\x7F]' || true)
 [ -z "$bad" ] || { echo "non-ASCII PowerShell script (5.1 misreads it):" >&2; echo "$bad" >&2; fail=1; }

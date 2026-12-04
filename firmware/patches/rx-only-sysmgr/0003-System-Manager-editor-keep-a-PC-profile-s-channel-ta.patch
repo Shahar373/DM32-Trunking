@@ -1,0 +1,671 @@
+From 4dd4e9d40579a76ba6983abfc388dfb75495b2f4 Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Thu, 3 Dec 2026 00:00:00 +0000
+Subject: [PATCH] System Manager editor: keep a PC profile's channel table and
+ hidden fields
+
+DM32-Trunking patch, not upstream. A save from the radio's editor used to remove
+every entry of the system and write a fresh record: a profile made on the PC lost
+its channel table (the flexible plan, Annex C.1.1.3), its extra control channels,
+its sites and the record fields the editor does not show. Now a save replaces only
+the record and the first control channel entry: the other entries stay, t3p_keep
+copies the fallback channel, fallback hold, leave level, power save, the plan's
+learning switch and the site list from the stored record (never the transmit or
+needs-key flag), and the control entry is left as stored while its channel and the
+plan are unchanged (a frequency set off the plan stays). A table-only system (no
+calculated plan) is refused with a toast: it is edited on the PC. The save toast
+says how many other entries were kept. Host tests: t3mgrTest (stand-in services
+follow the same rule).
+---
+ core/radio/t3_profile.c  | 25 +++++++++++
+ core/radio/t3_profile.h  | 10 +++++
+ core/ui/lang/es.po       | 10 +++++
+ core/ui/lang/fr.po       | 10 +++++
+ core/ui/lang/it.po       | 10 +++++
+ core/ui/lang/zh.po       | 10 +++++
+ core/ui/ui_svc_t3m.c     | 92 ++++++++++++++++++++++++++--------------
+ core/ui/ui_t3mgr.c       | 15 ++++++-
+ tests/host/sim/t3m_sim.c | 67 ++++++++++++++++++++++++++---
+ tests/host/sim/t3m_sim.h |  6 +++
+ tests/host/t3mgrTest.c   | 82 +++++++++++++++++++++++++++++++++++
+ 11 files changed, 298 insertions(+), 39 deletions(-)
+
+diff --git a/core/radio/t3_profile.c b/core/radio/t3_profile.c
+index 654261ed..d1b528bf 100644
+--- a/core/radio/t3_profile.c
++++ b/core/radio/t3_profile.c
+@@ -9,6 +9,7 @@
+ #define FLAG_TX		0x02u	// CODEPLUG_SYS_TX
+ #define ID_MAX		16776415u	// CODEPLUG_DMR_ID_MAX
+ #define PLAN_TX_LOW	0x01u
++#define PLAN_NO_LEARN	0x02u	// radio_trunk_cp.c: the plan does not learn Chan_Freq / CG_AP
+ #define ENTRY_CHANNEL	0u	// CODEPLUG_ENTRY_CHANNEL
+ #define ENTRY_CONTROL	0x01u	// CODEPLUG_ENTRY_CONTROL
+ #define GROUP_NONE	0xFFu	// CODEPLUG_GROUP_NONE
+@@ -80,6 +81,9 @@ t3p_err_t t3p_check(const t3p_t *p)
+ 	if (p->sep > 7u) {
+ 		return T3P_ERR_SEP;
+ 	}
++	if (p->base_hz == 0) {
++		return T3P_ERR_PLAN;
++	}
+ 	uint32_t rx, tx;
+ 	if (p->ctrl_lcn > 4094u || !t3p_lcn_hz(p, p->ctrl_lcn, &rx, &tx)) {
+ 		return T3P_ERR_LCN;
+@@ -132,6 +136,27 @@ bool t3p_encode(const t3p_t *p, uint8_t n, uint8_t sys[T3P_SYS_LEN], uint8_t ent
+ 	return true;
+ }
+ 
++int t3p_keep(const uint8_t *old, int oldlen, uint8_t *sys)
++{
++	if (old == NULL || oldlen < (int)T3P_SYS_LEN || old[0] != T3P_SYSTYPE) {
++		return (int)T3P_SYS_LEN;
++	}
++	memcpy(&sys[8], &old[8], 4);	// fallback channel and its name check
++	const uint8_t *ob = &old[T3P_SYS_HDR];
++	uint8_t *b = &sys[T3P_SYS_HDR];
++	b[7] = ob[7];
++	b[15] = (uint8_t)((b[15] & ~PLAN_NO_LEARN) | (ob[15] & PLAN_NO_LEARN));
++	b[20] = ob[20];
++	b[21] = ob[21];
++	uint8_t n = ob[22];
++	while (n > 0 && (n > T3P_SITES_MAX || (int)(T3P_SYS_LEN + 2u * n) > oldlen)) {
++		n--;	// a list cut short keeps what is there, as radio_trunk_cp.c reads it
++	}
++	b[22] = n;
++	memcpy(&sys[T3P_SYS_LEN], &old[T3P_SYS_LEN], 2u * n);
++	return (int)(T3P_SYS_LEN + 2u * n);
++}
++
+ bool t3p_record_tx(const uint8_t *sys, int len)
+ {
+ 	return len >= 2 && (sys[1] & FLAG_TX) != 0;
+diff --git a/core/radio/t3_profile.h b/core/radio/t3_profile.h
+index 54d9b826..2186bec1 100644
+--- a/core/radio/t3_profile.h
++++ b/core/radio/t3_profile.h
+@@ -17,6 +17,8 @@
+ #define T3P_SYS_HDR		28u	// CODEPLUG_SYS_HDR
+ #define T3P_BLOCK		23u	// radio_trunk_cp.c BLOCK_MIN: no site list (any site)
+ #define T3P_SYS_LEN		(T3P_SYS_HDR + T3P_BLOCK)
++#define T3P_SITES_MAX		8u	// T3_SITES_MAX: two octets each after the block
++#define T3P_SYS_MAX		(T3P_SYS_LEN + 2u * T3P_SITES_MAX)
+ #define T3P_ENTRY_LEN		15u	// CODEPLUG_SYS_ENTRY_HDR 4 + CHAN_BODY 11
+ #define T3P_SYSTYPE		1u	// CODEPLUG_SYSTYPE_DMR_TRUNK
+ #define T3P_CC_SYSTEM		0xFFu	// a channel entry's color code: the system's
+@@ -43,6 +45,8 @@ typedef struct {
+ 	bool tx_low;		// the MS transmits below its receive frequency
+ 	uint32_t split_hz;
+ 	uint16_t ctrl_lcn;	// the control channel (an entry with CODEPLUG_ENTRY_CONTROL)
++	uint8_t kept;		// the system's other entries (table channels, more control channels, sites, plan rows):
++				// shown, never edited here, kept as they are by a save (ui_svc_t3m_read fills it)
+ } t3p_t;
+ 
+ typedef enum {
+@@ -57,6 +61,7 @@ typedef enum {
+ 	T3P_ERR_SEP,
+ 	T3P_ERR_LCN,		// 0, past 4094, or below the plan's first
+ 	T3P_ERR_BAND,		// the control channel's receive frequency outside the DM-32UV's bands
++	T3P_ERR_PLAN,		// no calculated plan (base 0): a table-only system, edited on the PC (dm32-sysmgr.py)
+ 	T3P_ERR_COUNT
+ } t3p_err_t;
+ 
+@@ -71,6 +76,11 @@ uint8_t t3p_net_bits(uint8_t model);
+ // The system record (T3P_SYS_LEN octets) and the control channel's entry (T3P_ENTRY_LEN) of system n. False (nothing
+ // written) unless t3p_check passes
+ bool t3p_encode(const t3p_t *p, uint8_t n, uint8_t sys[T3P_SYS_LEN], uint8_t entry[T3P_ENTRY_LEN]);
++// The fields of a stored record (old, oldlen octets) this editor does not show, copied into a record t3p_encode
++// just made (sys, room for T3P_SYS_MAX octets): the fallback channel and its check, the fallback hold, the leave level,
++// power save, the learning switch of the plan and the site list. Returns the new record's length (T3P_SYS_LEN, or
++// more with sites). An old record that is not a Tier III one (or none) adds nothing. Never the transmit or key flags
++int t3p_keep(const uint8_t *old, int oldlen, uint8_t *sys);
+ // A stored system record (len octets) into p; ctrl_lcn from the first control entry found by the caller (0: none).
+ // False when it isn't a Tier III record or is too short. A record with its transmit flag set decodes with tx set
+ bool t3p_decode(const uint8_t *sys, int len, t3p_t *p, bool *tx);
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index dfb214ab..3f870a94 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -6037,6 +6037,11 @@ msgctxt "T3M_ERR_BAND"
+ msgid "Control channel outside the radio's bands"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN"
++msgid "Table-only plan: edit it on the PC"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_NO_TX"
+ msgid "This radio only listens"
+@@ -6047,6 +6052,11 @@ msgctxt "T3M_TOAST_SAVED"
+ msgid "Saved"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_KEPT"
++msgid " entries kept)"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index 4e505529..80da0444 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -6037,6 +6037,11 @@ msgctxt "T3M_ERR_BAND"
+ msgid "Control channel outside the radio's bands"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN"
++msgid "Table-only plan: edit it on the PC"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_NO_TX"
+ msgid "This radio only listens"
+@@ -6047,6 +6052,11 @@ msgctxt "T3M_TOAST_SAVED"
+ msgid "Saved"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_KEPT"
++msgid " entries kept)"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 8bff85dd..58394587 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -6037,6 +6037,11 @@ msgctxt "T3M_ERR_BAND"
+ msgid "Control channel outside the radio's bands"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN"
++msgid "Table-only plan: edit it on the PC"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_NO_TX"
+ msgid "This radio only listens"
+@@ -6047,6 +6052,11 @@ msgctxt "T3M_TOAST_SAVED"
+ msgid "Saved"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_KEPT"
++msgid " entries kept)"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index a00db57b..15a67702 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -6039,6 +6039,11 @@ msgctxt "T3M_ERR_BAND"
+ msgid "Control channel outside the radio's bands"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_ERR_PLAN"
++msgid "Table-only plan: edit it on the PC"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_NO_TX"
+ msgid "This radio only listens"
+@@ -6049,6 +6054,11 @@ msgctxt "T3M_TOAST_SAVED"
+ msgid "Saved"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_TOAST_KEPT"
++msgid " entries kept)"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_HINT_DIGITS"
+ msgid "Type the number, then OK"
+diff --git a/core/ui/ui_svc_t3m.c b/core/ui/ui_svc_t3m.c
+index 0d57e445..dacc9008 100644
+--- a/core/ui/ui_svc_t3m.c
++++ b/core/ui/ui_svc_t3m.c
+@@ -19,14 +19,14 @@
+ #include "codeplug/codeplug_records.h"
+ #include "storage/storage.h"
+ 
+-#define ENTRIES_MAX	16u	// a system's entries one delete or save removes (more are left; the radio reads 8)
++#define ENTRIES_MAX	16u	// a system's entries one delete removes (more are left; the radio reads 8)
+ 
+ // The UI task fills these and posts a job; the job reads them. One job at a time (storage_job_busy)
+ static struct {
+ 	uint8_t n;
+ 	t3p_t p;
+ } jb;
+-static uint8_t rec[T3P_SYS_LEN + 16u];	// reads on the UI task: static, not on its short stack
++static uint8_t rec[T3P_SYS_MAX];	// reads on the UI task: static, not on its short stack
+ static volatile int8_t running = -1;	// the profile the radio was asked to listen to, -1 none
+ 
+ static void failed(tr_id_t why)
+@@ -44,17 +44,35 @@ static int read_rec(uint8_t n)
+ 	return len > (int)sizeof rec ? (int)sizeof rec : len;
+ }
+ 
+-static uint16_t ctrl_lcn(uint8_t n)
++// System n's first control channel entry: its key (CODEPLUG_KEY_SYS_CHAN + index) and body; 0 when it has none.
++// *others counts its other entries (channels, sites, plan rows), which the editor never changes
++static uint16_t ctrl_entry(uint8_t n, uint8_t body[11], uint8_t *others)
+ {
++	static const uint8_t classes[] = { CODEPLUG_ENTRY_CHANNEL, CODEPLUG_ENTRY_SITE, CODEPLUG_ENTRY_PLAN };
+ 	codeplug_sys_entry_t e;
+-	uint8_t body[11];
+-	int at = -1;
+-	while (codeplug_sys_entry_next(&at, n, CODEPLUG_ENTRY_CHANNEL, &e, body, sizeof body) >= 0) {
+-		if ((e.flags & CODEPLUG_ENTRY_CONTROL) != 0 && e.len >= 2u) {
+-			return (uint16_t)(body[0] | (body[1] << 8));
++	uint8_t tmp[11];
++	uint16_t key = 0;
++	uint8_t k = 0;
++	for (uint8_t c = 0; c < sizeof classes; c++) {
++		int at = -1;
++		while (codeplug_sys_entry_next(&at, n, classes[c], &e, tmp, sizeof tmp) >= 0) {
++			if (key == 0 && classes[c] == CODEPLUG_ENTRY_CHANNEL && (e.flags & CODEPLUG_ENTRY_CONTROL) != 0 &&
++			    e.len >= 11u) {
++				key = (uint16_t)(CODEPLUG_KEY_SYS_CHAN + at);
++				memcpy(body, tmp, sizeof tmp);
++			} else if (k < 0xFFu) {
++				k++;
++			}
+ 		}
+ 	}
+-	return 0;
++	*others = k;
++	return key;
++}
++
++static uint16_t ctrl_lcn(uint8_t n, uint8_t *others)
++{
++	uint8_t body[11];
++	return ctrl_entry(n, body, others) != 0 ? (uint16_t)(body[0] | (body[1] << 8)) : 0u;
+ }
+ 
+ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s)
+@@ -77,7 +95,7 @@ bool ui_svc_t3m_read(uint8_t n, t3p_t *p, bool *tx)
+ 	if (len < 0 || !t3p_decode(rec, len, p, tx)) {
+ 		return false;
+ 	}
+-	p->ctrl_lcn = ctrl_lcn(n);
++	p->ctrl_lcn = ctrl_lcn(n, &p->kept);
+ 	return true;
+ }
+ 
+@@ -97,17 +115,12 @@ static uint8_t entry_keys(uint8_t n, uint16_t *keys, uint8_t max)
+ 	return k;
+ }
+ 
+-// The lowest free entry key, not one of the k being removed in the same batch; 0 when the area is full
+-static uint16_t free_entry(const uint16_t *gone, uint8_t k)
++// The lowest free entry key; 0 when the area is full
++static uint16_t free_entry(void)
+ {
+ 	uint8_t b[1];
+ 	for (uint16_t i = 0; i < 0xFFu; i++) {
+ 		uint16_t key = (uint16_t)(CODEPLUG_KEY_SYS_CHAN + i);
+-		for (uint8_t j = 0; j < k; j++) {
+-			if (gone[j] == key) {
+-				return key;	// reused: removed and set again in one batch
+-			}
+-		}
+ 		if (codeplug_kv_get(key, b, 0) < 0) {
+ 			return key;
+ 		}
+@@ -115,32 +128,47 @@ static uint16_t free_entry(const uint16_t *gone, uint8_t k)
+ 	return 0;
+ }
+ 
++static bool same_plan(const t3p_t *a, const t3p_t *b)
++{
++	return a->base_hz == b->base_hz && a->first_lcn == b->first_lcn && a->sep == b->sep && a->tx_low == b->tx_low &&
++	       a->split_hz == b->split_hz;
++}
++
++// A save replaces the system record and its first control channel entry, and nothing else: the system's other
++// entries (a channel table, more control channels, sites, plan rows; written by the PC tools) stay as they are, and
++// so do the record's fields the editor does not show (t3p_keep). The control entry is kept as stored when its channel
++// and the plan are unchanged (a frequency the PC set off the plan stays); otherwise it is made from the plan
+ static void save_job(void *ctx)
+ {
+ 	(void)ctx;
+-	static uint8_t sys[T3P_SYS_LEN];
+-	static uint16_t keys[ENTRIES_MAX];
+-	static codeplug_kv_op_t ops[ENTRIES_MAX + 2u];
++	static uint8_t sys[T3P_SYS_MAX];
++	static codeplug_kv_op_t ops[2];
+ 	uint8_t e[T3P_ENTRY_LEN];
+ 	if (!t3p_encode(&jb.p, jb.n, sys, e)) {
+ 		failed(TRN(T3M_ERR_INVALID, "Profile not valid: not saved"));
+ 		return;
+ 	}
+-	// The system's old entries go (another system's stay), then its record and one control channel entry
+-	uint8_t k = entry_keys(jb.n, keys, ENTRIES_MAX);
+-	uint16_t slot = free_entry(keys, k);
+-	if (slot == 0) {
+-		failed(TRN(T3M_ERR_FULL, "No room for a channel entry: not saved"));
+-		return;
+-	}
++	int old = read_rec(jb.n);
++	int len = t3p_keep(old >= 0 ? rec : NULL, old, sys);
++	t3p_t was;
++	bool txf;
++	bool had = old >= 0 && t3p_decode(rec, old, &was, &txf);
++	uint8_t body[11], others;
++	uint16_t slot = ctrl_entry(jb.n, body, &others);
+ 	uint8_t m = 0;
+-	for (uint8_t i = 0; i < k; i++) {
+-		if (keys[i] != slot) {
+-			ops[m++] = (codeplug_kv_op_t){ .key = keys[i], .len = CODEPLUG_KV_REMOVE, .value = NULL };
++	ops[m++] = (codeplug_kv_op_t){ .key = (uint16_t)(CODEPLUG_KEY_SYSTEM + jb.n), .len = (uint16_t)len, .value = sys };
++	if (slot != 0 && had && (uint16_t)(body[0] | (body[1] << 8)) == jb.p.ctrl_lcn && same_plan(&was, &jb.p)) {
++		// the control channel as stored: nothing to write for it
++	} else {
++		if (slot == 0) {
++			slot = free_entry();
++		}
++		if (slot == 0) {
++			failed(TRN(T3M_ERR_FULL, "No room for a channel entry: not saved"));
++			return;
+ 		}
++		ops[m++] = (codeplug_kv_op_t){ .key = slot, .len = T3P_ENTRY_LEN, .value = e };
+ 	}
+-	ops[m++] = (codeplug_kv_op_t){ .key = (uint16_t)(CODEPLUG_KEY_SYSTEM + jb.n), .len = T3P_SYS_LEN, .value = sys };
+-	ops[m++] = (codeplug_kv_op_t){ .key = slot, .len = T3P_ENTRY_LEN, .value = e };
+ 	if (!codeplug_kv_write(ops, m)) {
+ 		failed(TRN(STORE_ERR_CODEPLUG_WRITE, "Couldn't write the codeplug: not saved"));
+ 	}
+diff --git a/core/ui/ui_t3mgr.c b/core/ui/ui_t3mgr.c
+index 85b0abcd..8f754769 100644
+--- a/core/ui/ui_t3mgr.c
++++ b/core/ui/ui_t3mgr.c
+@@ -322,6 +322,7 @@ static tr_id_t check_text(t3p_err_t e)
+ 	case T3P_ERR_ID: return TRN(T3M_ERR_ID, "Own ID too big");
+ 	case T3P_ERR_LCN: return TRN(T3M_ERR_LCN, "Control LCN below the plan");
+ 	case T3P_ERR_BAND: return TRN(T3M_ERR_BAND, "Control channel outside the radio's bands");
++	case T3P_ERR_PLAN: return TRN(T3M_ERR_PLAN, "Table-only plan: edit it on the PC");
+ 	default: return TRN(T3M_ERR_INVALID, "Profile not valid: not saved");
+ 	}
+ }
+@@ -374,7 +375,19 @@ static void ed_select(uint16_t i, bool hold)
+ 			ui_toast(TR(T3M_WHY_BUSY, "Busy: try again"));
+ 		} else {
+ 			ui_pop();
+-			ui_toast(TR(T3M_TOAST_SAVED, "Saved"));
++			if (ed.kept == 0) {
++				ui_toast(TR(T3M_TOAST_SAVED, "Saved"));
++			} else {
++				// the toast keeps the pointer: a static buffer
++				static char kept_text[48];
++				sbuf_t b;
++				sb_init(&b, kept_text, sizeof kept_text);
++				sb_str(&b, TR(T3M_TOAST_SAVED, "Saved"));
++				sb_str(&b, " (+");
++				sb_u32(&b, ed.kept, 1);
++				sb_str(&b, TR(T3M_TOAST_KEPT, " entries kept)"));
++				ui_toast(kept_text);
++			}
+ 		}
+ 		break;
+ 	}
+diff --git a/tests/host/sim/t3m_sim.c b/tests/host/sim/t3m_sim.c
+index eb4fa650..9e4788f3 100644
+--- a/tests/host/sim/t3m_sim.c
++++ b/tests/host/sim/t3m_sim.c
+@@ -14,8 +14,10 @@
+ 
+ static struct {
+ 	bool used;
+-	uint8_t sys[T3P_SYS_LEN];
+-	uint8_t entry[T3P_ENTRY_LEN];
++	uint8_t sys[T3P_SYS_MAX];
++	int len;
++	uint8_t entry[T3P_ENTRY_LEN];	// the first control channel entry
++	uint8_t kept;			// the system's other entries (made by "the PC"): counted, never touched here
+ } store[T3P_SYSTEMS];
+ t3m_sim_t t3m_sim;
+ 
+@@ -32,10 +34,42 @@ bool t3m_sim_put(uint8_t n, const t3p_t *p, bool tx)
+ 		return false;
+ 	if (tx)
+ 		store[n].sys[1] |= 0x02u;	// CODEPLUG_SYS_TX: as another tool may have written it
++	store[n].len = T3P_SYS_LEN;
+ 	store[n].used = true;
++	store[n].kept = 0;
+ 	return true;
+ }
+ 
++bool t3m_sim_put_pc(uint8_t n, const t3p_t *p, uint8_t kept, uint8_t sites, uint32_t ctrl_rx_hz)
++{
++	if (!t3m_sim_put(n, p, false))
++		return false;
++	uint8_t *b = &store[n].sys[T3P_SYS_HDR];
++	store[n].sys[8] = 0x34;		// a fallback channel and its check, as a PC tool may set them
++	store[n].sys[10] = 0x12;
++	b[7] = 9;			// fallback hold
++	b[15] |= 0x02u;			// the plan does not learn
++	b[20] = (uint8_t)-95;		// leave level
++	b[21] = 3;			// power save
++	b[22] = sites;
++	for (uint8_t i = 0; i < sites; i++) {
++		store[n].sys[T3P_SYS_LEN + 2u * i] = (uint8_t)(i + 1);
++		store[n].sys[T3P_SYS_LEN + 2u * i + 1] = 0;
++	}
++	store[n].len = (int)(T3P_SYS_LEN + 2u * sites);
++	if (ctrl_rx_hz != 0) {		// the control channel at a frequency set on the PC, off the plan
++		for (int i = 0; i < 4; i++)
++			store[n].entry[6 + i] = (uint8_t)(ctrl_rx_hz >> (8 * i));
++	}
++	store[n].kept = kept;
++	return true;
++}
++
++int t3m_sim_len(uint8_t n)
++{
++	return n < T3P_SYSTEMS && store[n].used ? store[n].len : -1;
++}
++
+ const uint8_t *t3m_sim_record(uint8_t n, const uint8_t **entry)
+ {
+ 	if (n >= T3P_SYSTEMS || !store[n].used)
+@@ -54,7 +88,7 @@ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s)
+ {
+ 	memset(s, 0, sizeof *s);
+ 	t3p_t p;
+-	if (n >= T3P_SYSTEMS || !store[n].used || !t3p_decode(store[n].sys, T3P_SYS_LEN, &p, &s->tx))
++	if (n >= T3P_SYSTEMS || !store[n].used || !t3p_decode(store[n].sys, store[n].len, &p, &s->tx))
+ 		return;
+ 	s->used = true;
+ 	memcpy(s->name, p.name, sizeof s->name);
+@@ -64,18 +98,39 @@ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s)
+ 
+ bool ui_svc_t3m_read(uint8_t n, t3p_t *p, bool *tx)
+ {
+-	if (n >= T3P_SYSTEMS || !store[n].used || !t3p_decode(store[n].sys, T3P_SYS_LEN, p, tx))
++	if (n >= T3P_SYSTEMS || !store[n].used || !t3p_decode(store[n].sys, store[n].len, p, tx))
+ 		return false;
+ 	p->ctrl_lcn = ctrl_of(n);
++	p->kept = store[n].kept;
+ 	return true;
+ }
+ 
++static bool same_plan(const t3p_t *a, const t3p_t *b)
++{
++	return a->base_hz == b->base_hz && a->first_lcn == b->first_lcn && a->sep == b->sep && a->tx_low == b->tx_low &&
++	       a->split_hz == b->split_hz;
++}
++
++// As ui_svc_t3m.c's save job: the record anew with t3p_keep's fields, the control entry kept when its channel and
++// the plan are unchanged, every other entry left alone
+ bool ui_svc_t3m_save(uint8_t n, const t3p_t *p)
+ {
+-	if (t3m_sim.busy || t3p_check(p) != T3P_OK)
++	if (t3m_sim.busy || t3p_check(p) != T3P_OK || n >= T3P_SYSTEMS)
+ 		return false;
++	uint8_t sys[T3P_SYS_MAX], e[T3P_ENTRY_LEN];
++	if (!t3p_encode(p, n, sys, e))
++		return false;
++	t3p_t was;
++	bool tx;
++	bool had = store[n].used && t3p_decode(store[n].sys, store[n].len, &was, &tx);
++	int len = t3p_keep(store[n].used ? store[n].sys : NULL, store[n].used ? store[n].len : -1, sys);
++	if (!(had && ctrl_of(n) == p->ctrl_lcn && same_plan(&was, p)))
++		memcpy(store[n].entry, e, sizeof e);
++	memcpy(store[n].sys, sys, (size_t)len);
++	store[n].len = len;
++	store[n].used = true;
+ 	t3m_sim.saves++;
+-	return t3m_sim_put(n, p, false);
++	return true;
+ }
+ 
+ bool ui_svc_t3m_delete(uint8_t n)
+diff --git a/tests/host/sim/t3m_sim.h b/tests/host/sim/t3m_sim.h
+index 53796de5..8850eb11 100644
+--- a/tests/host/sim/t3m_sim.h
++++ b/tests/host/sim/t3m_sim.h
+@@ -22,6 +22,12 @@ extern t3m_sim_t t3m_sim;
+ void t3m_sim_reset(void);
+ // Store profile n as t3p_encode writes it; tx sets the record's transmit flag (a record another tool wrote)
+ bool t3m_sim_put(uint8_t n, const t3p_t *p, bool tx);
++// As t3m_sim_put, then what a PC tool may add: kept other entries (a channel table ...), sites in the record, the
++// fields the editor does not show (fallback, leave level, power save, no learning) and, when ctrl_rx_hz is not 0, the
++// control channel's entry at that frequency
++bool t3m_sim_put_pc(uint8_t n, const t3p_t *p, uint8_t kept, uint8_t sites, uint32_t ctrl_rx_hz);
++// The stored record's length, -1 when the slot is empty
++int t3m_sim_len(uint8_t n);
+ // Profile n's stored system record (T3P_SYS_LEN) and control entry (T3P_ENTRY_LEN), NULL when the slot is empty
+ const uint8_t *t3m_sim_record(uint8_t n, const uint8_t **entry);
+ #endif
+diff --git a/tests/host/t3mgrTest.c b/tests/host/t3mgrTest.c
+index 247ebdce..8e7681a0 100644
+--- a/tests/host/t3mgrTest.c
++++ b/tests/host/t3mgrTest.c
+@@ -10,6 +10,7 @@
+ //   ./t3mgrTest --records       the records the editor's defaults encode to, as JSON (tests/tools/test_t3_profile.py)
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <stdint.h>
+ #include <string.h>
+ #include "sim/ui_sim.h"
+ #include "sim/t3m_sim.h"
+@@ -75,6 +76,48 @@ static void following(void)
+ 	t3m_sim.call_src = 2345678u;
+ }
+ 
++// A profile a PC tool wrote: 3 more entries (a channel table ...), 2 sites, the fields the editor does not show, and
++// its control channel at 451.0125 MHz, off the plan (the plan puts LCN 3 at 450.025)
++#define PC_CTRL_HZ	451012500u
++static void pc(void) { t3p_t p = lab(0, "PC LAB"); t3m_sim_put_pc(0, &p, 3, 2, PC_CTRL_HZ); }
++static void table_only(void)
++{
++	pc();
++	uint8_t *sys = (uint8_t *)(uintptr_t)t3m_sim_record(0, NULL);
++	memset(&sys[T3P_SYS_HDR + 8], 0, 4);	// no calculated plan: the PC's table holds every channel
++}
++static uint32_t rd32le(const uint8_t *b) { return b[0] | (b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24); }
++// What a PC tool set survives a save from the radio: record fields, sites, the other entries
++static bool pc_fields_kept(void)
++{
++	const uint8_t *sys = t3m_sim_record(0, NULL);
++	t3p_t p;
++	bool tx;
++	if (sys == NULL || !ui_svc_t3m_read(0, &p, &tx) || t3m_sim.saves != 1)
++		return false;
++	const uint8_t *b = &sys[T3P_SYS_HDR];
++	return !tx && (sys[1] & 0x03u) == 0 && t3m_sim_len(0) == (int)(T3P_SYS_LEN + 4u) && sys[8] == 0x34 &&
++	       sys[10] == 0x12 && b[7] == 9 && (b[15] & 0x02u) != 0 && b[20] == (uint8_t)-95 && b[21] == 3 &&
++	       b[22] == 2 && sys[T3P_SYS_LEN] == 1 && sys[T3P_SYS_LEN + 2] == 2 && p.kept == 3;
++}
++static bool pc_cc_saved(void)
++{
++	const uint8_t *e;
++	t3p_t p;
++	bool tx;
++	return pc_fields_kept() && t3m_sim_record(0, &e) != NULL && ui_svc_t3m_read(0, &p, &tx) && p.cc == 7 &&
++	       p.ctrl_lcn == 3 && rd32le(&e[6]) == PC_CTRL_HZ;
++}
++static bool pc_ctrl_moved(void)
++{
++	const uint8_t *e;
++	t3p_t p;
++	bool tx;
++	uint32_t rx, txh;
++	return pc_fields_kept() && t3m_sim_record(0, &e) != NULL && ui_svc_t3m_read(0, &p, &tx) && p.ctrl_lcn == 5 &&
++	       t3p_lcn_hz(&p, 5, &rx, &txh) && rd32le(&e[6]) == rx;
++}
++
+ static bool saved_slot1(void)
+ {
+ 	t3p_t p;
+@@ -157,6 +200,13 @@ static const flow_t flows[] = {
+ 	{ "Monitor: Stop listening", listening, SYSTEMS "up ok up ok", "screen=t3-monitor toast=Stopped", stopped, NULL },
+ 	{ "Actions: Stop listening", listening, SYSTEMS "ok", "screen=t3-system focus=Stop_listening", NULL, NULL },
+ 	{ "Monitor redraws at the fast rate", listening, SYSTEMS "up ok wait:300", "screen=t3-monitor", NULL, NULL },
++	{ "PC profile: a save keeps its table, sites and hidden fields", pc,
++	  SYSTEMS "ok down ok down down down down down down down down down down 7 ok up up up up up up up up up up up ok",
++	  "screen=t3-systems toast=Saved_(+3", pc_cc_saved, NULL },
++	{ "PC profile: a new control channel is made from the plan", pc, SYSTEMS "ok down ok down 5 ok up up ok",
++	  "screen=t3-systems toast=Saved", pc_ctrl_moved, NULL },
++	{ "Table-only plan is refused", table_only, SYSTEMS "ok down ok up ok", "screen=t3-edit toast=Table-only_plan",
++	  nothing_saved, NULL },
+ 	{ "BACK walks home", one, SYSTEMS "ok down ok back back back back", "screen=home", nothing_saved, NULL },
+ };
+ 
+@@ -327,6 +377,38 @@ static void checks(void)
+ 	} else {
+ 		printf("ok   t3p_check takes only the listen-only options\n");
+ 	}
++	// A table-only plan (no base) is refused: the editor computes its control channel from the plan
++	t3p_default(&p, 0);
++	p.base_hz = 0;
++	flows_run++;
++	if (t3p_check(&p) != T3P_ERR_PLAN) {
++		printf("FAIL t3p_check base 0: %d\n", t3p_check(&p));
++		fails++;
++	} else {
++		printf("ok   t3p_check refuses a table-only plan\n");
++	}
++	// t3p_keep copies the hidden fields and the sites, never the flags or the plan, and cuts a short site list
++	{
++		uint8_t old[T3P_SYS_MAX], neu[T3P_SYS_MAX], e2[T3P_ENTRY_LEN];
++		t3p_default(&p, 0);
++		t3p_encode(&p, 0, old, e2);
++		old[1] = 0x03u;				// transmit and needs-key, as another tool may set them
++		old[T3P_SYS_HDR + 8] = 0x77;		// another plan base: the editor's wins
++		old[T3P_SYS_HDR + 22] = 3;		// three sites, but only two stored
++		memset(&old[T3P_SYS_LEN], 0xA5, 4);
++		t3p_encode(&p, 0, neu, e2);
++		int len = t3p_keep(old, (int)T3P_SYS_LEN + 4, neu);
++		bool ok = len == (int)T3P_SYS_LEN + 4 && neu[1] == 0 && neu[T3P_SYS_HDR + 8] != 0x77 &&
++			  neu[T3P_SYS_HDR + 22] == 2 && neu[T3P_SYS_LEN] == 0xA5 && neu[T3P_SYS_LEN + 3] == 0xA5 &&
++			  t3p_keep(NULL, -1, neu) == (int)T3P_SYS_LEN;
++		flows_run++;
++		if (!ok) {
++			printf("FAIL t3p_keep: length %d, flags 0x%02x\n", len, neu[1]);
++			fails++;
++		} else {
++			printf("ok   t3p_keep keeps sites and hidden fields, never the flags\n");
++		}
++	}
+ 	// The record never carries the transmit or needs-key flag
+ 	uint8_t sys[T3P_SYS_LEN], ent[T3P_ENTRY_LEN];
+ 	t3p_default(&p, 0);
+-- 
+2.43.0
+

@@ -1,0 +1,27 @@
+# DM32-Trunking System Manager upgrade (research/28): the one System Manager application image this kit accepts, and
+# the codec baseline it upgrades from and rolls back to. The upgrade script refuses any image whose SHA-256 is not
+# image-sha256 below, as this file is in the Git checkout (not a copy inside a downloaded zip).
+# The codec-merged System Manager image holds the stock AMBE+2 codec and is NEVER in Git: the owner makes it on their
+# own PC from their own stock file (New-Dm32SysmgrCodecImage.ps1). Its SHA-256 is not known here; dm32-sysmgr-prep.py
+# derives and checks it from the two images below, and the owner's approval must name it.
+# Reproduce the image: make bootstrap && tools/bootstrap.sh --firmware && make fw-variants-repro && tools/make-sysmgr-package.sh
+variant: rx-only-sysmgr: the rx-only-lab image (RFOUNDRY_LAB_NO_RF) + CONFIG_T3_MGR=y, firmware/configs/rx-only-sysmgr.cfg
+board: dm32 (Baofeng DM-32UV), make BOARD=dm32
+image: rfoundry_dm32_rx-only-sysmgr.bin (raw application image linked at 0x0300C000; not BFUV32-V2-wrapped)
+image-sha256: bbcce04a8d79499df7a4ac4434aa232b843b00513a25494a0d39cd268b9b6a54
+image-size: 442532
+image-layout: 0x00C000..0x0780A4, 109 sectors of 4 KB (0x00C000..0x079000); codec slot 0x0E8000..0x100000 untouched (458,588 B, 111 free sectors between)
+ram: 150488 of 211456 B; modem SRAM 6 KB of 12128 B; codec run window 0x00043A00..0x00058000 and table window 0x18000E48..0x18003E38, identical to the lab image's
+upstream: RadioFoundry a8941a69a2bf0f6846bae4a0739b6e55ff9772f4 (unmodified submodule)
+patch-queue: firmware/patches/rx-only-sysmgr/ 0001 (sha256 ec767f0deb1d604a6031ede9d90bc2f66e2ab437285e9ca8cd380f996f67a56f, identical to rx-only's) 0002 (d8e2057e3373c4f46e9ac910ca9b697b4f6e48542e6df96d0e3485cb1ebd4990) 0003 (063abf73869096fb17333a31ad9d1d6744b53ae82e822df69c83573d29fc887e)
+toolchain: csky-elf-gcc 14.2.0, gcc sha256 bc2d15a13f79733d8e5d637a46da53a78324716514f50160c992062c4dcd5892
+no-rf: tools/check-no-rf.sh PASS on the linked ELF (no FM or DMR transmit path, tx() empty, burst_on() only PA off)
+# The baseline: what the radio runs now (hardware/install-kit, unchanged) and the rollback target
+baseline-app-sha256: d66e63a6e986a276be690c563fe36a6a960fb95d634a0bc7d090fa87fb3c868f
+baseline-codec-image-sha256: 658c180f9d202866fa79b770952d4b52bcbe8c7f783f5b7d6589fb5dd43377b1
+codec-id: dm32-049
+# The upgrade and the rollback write the whole merged image through write_image (only differing sectors), with
+# --keep-from: any sector at or above it to write (the codec slot differs: no codec on the radio, another codec, stock)
+# is refused before the first write. The bootloader 0x0000..0xBFFF and the data flash are never written.
+keep-from: 0xE8000
+radio-status: NEVER RUN ON A RADIO. Upgrade only after every gate of README.md and a separate written flash approval.
