@@ -27,7 +27,7 @@ other debug-link command, and `tools/check-repo.sh` checks that they call the de
 | Key | Where | Meaning |
 |---|---|---|
 | `view` | `core` | upstream's view layout version (6). Not changed by the overlay. |
-| `t3m.diag` | `t3_mgr` | the overlay's diagnostic key version. **5** (patch 0011): `lab_no_rf` in `core`, section 42 exists (it may still say `built=0`). **6** (patch 0012): section 43 `freq_diag` exists (it may say `built=0`). |
+| `t3m.diag` | `t3_mgr` | the overlay's diagnostic key version. **5** (patch 0011): `lab_no_rf` in `core`, section 42 exists (it may still say `built=0`). **6** (patch 0012): section 43 `freq_diag` exists (it may say `built=0`). **7** (patch 0013): with `CONFIG_DMR_RX_STATS`, `t3rx.pdu_mbc_hdr pdu_unknown pdu_rejected pdu_mbc_done pdu_mbc_orphan` and `dmrrx.usbd dt_reserved rc` (research/29k). |
 | `freqdiag.built`, `freqdiag.have` | `freq_diag` | built with `CONFIG_FREQ_DIAG=y`; the board gives a sample (DM32: yes). |
 | `dmrrx.built` | `dmr_rx` | 1 only in a build with `CONFIG_DMR_RX_STATS=y`. |
 | `dmrrx.have` | `dmr_rx` | 1 when the board's modem driver keeps the counters (HR_C7000: yes). |
@@ -43,6 +43,7 @@ Images in the field and what they answer:
 | Phase 10.11 profile A (`2278f977`) | 6 | yes | yes | `built=0` | `built=0` | 1 |
 | Phase 10.11 profile B (`2278f977`) | 6 | yes | yes | yes | `built=0` | 1 |
 | Phase 10.11 profile C `rx-only-freqdiag` (`2278f977`) | 6 | yes | yes | yes | yes | 1 |
+| Phase 10.12 profiles A/B/C (patch 0013) | 7 | yes | yes | as 10.11 | as 10.11 | 1 |
 
 A tool must not infer "the receiver saw nothing" from a missing section. `dm32-lab.py collect` records each
 section's availability as `section` (read by name), `walk` (taken from one full `view --json` walk because the
@@ -64,7 +65,9 @@ debug tool does not know the name, as upstream's `rfoundry_debug.py` does not), 
 | `t3rx.chip_ok_crc_bad` | the modem passed it, the core's ETSI check failed it | — (the core never accepts it) |
 | `diag` `crc` (modem line 3) | bursts of **every** kind with the modem's verdict failed: CSBK, MBC, data and PI headers, but also idle (Golay), voice LC (RS/Golay), voice B–F (QR) and data blocks (research/29k §4) | failed control bursts only; `crc` − `D` is not a lower bound on control failures |
 | `diag` `C` | CSBK, MBC header **and continuation**, counted after the driver queue | CSBKs alone (`t3.csbk` counts good CSBKs and good MBC headers) |
-| `t3.crc_bad` | the engine's software check failed: a CSBK, MBC header or single continuation once per burst; a data header only when its own CRC fails (patch 0013; before it, a good non-UDT header counted too); a UDT once per message; also an MBC whose channel definition does not parse | the modem's verdict; bursts inside the 60 ms settle window or of another CC |
+| `t3.crc_bad` | the engine's software check failed: a CSBK, MBC header or single continuation once per burst; a data header only when its own CRC fails (patch 0013; before it, a good non-UDT header counted too); a UDT once per message; the middle block of an MBC longer than two blocks (other than the FID 0x08 grant), which is checked alone. Not counted (patch 0013): a header or continuation whose CRC passed but that the engine refuses (`t3rx.pdu_rejected`) | the modem's verdict; bursts inside the 60 ms settle window or of another CC; a refusal after a good CRC |
+| `t3rx.pdu_*` | `t3m.diag` 7: what the engine made of bursts with a good CRC: MBC headers among `t3.csbk`, unknown opcodes or FIDs, refused (malformed or unsupported), MBCs whole, orphan continuations. Single CSBKs = `t3.csbk − pdu_mbc_hdr`; parsed = `t3.csbk − pdu_unknown` | messages acted on (a parsed CSBK for another system is still parsed) |
+| `dmrrx.usbd`, `dt_reserved`, `rc` | `t3m.diag` 7: of `dmrrx.unusable`, data type 11 (USBD, a standard type the driver does not pass on), types 12–15, the reverse-channel sync | that USBD is received or decoded: the modem's handling of these types is not known (HARDWARE_NOT_VERIFIED) |
 | `t3.ticks`, `t3rx.ticks` | the same value: slot ticks since the call layer started, cumulative | ticks since the engine started (not reset by a start; compare differences) |
 
 Measured on hardware so far (research/29h, 29i): with the generator on, `rssi_dbm` about −54 dBm; off, about

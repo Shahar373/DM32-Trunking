@@ -1,50 +1,222 @@
 <!-- SPDX-License-Identifier: MIT -->
 
-# Phase 10.12: DMR / Capacity Max receive-failure investigation
+# Phase 10.12: DMR receive integrity, burst classification and standards compliance
 
 Date: 2026-12-05. Overlay: `rx-only-sysmgr` 0001–0013 on RadioFoundry `a8941a69` (unmodified), overlay HEAD
-`c831a500`. Installed on the radio: Phase 10.3 (`31278dd3`). Nothing in this phase was flashed, transmitted, tuned,
-configured or run against a live network. The Pluto and the AFC work are frozen.
+`9f02e67b`. Installed on the radio: Phase 10.3 (`31278dd3`). Nothing in this phase was flashed, transmitted, tuned,
+configured or run against a live network. The Pluto and the AFC work are frozen. No hardware experiment was run.
 
-Related: [29e](29e_PHASE10_5_CONTROL_CHANNEL_INVESTIGATION.md) §13–§16 (the field counters),
-[29h](29h_PHASE10_8_HRC7000_DEEP_INVESTIGATION.md) (chip configuration), [29i](29i_PHASE10_9_INTEGRATED_DIAGNOSTICS.md),
-[29j](29j_PHASE10_11_FREQUENCY_DIAGNOSTICS.md) (the lab result), [corpus](data/p1012-rx-corpus/README.md).
+This report covers both Phase 10.12 briefs: the receive-failure investigation (§2–§8) and the revised brief's
+findings F01–F05 (§A–§H). Related: [29e](29e_PHASE10_5_CONTROL_CHANNEL_INVESTIGATION.md) §13–§16 (the field
+counters), [29f](29f_PHASE10_6_SDRTRUNK_DIFFERENTIAL_ANALYSIS.md), [29h](29h_PHASE10_8_HRC7000_DEEP_INVESTIGATION.md)
+(chip configuration), [29i](29i_PHASE10_9_INTEGRATED_DIAGNOSTICS.md), [29j](29j_PHASE10_11_FREQUENCY_DIAGNOSTICS.md)
+(the lab result), [corpus](data/p1012-rx-corpus/README.md), [diagnostic protocol](../docs/diagnostic-protocol.md).
 
 ## 1. Summary
 
 | Item | Result |
 |---|---|
-| Receive path audited end to end (FD6818 → HR_C7000 → driver → glue → call layer → tap → engine) | done, §3, every boundary with file:line |
-| Every counter on the path, with its increment sites and scope | done, §4 |
-| Independent synthetic corpus, expected result at 7 layers, 32 scenarios | `tools/dmr-rx-corpus.py`, `research/data/p1012-rx-corpus/`, VERIFIED (host) |
-| Corpus replayed through the real radio core and Tier III engine (TX on and off) | `tests/rxpath/` (`make test-rxpath`): 32/32 after patch 0013; 31/32 before |
-| Reproducible failures | **one, a counter defect** (F1, §6): a good non-UDT data header counted as `t3.crc_bad` |
-| Patch 0013 | fixes F1 only (one line in the engine); does not change what is accepted. IMPLEMENTED_NOT_TESTED on hardware |
-| Root cause of the field CRC failures | **not established**. The host reproduces no defect that explains them. Ranked hypotheses, §8 |
-| Correction to an earlier inference | 29e §15.2 "the chip fails ≥ 98%" used a `crc` scope that was too narrow; the conclusion still holds through the engine's own count, §4.3 |
+| Finding register F01–F05 | F01 **confirmed**, fixed. F02 **confirmed** (the key mixes categories), resolved by new keys, not by redefining `t3.csbk`. F03 **confirmed** in source, diagnostic classification added. F04 **confirmed** as a limitation (two-block MBCs only), safe, plus one counter defect fixed. F05 **partly confirmed**: two classes were missing, added. §A |
+| Receive path audited end to end (FD6818 → HR_C7000 → driver → glue → call layer → tap → engine) | done, §3 |
+| Independent synthetic corpus, 32 scenarios, 7 layers | `tools/dmr-rx-corpus.py`, VERIFIED (host); replayed through the radio core (`make test-rxpath`): 32/32 |
+| BPTC(196,96) / Golay(20,8) conformance against an independent encoder | every single error, two errors in a row, 2×2 squares, 1,089 heavy patterns, every Golay pattern ≤ 4 errors: VERIFIED (host), §E |
+| Patch 0013 | counter corrections (F01, F04 site 9) and diagnostic classes (F02, F03, F05) only; nothing accepted that was not before. Host VERIFIED, IMPLEMENTED_NOT_TESTED on hardware, §F |
+| Root cause of the field CRC failures | **not established**. No host defect explains them. Ranked hypotheses, §8 |
+| Corrections to earlier inferences | 29e §15.2 "the chip fails ≥ 98%" (counter scope too narrow, §4.3); the 62% slot ratio is occupancy, not success (§G) |
 
 The negative result is the main result: with standard ETSI input, every software layer from the driver boundary to
 the state machine does what the standard and the spec say, in both Tier III builds. What failed in the field failed
-before the octets reached software, or the field signal was not what the standard describes.
+before the octets reached software, or the field signal was not what the standard describes. Patch 0013 makes the
+counters say what they are documented to say; it fixes no reception.
+
+## A. Finding register
+
+| ID | Claim (as received) | Verdict | Evidence | Action |
+|---|---|---|---|---|
+| F01 | `t3_udt_parse()` returns false for a CRC failure, an unsupported format and an unsupported opcode, and `udt_rx()` counts every false as `crc_bad` | **CONFIRMED** | `t3_pdu.c:480` returns false for a CRC failure (mask 0xCCCC), DPF ≠ 0, SAP ≠ 0 and an opcode other than UDTHD/UDTHU/DGNAHD; pre-0013 `udt_rx` did `crc_bad++` on any false. Reproduced: corpus `data_header_mask` (20 good DPF 2 headers → `t3.crc_bad` 18); `t3MsTest` `test_udt_header_cases`: 4 FAIL on the pre-0013 engine (`build/p1012-evidence/t3MsTest-engine-2278f977.txt`) | fixed, §F.1 |
+| F02 | `t3.crc_bad`/`t3.csbk` do not say which category they count | **CONFIRMED** for `t3.csbk`: it counts CRC-valid CSBKs **and** CRC-valid MBC headers after the engine's filters, before parsing | `t3_ms.c:2496` `csbk += good` runs for both data types and before `t3_csbk_parse`; `test_csbk_categories` | `t3.csbk` **kept as is** (not redefined); five new `t3rx.pdu_*` keys and `t3m.diag` 7 give the four categories, §C |
+| F03 | USBD (data type 11) becomes `HRC7000_KIND_NONE` | **CONFIRMED** in source | `hrc7000_dmr.c:107` maps every data type > 0xA to KIND_NONE; `:808` counts it as `unusable` and drops it. The core would pass a USBD burst to the data hook (`dmr_call.c:1278`, `docs/spec/dmr-data.md`), so on this modem the generic spec's USBD path is never reached | `dmrrx.usbd`, `dt_reserved`, `rc` count the classes; **no** acceptance change; reception of USBD NOT_SUPPORTED on this driver, §D |
+| F04 | MBC handling is not general | **CONFIRMED** as a limitation: two-block MBCs (header + last block) and the FID 0x08 three-block grant only | `t3_ms.c:2436–2492`; `test_csbk_categories` incl. a standard three-block MBC (not taken) | no new MBC support (out of scope, unsafe without real captures); site 9 counter defect fixed, §B |
+| F05 | `dmrrx`/`t3rx` do not distinguish the failure classes | **PARTLY CONFIRMED**: per-check hardware failures, queue overflow and software CRC were already distinct (patch 0011, 0009); semantic rejection, complete PDU and unsupported burst type were not | §C table | added `t3rx.pdu_rejected`, `pdu_mbc_done`, `dmrrx.usbd/dt_reserved/rc` |
+
+A related defect of the same class as F01 was found while testing F04 (**site 9**): an MBC whose last block passed
+its CRC but whose channel definition does not parse (LB/opcode mismatch, CdefType ≠ 0) counted as `crc_bad`.
+Confirmed by `test_csbk_categories` (FAIL on both earlier engines, `…-engine-c831a500.txt`), fixed in 0013.
+
+## B. F04: MBC conformance
+
+ETSI TS 102 361-1 §7.4 / §7.4.1 (as cited in the brief): an MBC is a header, zero or more intermediate blocks and a
+last block (LB = 1); the header carries its own CRC (mask 0xAAAA); the last block's CRC covers the continuation
+blocks, unmasked. The project spec (`docs/spec/dmr-trunking.md` §3) states the same rule.
+
+| Rule | Engine (0013) | Test | Verdict |
+|---|---|---|---|
+| Header CRC, mask 0xAAAA | `t3_crc_ok(d, T3_CRC_MASK_MBC_HDR)` | `a whole MBC`, `a failed header` | conforms |
+| Header opens a per-slot reassembly | `ms->mbc[si]` per slot | `slots interleaved` (TS1 header, TS2 CSBK, TS1 last block) | conforms |
+| Last block CRC unmasked over the continuation | checked alone, mask 0: equals the rule **only** when there is one continuation | `a whole MBC` | conforms for two blocks |
+| Intermediate blocks | not supported (except FID 0x08 grant: `t3_fid08_pd_cdef_parse` checks both continuations as a whole) | `a three-block standard MBC is not taken`: `crc_bad +1`, `orphan +1`, nothing taken | **NOT_SUPPORTED**, rejected safely |
+| Missing continuation / timeout (`MBC_GAP_MS` 130 ms) | header closed; a late block is an orphan | `a header, its continuation late` | conforms |
+| Continuation with no header | dropped, `pdu_mbc_orphan` | `a continuation alone` | conforms |
+| Duplicate block | the first closes the reassembly; the repeat is an orphan | `a duplicate continuation` | conforms (no double delivery) |
+| Header failed | continuation is an orphan, never taken | `a failed header` | conforms |
+| Unsupported PDU (CdefType ≠ 0) | not taken; **was** `crc_bad`, now `pdu_rejected` | `an unsupported CdefType` | fixed (site 9) |
+| Incomplete message accepted | never: `crc_taken` 0 in every case, `done`/`learned` unchanged | all cases | conforms |
+
+An n-block MBC is not taken, and its intermediate block counts as a CRC failure (it is checked as if it were a last
+block). This is documented in the spec §6.2 and not changed: changing it means implementing general reassembly,
+which needs real captures of the standard multi-block layouts and is outside this phase. Independent sources agree
+on the two-block equivalence (§H). No CRC requirement was weakened.
+
+## C. F02/F05: counter semantics
+
+The four categories the brief names, on a profile B/C image (`t3m.diag` 7):
+
+| Category | Derivation |
+|---|---|
+| valid single CSBK bursts | `t3.csbk − t3rx.pdu_mbc_hdr` |
+| CRC-valid control headers (CSBK + MBC header) | `t3.csbk` (unchanged meaning) |
+| successfully parsed messages | `t3.csbk − t3rx.pdu_unknown` (a parsed CSBK for another system is still parsed) |
+| complete accepted PDUs | parsed single CSBKs + `t3rx.pdu_mbc_done` |
+
+The classes the brief asks for, and where each is counted:
+
+| Class | Counter | Layer | Since |
+|---|---|---|---|
+| CRC-16 failure (modem) | `dmrrx.err_crc16` | driver, per burst | 0011 |
+| Golay failure (modem) | `dmrrx.err_golay` | driver | 0011 |
+| other modem integrity failures | `dmrrx.err_crc8 err_qr err_cs err_rs err_block` | driver | 0011 |
+| unsupported burst type | `dmrrx.unusable`, split by `usbd dt_reserved rc` | driver | 0011 / **0013** |
+| software CRC failure | `t3rx.crc_bad` (before filters), `t3.crc_bad` (after) | radio core / engine | 0009 / upstream |
+| software validation failure (residual class) | `t3rx.res_*` | radio core | 0009 |
+| semantic rejection | `t3rx.pdu_rejected`, `pdu_unknown`, `pdu_mbc_orphan` | engine | **0013** |
+| queue overflow | `dmrrx.overflow` (driver ring), `call evq=` (call queue) | driver / call layer | 0011 / upstream |
+| complete valid PDU | `t3rx.pdu_mbc_done` + parsed single CSBKs | engine | **0013** |
+
+Patch 0011 audit (before adding counters): its `dmrrx.err_*` count the raw RX_TYPE_INFO bits b24–b30 per burst, any
+kind; `crc_bad` is `!crc_ok` (b26 or b29) of any kind; `unusable` is counted before every other filter. Nothing in
+0011 was double counted or mis-scoped; it lacked only the split of `unusable`. The new driver counters are tested
+with **simulated** RX_TYPE_INFO values (`hrc7000DmrTest` `test_rx_stats`): they test how the driver reads the
+register, not what the modem reports on air.
+
+Before and after 0013, per counter:
+
+| Counter | Before | After |
+|---|---|---|
+| `t3.crc_bad` | CRC failures + good non-UDT data headers (F01) + good MBCs that don't parse (site 9) | failed integrity checks only, plus the n-block intermediate block (documented) |
+| `t3.csbk` | CRC-valid CSBK + MBC header | the same (not redefined) |
+| `t3rx.pdu_*` | — | new (profiles B/C) |
+| `dmrrx.usbd dt_reserved rc` | — | new (profiles B/C); each also in `unusable` |
+| `t3m.diag` | 6 | 7 |
+
+## D. F03: USBD through the stack
+
+| Layer | Behavior | File |
+|---|---|---|
+| HAL | `DMR_BURST_USBD = 0xB` defined | `hal/hal_dmr_modem.h:40` |
+| HR_C7000 driver decode | data type 0xB → `HRC7000_KIND_NONE` (as are 0xC–0xF and the RC sync) | `hrc7000_dmr.c:107` |
+| driver delivery | KIND_NONE → `rx_unusable++`, no event | `hrc7000_dmr.c:808` |
+| event queue, glue, call layer, data hook | never reached on this modem | `dmr_call.c:1278` would take it |
+| diagnostics (0013) | `dmrrx.usbd` (data sync, type 11), `dt_reserved` (12–15), `rc` | driver, profiles B/C |
+
+Classification: USBD is a **standard type the driver does not support** (not malformed, not a hardware limitation
+shown by evidence). Whether the HR_C7000 decodes the USBD FEC at all is unknown: its programming guide calls data
+types 11–15 custom types on the transmit side. A non-zero `dmrrx.usbd` on air would say only that the modem
+framed such a burst. Reception of USBD stays NOT_SUPPORTED; nothing claims otherwise.
+
+## E. BPTC(196,96) and Golay(20,8) conformance
+
+The firmware's software decoders (`core/dmr/fec/dmrFec.c`, used by the tap's soft path and the reference harness)
+against bursts built by `tools/dmr-tscc-synth.py` (shares no code with the firmware), in
+`tests/tools/test_tscc_synth.py` (`AgainstFirmware`, `tscc_ref.c`). The live path does not change: the chip decodes
+the FEC on air; these tests check the software decoder and the standard's guarantees.
+
+| Class | Patterns | Required | Result |
+|---|---|---|---|
+| clean | 1 | payload, 0 corrected, CRC ok | pass |
+| every single error | 196 positions | corrected (R(3), outside the matrix: 0 corrected) | pass |
+| two errors in one row | 39 | corrected by the columns | pass |
+| 2×2 squares (beyond a product of d=3 codes) | 9 | never silently "corrected" to a wrong payload that passes the CRC | pass |
+| heavy random damage, 4–39 errors | 1,080 | a wrong payload never passes the CSBK CRC | pass (637 of 1,089 reported uncorrectable, 300 decoded back to the original) |
+| Golay(20,8): ≤ 3 errors | all 1,351 patterns (CC 1, CSBK) + 600 on three other CC/DT pairs | corrected | pass |
+| Golay: 4 errors | all 4,845 patterns | detected (d = 8) | pass, none miscorrected |
+| Golay: 5–20 errors | 640 | never read as the type sent | pass (423 detected, 217 read as another type) |
+| malformed: USBD / reserved data types | dt 11, 12, 15 | FEC-clean at this layer; refused by driver/engine | pass (refusal tested in `hrc7000DmrTest`) |
+| malformed: wrong mask, all-ones | 2 | CSBK CRC fails | pass |
+
+ETSI Annex B published example vectors were not available in the repository; the independent encoder is built from
+the standard's text (B.1.1, B.3.1) and its own self-checks (Golay minimum distance 8, CRC-16/GSM check value).
+
+## F. Patch 0013
+
+`firmware/patches/rx-only-sysmgr/0013-Tier-III-and-DMR-receive-count-integrity-failures-ap.patch`, 17 files. Guard:
+`tests/tools/test_patch_0013_guard.py` (allowed files; exactly two `crc_bad++` removed; every engine line added is
+a counter under `CONFIG_DMR_RX_STATS` or the standard check; no control flow added; nothing names the
+accept-invalid-CRC option, a TX call or a tune).
+
+### F.1 Corrections
+
+| # | Location | Original | Expected (contract) | Test failing before / passing after | Compatibility | Flash / RAM |
+|---|---|---|---|---|---|---|
+| 1 | `t3_ms.c:2385` `udt_rx` (F01) | any header `t3_udt_parse` refused → `crc_bad++` | `t3_ms.h`: "with a bad CRC"; 361-1 B.3.12 (mask 0xCCCC) | `test_data_header_crc`, `test_udt_header_cases` (4 FAIL on `2278f977`), `rxPathTest data_header_mask` | `t3.crc_bad` lower on channels with packet data; nothing accepted differently | +28 B / 0 (all profiles) |
+| 2 | `t3_ms.c:2482` cdef parse failure (site 9, F04) | `crc_bad++` | the same; the CRC passed | `test_csbk_categories` "an unsupported CdefType" (FAIL on `2278f977` and `c831a500`) | `t3.crc_bad` lower; not taken, as before | 0 B in A (one increment dropped, stats only in B/C) |
+
+### F.2 Diagnostic additions (profiles B/C only, `CONFIG_DMR_RX_STATS`)
+
+| Addition | Contract | Test | Compatibility |
+|---|---|---|---|
+| `t3rx.pdu_mbc_hdr unknown rejected mbc_done mbc_orphan` | §C | `t3MsTestRxStats` `test_csbk_categories`; `t3ViewTestMgrRx` | new keys; `t3m.diag` 7; old keys unchanged |
+| `dmrrx.usbd dt_reserved rc` | §D, 361-1 data types | `hrc7000DmrTestRxStats` (simulated register values); `dmrRxViewTest` (widest values fit one reply) | new keys after `overflow`; old order unchanged |
+
+Readers: `tools/dm32-lab.py` keeps the new keys and treats them as monotonic within an epoch
+(`test_burst_and_pdu_classes_are_kept`). No new key carries an address, payload, frequency or residual value.
+
+## G. Historical conclusions reevaluated
+
+The field numbers (29e §15.1, owner-reported, Phase 10.3 image): `crc` +1235 over 61.091 s, `t3.crc_bad` +1203 over
+63.932 s, `C` +1180, `D` +76, `t3.csbk` 0, `ov` 0.
+
+| Statement | Kind | Status after this phase |
+|---|---|---|
+| Not one CSBK or MBC header passed the software CRC in ~64 s (`t3.csbk` 0) | fact (counter) | holds; F02 does not change it: `t3.csbk` counts CRC-valid bursts, so 0 means 0 passed |
+| No burst was lost in the driver queue (`ov` 0) | fact | holds |
+| The chip's flag failed at ~20/s, the software check at ~19/s | fact (rates) | holds; windows differ, compare rates only |
+| ≥ 98% of control bursts failed in the chip | inference | **withdrawn**: `crc` also counts idle, LC and voice failures (§4.3) |
+| ≥ 89% of control bursts failed in the software check | inference | holds as a lower bound; F01/site 9 can at most move ≤ 76 data-header events, and the field showed 0 good CSBKs anyway |
+| `C + D` is 62% of the theoretical 33.3 bursts/s | arithmetic | **not a success rate**: slots go to sync loss, retunes (the hunt retunes every 700 ms) and other types. Not used for any conclusion |
+| BER | — | not inferred: aggregate burst counters give no bit error rate |
+| The failure is before software (chip or signal) | inference | holds (R2, R8, corpus 32/32, FEC conformance) |
+| Software CRC, masks, parser or queue cause it | hypothesis | closed for standard input |
+
+## H. External references (clean room)
+
+Read 2026-12-05, prose only: issue pages, PR description pages, project documentation and README files. No source
+file, diff or commit was opened; no code was copied. GPL projects are cited for their published claims only.
+
+| Source | License | Claim | Used for |
+|---|---|---|---|
+| sdrtrunk issue 1787, PR 1796 | GPL (project) | a Capacity Max system in Advantage mode looked like it used RAS or non-standard CRC initial values; sdrtrunk added auto-detection of alternate CSBK CRC masks (in another PR, not read). PR 1796 itself is call-state handling (opcode 33), not CRC | hypothesis 2 (§8) gains weight; **not** a reason to change acceptance: the brief and this project forbid it |
+| GopherTrunk DMR MBC reference | Apache-2.0 | MBC = header + continuations, LB on the last; per-block BPTC; no off-air capture validates the last-block CRC convention; orphans discarded; 8-block and 1 s limits | agrees with §B; confirms the n-block rule is unverified in public tools too |
+| dmrgo `layer2` (pkg.go.dev) | MIT | documents MMDVMHost's behavior: continuation checked as an unmasked CRC over its own 80 bits; ETSI §7.4.0 puts one CRC in the last block; the two agree only for one continuation. USBD accepted by its builder; MMDVMHost discards it | independent agreement with §B and §D |
+| DSD-FME README | ISC notice | no claim on MBC, USBD or CRC | — |
+| dsd-neo README | GPL-3.0+ | decodes DMR Tier III and Capacity Max; no claim on MBC, USBD or CRC handling | — |
 
 ## 2. Recovered research, Phases 10.3–10.11
 
 The repository holds **no raw field logs**: `research/captures/` has only its README. Every field number below is an
-owner-reported table transcribed into a report (29e §15, 29j §2), not a log. The counters in the request match
-29e §15.1 exactly.
+owner-reported table transcribed into a report (29e §15, 29j §2), not a log.
 
 | # | Conclusion | Phase | Kind | Still holds? |
 |---|---|---|---|---|
-| R1 | Listen on Phase 10.3 hunts; `t3.csbk` 0, `t3.crc_bad` rising, `ov` 0, TX 0 | 10.5 (29e §15) | field reading, owner-reported | yes (no newer field reading) |
-| R2 | Software CRC (H1) and event queue (H6) not the cause | 10.5 (29e §16) | inference from counters | yes; strengthened by the 10.11 lab and by this phase's corpus (§6) |
-| R3 | The chip fails ≥ 98% of control bursts | 10.5 (29e §15.2) | inference | **corrected**: the `crc` counter also counts idle, LC and voice failures (§4.3). The engine's independent count gives ≥ 89% (lower bound); the conclusion "the CRC is already wrong when it reaches software" holds |
-| R4 | The firmware CSBK encoder/decoder agrees with an independent ETSI generator | 10.5e (`tscc_ref.c`, `test_tscc_synth.py`) | host test | yes (re-run, §9) |
-| R5 | SDRTrunk's 98.32% "PASSED" is not a strict CRC measure (1-bit repair, repeated residual) | 10.6 (29f §4) | source-documented behavior, clean-room summary | yes |
-| R6 | HR_C7000 RX configuration reviewed; no gross misconfiguration found; RX RAM octet order assumed air order | 10.8 (29h) | source review | yes for configuration; the octet order is now indirectly supported by R8 |
-| R7 | H2c/H2d/H2e (center offset, deviation, DC filtering) open; H4 (non-standard or keyed CRC) open, demoted | 10.8 (29h §14) | hypotheses | open; re-ranked §8 |
-| R8 | With the generator corrected by +3911 Hz the same radio decoded 502–503 CSBK with 0–1 CRC errors, HUNT → CAMPED | 10.11 (29j §2) | lab reading, owner-reported, synthetic ETSI TSCC | yes. This is the strongest piece of evidence of the program |
+| R1 | Listen on Phase 10.3 hunts; `t3.csbk` 0, `t3.crc_bad` rising, `ov` 0, TX 0 | 10.5 (29e §15) | field reading, owner-reported | yes |
+| R2 | Software CRC (H1) and event queue (H6) not the cause | 10.5 (29e §16) | inference from counters | yes; strengthened by the 10.11 lab and this phase's corpus |
+| R3 | The chip fails ≥ 98% of control bursts | 10.5 (29e §15.2) | inference | **corrected** (§G) |
+| R4 | The firmware CSBK encoder/decoder agrees with an independent ETSI generator | 10.5e | host test | yes, extended by §E |
+| R5 | SDRTrunk's 98.32% "PASSED" is not a strict CRC measure | 10.6 (29f §4) | clean-room summary | yes |
+| R6 | HR_C7000 RX configuration reviewed; RX RAM octet order assumed air order | 10.8 (29h) | source review | yes; octet order indirectly supported by R8 |
+| R7 | Center offset, deviation, DC filtering open; non-standard CRC open, demoted | 10.8 (29h §14) | hypotheses | open; re-ranked §8 |
+| R8 | Generator corrected by +3911 Hz: 502–503 CSBK, 0–1 CRC errors, HUNT → CAMPED | 10.11 (29j §2) | lab reading, synthetic ETSI TSCC | yes. The strongest evidence of the program |
 | R9 | At the generator's nominal frequency: 0 ticks, no sync | 10.11 | lab reading | yes |
-| R10 | The 10.9 SDR saw the same generator 3911 Hz low, so the generator is the prime suspect (29j H1) | 10.11 | hypothesis | yes; not yet measured with a counter |
+| R10 | The generator, 3911 Hz low, is the prime suspect of the lab offset | 10.11 | hypothesis | yes |
 
 ## 3. Receive pipeline
 
@@ -53,236 +225,198 @@ owner-reported table transcribed into a report (29e §15, 29j §2), not a log. T
                                                     │ RX_TYPE_INFO 0x390 (dt, cc, sync, error bits b24-b30)
                                                     │ RX RAM 0x4B0 (12 octets, copied as is)
    ── system interrupt (PIC 29) ───────────────────┼─────────────────────────────────────────────────────────
- hrc7000_dmr.c rx_burst:789  decode:84  [L4 verdict: crc_ok = !(b26|b29)]  rx_crc_err++ :845
-        │ filters: TX without listen :804, unusable :808, lock_ts :828 (off under Tier III)
-        ▼ ev_alloc :847 (ring 24, 23 usable; full → ev_overflow++ :182, burst lost)  rx_csbk++ :914 / rx_data++ :920
-        ▼ soft_stage :774 (196 soft values if a combiner is held and the flag failed)
-   ── dmr task (FreeRTOS, prio MAX-2) ──────────────────────────────────────────────────────────────────────
- hrc7000_dmr_pop :1133 → dmrSoftCombTake (dmrSoftComb.c:110; may replace octets, never crc_ok)
-        ▼ dmr_call.c on_event :478 → call queue 8 (full → evq_drops++ :509)
-   ── radio task ──────────────────────────────────────────────────────────────────────────────────────────
- dmr_call.c rx_burst :1141: transmitting → rx_in_tx; other CC → rx_cc_dropped; then the Tier III tap :1168
-        ▼ radio_sm.c t3_tap :3703 → t3_rx_diag :3614 (counts before the engine's filters; recomputes the CRC)
-        ▼ t3_ms_rx (t3_ms.c:2406) [L6/L7]: settle 60 ms, data type, CC, C_AHOY slot → UDT (data header)
-        │        → MBC continuation (header within 130 ms) → software CRC :2459 (crc_ok is NOT passed in)
-        ▼ t3_csbk_parse → vendor FID (other_fid) / unknown opcode (ignored) / deliver → on_tscc
-        ▼ C_ALOHA, authorized syscode → confirm() :1716 → CAMPED; T_Nosig 5 s → enter_hunt :265 → HUNT
+ hrc7000_dmr.c rx_burst  decode:84  [crc_ok = !(b26|b29)]  rx_crc_err++
+        │ filters: TX without listen, unusable (dt > 0xA, RC: 0013 splits it), lock_ts (off under Tier III)
+        ▼ ev_alloc (ring 24, 23 usable; full → ev_overflow++, burst lost)  rx_csbk++ / rx_data++
+        ▼ soft_stage (196 soft values if a combiner is held and the flag failed)
+   ── dmr task ─────────────────────────────────────────────────────────────────────────────────────────────
+ hrc7000_dmr_pop → dmrSoftCombTake (may replace octets, never crc_ok)
+        ▼ dmr_call.c on_event → call queue 8 (full → evq_drops++)
+   ── radio task ───────────────────────────────────────────────────────────────────────────────────────────
+ dmr_call.c rx_burst: transmitting → rx_in_tx; other CC → rx_cc_dropped; then the Tier III tap
+        ▼ radio_sm.c t3_tap → t3_rx_diag (counts before the engine's filters; recomputes the CRC)
+        ▼ t3_ms_rx: settle 60 ms, data type, CC, C_AHOY slot → UDT (data header)
+        │        → MBC continuation (header within 130 ms) → software CRC (crc_ok is NOT passed in)
+        ▼ t3_csbk_parse → vendor FID / unknown opcode (ignored; pdu_unknown) / deliver → on_tscc
+        ▼ C_ALOHA, authorized syscode → confirm() → CAMPED; T_Nosig 5 s → enter_hunt → HUNT
 ```
-
-| Boundary | Representation | Owner | Context |
-|---|---|---|---|
-| chip → driver | `RX_TYPE_INFO` word + 12 octets of RX RAM | chip registers | system interrupt |
-| driver → glue | `hrc7000_dmr_evslot_t` {event, `dmr_burst_t`, soft tag} in the driver's ring | static `eng` | interrupt produces, dmr task consumes |
-| glue → call layer | `dmr_burst_t` copy on the dmr task's stack | dmr task | dmr task |
-| call layer → tap | `evq_item_t` (whole burst copied) | `dmr_call` | dmr task produces, radio task consumes |
-| tap → engine | kind, cc, slot, 12 octets (no chip verdict) | radio task | radio task |
-
-Where each function happens:
 
 | Function | Where |
 |---|---|
-| Sync, burst classification (data type), slot type Golay, BPTC, CRC-16 / Golay error bits | HR_C7000 (hardware) |
-| Color-code filter | the chip (`LOCAL_CC`, `modem_cc_filter`) and again the call layer and the engine (`cc_ok`) |
+| Sync, data type, slot type Golay, BPTC, CRC-16 / Golay error bits | HR_C7000 (hardware) |
+| Color-code filter | the chip (`LOCAL_CC`) and again the call layer and the engine |
 | CRC acceptance | software only, the engine (`t3_crc_ok`); the chip flag is diagnostic for Tier III |
 | Soft combining | dmr task; changes octets, never the verdict |
-| Message filtering (FID, opcode, syscode) | engine (`t3_csbk_parse`, `on_tscc`, `authorized`) |
+| Message filtering (FID, opcode, syscode) | engine |
 | State | engine (`confirm`, `enter_hunt`, `t3_ms_poll`) |
 
 ## 4. Counter semantics and rejection paths
 
 ### 4.1 Counters
 
-| Shown as | Increment (file:line) | Scope / condition | Same failed CSBK? |
-|---|---|---|---|
-| `dmrrx.bursts` | hrc7000_dmr.c:796 | every deframe, before every filter (`CONFIG_DMR_RX_STATS`, profile B/C) | yes |
-| `dmrrx.err_*` | :797-799 | raw error bits, any kind | yes (b26 and/or b29) |
-| `diag` `u` / `dmrrx.unusable` | :809 | sync type ≠ 2 or dt > 0xA | no |
-| **`diag` `crc`** / `dmrrx.crc_bad` | :845 | `!crc_ok` for **any** kind: voice B–F (QR), LC (RS/Golay), idle (Golay), data (block/Golay), PI/CSBK/MBC/data header (CRC-16/Golay); counted before the queue | yes |
-| **`diag` `C`** / `dmrrx.csbk` | :914 | CSBK, MBC header **and continuation**, good or bad, after the queue | yes, unless the queue overflowed |
-| `diag` `D` / `dmrrx.data` | :920 | PI header, data header, rate 1/2, 3/4, 1 data | no |
-| `diag` `ov` | :182 | driver ring full | the burst is lost after `crc` counted |
-| `soft t/c/x/s` | dmrSoftComb.c:121/137/145/117,125 | combiner input / combined / payload changed / stale | `t` yes |
-| `call evq=` | dmr_call.c:509 | call queue full | lost after the chip counters |
-| `rx_in_tx`, `rx_cc_dropped` | dmr_call.c:1144, 1159 | transmitting; other CC | dropped before the tap |
-| `t3.ticks`, `t3rx.ticks` (same value) | dmr_call.c:492 | **cumulative slot ticks since `dmr_call_init`**, not reset by an engine start | n/a |
-| `t3rx.bursts/csbk/…` | radio_sm.c:3617–3639 | at the tap, before the settle filter, reset at engine start (patch 0009, not on the installed image) | yes |
-| `t3rx.chip_ok/chip_bad` | :3651/:3653 | the chip flag for CSBK, MBC header, data header | yes |
-| `t3rx.crc_ok/crc_bad` | :3656/:3664 | the software check with the data type's mask | yes |
-| `t3rx.res_*`, `res_same`, `rep_bad` | :3667, :3668, :3679 | one residual class per failure; repeat flags | yes, exactly one class |
-| **`t3.crc_bad`** | t3_ms.c, 9 sites (§4.2) | after settle, CC and slot filters | yes, site 8 |
-| `t3.csbk` | t3_ms.c:2477 | good CSBK **or good MBC header** | no |
-| `t3.crc_taken` | t3_ms.c:2464 | failed but taken (Accept invalid CRC); off in every lab image | only with the option |
+| Shown as | Scope / condition | Same failed CSBK? |
+|---|---|---|
+| `dmrrx.bursts` | every deframe, before every filter (profiles B/C) | yes |
+| `dmrrx.err_*` | raw error bits, any kind | yes (b26 and/or b29) |
+| `diag` `u` / `dmrrx.unusable` (+ `usbd dt_reserved rc`) | sync type ≠ 2 or dt > 0xA | no |
+| **`diag` `crc`** / `dmrrx.crc_bad` | `!crc_ok` for **any** kind, counted before the queue | yes |
+| **`diag` `C`** / `dmrrx.csbk` | CSBK, MBC header **and continuation**, good or bad, after the queue | yes, unless the queue overflowed |
+| `diag` `D` / `dmrrx.data` | PI header, data header, rate 1/2, 3/4, 1 data | no |
+| `diag` `ov` / `dmrrx.overflow` | driver ring full | the burst is lost after `crc` counted |
+| `call evq=` | call queue full | lost after the chip counters |
+| `t3.ticks`, `t3rx.ticks` (same value) | cumulative slot ticks since `dmr_call_init`, not reset by an engine start | n/a |
+| `t3rx.bursts/csbk/…`, `chip_*`, `crc_*`, `res_*` | at the tap, before the settle filter, reset at engine start | yes |
+| `t3rx.pdu_*` (0013) | engine, after its filters | no (good CRC only) |
+| **`t3.crc_bad`** | engine, after settle, CC and slot filters | yes, site 8 |
+| `t3.csbk` | good CSBK **or good MBC header** | no |
+| `t3.crc_taken` | failed but taken (Accept invalid CRC); off in every lab image | only with the option |
 
-### 4.2 The nine `t3.crc_bad` sites
+### 4.2 The `t3.crc_bad` sites (0013 line numbers)
 
 | Site | Line | Unit | Meaning |
 |---|---|---|---|
 | 1–5 | 1267, 2272, 2296, 2333, 2348 | one per UDT message | the UDT's block CRC failed |
-| 6 | 2385 | per data header | before 0013: any header `t3_udt_parse` refused, **including good non-UDT headers** (F1). After 0013: only a failed CRC (mask 0xCCCC) |
-| 7 | 2450 | per FID 0x08 PD grant | combined check over two continuations failed, or one missing |
-| 8 | 2461 | per burst | **a failed CSBK, MBC header or single continuation** |
-| 9 | 2471 | per MBC | continuation passed but `t3_cdef_parse` failed (a parse failure counted as CRC) |
+| 6 | 2388 | per data header | only a failed CRC (mask 0xCCCC); before 0013 any refused header (F01) |
+| 7 | 2459 | per FID 0x08 PD grant | the combined check over two continuations failed, or one is missing (a parse failure there is not separated; left as is) |
+| 8 | 2473 | per burst | a failed CSBK, MBC header or single continuation (an n-block intermediate block lands here) |
+| — | 2482 | per MBC | before 0013 a parse failure after a good CRC (site 9); now `pdu_rejected` |
 
-Site 9 is a second place where `crc_bad` holds a non-CRC failure. The corpus does not reach it (a good MBC whose
-channel definition does not parse); it is recorded, not fixed (§7).
+### 4.3 Questions the first brief names
 
-### 4.3 Questions the request names
+- **One failed CSBK increments several counters.** Yes: `crc`, `C`, `soft t`, and on profiles B/C `dmrrx.bursts`,
+  `dmrrx.err_crc16`, `t3rx.csbk/chip_bad/crc_bad` and one `res_*`, then `t3.crc_bad`.
+- **Double counting within one counter.** None found. Not confirmed: whether the chip can raise `SYS_DEFRAME` twice
+  for one burst.
+- **Hardware or software CRC.** Both, independently. The engine never reads the chip's flag.
+- **Denominators differ.** `crc` counts every kind; `C` counts continuations; `t3.csbk` counts MBC headers.
+- **Correction to 29e §15.2.** `crc` − `D` is not a lower bound on control failures. The engine's own count gives
+  ≥ 1127 control failures in the software check over 63.9 s (at most 76 data-header events), ≥ 89% of `C` after
+  rate normalization.
 
-- **One failed CSBK increments several counters.** Yes: `crc`, `C`, `soft t`, and on profile B/C `dmrrx.bursts`,
-  `dmrrx.err_crc16`, `t3rx.csbk/chip_bad/crc_bad` and one `res_*`, then `t3.crc_bad`. Exceptions: driver overflow
-  (`crc` only), call-queue overflow, transmit or other CC (chip counters only), settle window (`t3rx` but not `t3`).
-- **Double counting within one counter.** None found in the code. Not confirmed: whether the chip can raise
-  `SYS_DEFRAME` twice for one burst (the corpus `duplicates` scenario shows the engine counts a repeated burst twice,
-  as the spec says).
-- **Hardware or software CRC.** Both, independently. `crc` is the chip's flag. `t3.crc_bad` and `t3rx.crc_bad` are
-  the software check on the chip's octets; the engine never reads the flag. Both depend on the chip's FEC.
-- **Denominators differ.** `crc` counts every kind; `C` counts continuations; `t3.csbk` counts MBC headers;
-  `t3.crc_bad` mixes per-burst, per-UDT and (before 0013) non-CRC events.
-- **Correction to 29e §15.2.** 29e took `crc` as covering CSBK, MBC, data header and PI only, and concluded
-  "≥ 1159 of 1180 control bursts failed in the chip". Since `crc` also counts idle, LC and voice failures, `crc` − `D`
-  is not a lower bound on control failures. The engine's own count is: `t3.crc_bad` 1203 over 63.9 s, of which at
-  most 76 can be data-header events (F1 included), so ≥ 1127 control failures in the software check. Against `C`
-  (1180 over 61.1 s, continuations included) that is ≥ 89% after rate normalization (17.6/s of 19.3/s). The chip's
-  own verdict on control bursts alone was not counted on the installed image (`t3rx.chip_bad` needs patch 0009).
-- **BER.** Not inferred. Aggregate counters give burst failure rates, not bit error rates.
+## 5. Standards traceability
 
-## 5. Standards and interoperability
-
-Sources: ETSI TS 102 361-1, -2, -4 (public), the CRC catalogue's CRC-16/GSM, and this project's own encoders. No GPL
-code, other firmware or disassembly was read (clean room).
+Sources: ETSI TS 102 361-1, -3, -4 (public), the CRC catalogue's CRC-16/GSM, and this project's own encoders.
 
 | Item | Standard | Firmware | Verified by |
 |---|---|---|---|
-| Burst structure 264 bits: 98 info, 10 slot type, 48 sync, 10 slot type, 98 info | 361-1 §4.2, §9.1 | the chip | corpus reference receiver; lab R8 |
-| BS data sync 0xDFF57D75DF5D; every sync symbol ±3 | 361-1 Table 9.2 | the chip | corpus known answers |
-| Slot type: CC(4) + DT(4), Golay(20,8), dmin 8 | 361-1 §9.3.3, B.3.1 | the chip, decoded fields in `RX_TYPE_INFO` | corpus known answer (dmin 8), `fec_*`, `slot_type_*` |
-| BPTC(196,96), interleave, row/column Hamming | 361-1 B.1.1 | the chip | corpus (`dmr-4fsk-analyze.py` decoder), 10.5e |
-| Bit and octet order of the 12 octets | 361-1 §9.1, MSB first | copied as is from RX RAM | lab R8; corpus `iface_*` proves a reversal, swap or shift would fail every CRC |
-| CRC-CCITT, inverted, then XOR mask: CSBK 0xA5A5, MBC header 0xAAAA, data header 0xCCCC | 361-1 B.3.12, Table B.21 | `dmr_crc_ccitt` + `t3_crc_ok` | CRC-16/GSM check 0xCE3C; corpus `crc_*`; `tscc_ref.c` |
-| MBC last block CRC: no mask, over the continuation | 361-1 B.3.12 (as read) | `cont ? 0` | **not verified against the standard text in this phase**; no field effect (headers fail first) |
-| Timeslots 1 and 2 | 361-1 §5 | both slots on the TSCC (`both_slots`) | corpus `valid_aloha_ts2`, `valid_both_slots` |
-| Color code | 361-1 §9.3.3 | chip `LOCAL_CC` + core + engine | corpus `other_cc` |
-| C_ALOHA (CSBKO 25), syscode, versions | 361-4 §7.1.1 | `t3_csbk_parse`, `on_tscc` | corpus `valid_versions`, `foreign_system` |
-| Unknown standard opcode | 361-4 | ignored after a good CRC | corpus `unknown_opcode` |
-| Manufacturer FID (≠ 0) CSBK | 361-1 §9.3.13 | not parsed; two in a row name `other_fid` | corpus `vendor_fid`, `vendor_between_alohas` |
-| Data header (DPF 2, unconfirmed) on the control channel | 361-1 §9.3.6, 361-3 | ignored; counted only if its CRC fails (0013) | corpus `data_header_mask`; `t3MsTest` |
-| Vendor-proprietary CRC or access-controlled (RAS-like) messages | outside the standard | **not supported, by design**: rejected as CRC failures | corpus `crc_keyed_xor`: rejected at L4/L6, never camps |
-| Integrity: Accept invalid CRC | per channel, default off | off; the harness checks `crc_taken == 0` in every scenario | `rxPathTest` |
+| Burst 264 bits: 98 info, 10 slot type, 48 sync, 10 slot type, 98 info | 361-1 §4.2, §9.1 | the chip | corpus reference receiver; lab R8 |
+| BS data sync 0xDFF57D75DF5D | 361-1 Table 9.2 | the chip | corpus known answers |
+| Slot type: CC(4) + DT(4), Golay(20,8), dmin 8 | 361-1 §9.3.3, B.3.1 | the chip | §E (≤ 3 corrected, 4 detected) |
+| BPTC(196,96), interleave, row/column Hamming | 361-1 B.1.1 | the chip; software decoder `dmrFec.c` | §E; corpus |
+| Data types incl. USBD (11) and reserved (12–15) | 361-1 Table 6.12, §8.2.3, §9.3.6 | driver: KIND_NONE, counted by class (0013) | `hrc7000DmrTest` (simulated) |
+| Bit and octet order of the 12 octets | 361-1 §9.1, MSB first | copied as is from RX RAM | lab R8; corpus `iface_*` |
+| CRC-CCITT, inverted, XOR mask: CSBK 0xA5A5, MBC header 0xAAAA, data header 0xCCCC | 361-1 B.3.12 | `t3_crc_ok` | CRC-16/GSM 0xCE3C; corpus `crc_*`; `tscc_ref.c` |
+| MBC: header, intermediate blocks, last block CRC over the continuation | 361-1 §7.4, §7.4.1 | two blocks; FID 0x08 three-block grant | §B |
+| UDT header: DPF 0, SAP 0, UDTHD/UDTHU/DGNAHD | 361-4 (UDT) | `t3_udt_parse` | `test_udt_header_cases` |
+| Timeslots, color code | 361-1 §5, §9.3.3 | both slots; chip + core + engine | corpus |
+| C_ALOHA, syscode, versions; unknown opcodes; manufacturer FIDs | 361-4 §7.1.1; 361-1 §9.3.13 | `t3_csbk_parse`, `on_tscc` | corpus; `test_csbk_categories` |
+| Vendor-proprietary CRC or access-controlled (RAS-like) messages | outside the standard | **NOT_SUPPORTED by design**: rejected as CRC failures | corpus `crc_keyed_xor` |
+| Accept invalid CRC | per channel, default off | off; `crc_taken == 0` in every scenario | `rxPathTest`, `t3MsTest` |
 
 No CRC, RAS or authentication bypass was added or tested as a path to acceptance.
 
-## 6. Corpus and failure isolation
+## 6. Synthetic corpus and failure isolation
 
 ### 6.1 Corpus
 
-`tools/dmr-rx-corpus.py` builds 32 scenarios with the expected result at every layer: L1 sync, L2 slot type, L3
-BPTC, L4 chip CRC (its own reference receiver), L5 the driver event, L6 the software CRC, L7 the engine (from the
-written rules in `docs/spec/dmr-trunking.md` §6, not from running the engine). Encoders: `dmr-tscc-synth.py`
-(independent of the firmware). Everything is SYNTHETIC, seed 12, deterministic. The committed copy is checked
-against the tool by `test_rx_corpus.py`.
+| Set | Tool / file | Content |
+|---|---|---|
+| receive corpus, 32 scenarios, 7 layers | `tools/dmr-rx-corpus.py` → `research/data/p1012-rx-corpus/` | valid, FEC, sync, CRC conventions, distortion, interface faults, messages, CC, timing |
+| FEC conformance | `tests/tools/test_tscc_synth.py` (generated at run time, seeds fixed) | §E |
+| UDT header cases | `t3MsTest` `test_udt_header_cases` | supported; DPF 2; opcode 0x3E; SAP 1; bad CRC |
+| PDU categories and MBC | `t3MsTest` `test_csbk_categories` | 12 cases, §B |
+| burst classes | `hrc7000DmrTest` `test_rx_stats` | USBD, dt 12, dt 15, RC sync, no sync type (simulated register values) |
 
-| Group | Scenarios | First failing layer (reference) | Engine (L7) expected and observed |
+Everything is SYNTHETIC, deterministic, with invented identities. Nothing was received on air.
+
+| Group | Scenarios | First failing layer (reference) | Engine expected and observed |
 |---|---|---|---|
 | valid | `valid_aloha_ts1/ts2/both_slots/versions` | none | camps, `crc_bad` 0 |
-| fec | `fec_correctable`, `slot_type_3_errors` | none (corrected) | camps |
-| fec | `fec_uncorrectable` | L3 BPTC | hunts, `crc_bad` > 0 |
-| fec | `slot_type_overload` | L2 (no event) | hunts, nothing counted |
+| fec | `fec_correctable`, `slot_type_3_errors` / `fec_uncorrectable` / `slot_type_overload` | none / L3 / L2 | camps / hunts / nothing counted |
 | sync | `sync_4_errors` / `sync_lost` | none / L1 | camps / nothing reaches software |
 | CRC convention | `crc_no_mask/not_inverted/swapped/mbc_mask/keyed_xor` | L4 | hunts; residual class as named |
-| distortion | `payload_scattered/systematic` | L3 | hunts, `crc_bad` ≥ 10, `crc_taken` 0 |
-| distortion | `field_signature_mix` (98 of 100 bursts distorted, 2 clean) | L3 for 98 | **camps**: one good Aloha is enough. The field's `t3.csbk` 0 means not a single burst in 61 s passed |
-| interface | `iface_bit_reversed/byte_swapped_pairs/shift_one_octet` | **L6** (chip OK, software fails) | hunts; `t3rx.chip_ok_crc_bad` > 0 |
-| interface | `iface_truncated` | L5 (`len` < 12) | `t3rx.short` > 0, engine untouched |
+| distortion | `payload_scattered/systematic`, `field_signature_mix` | L3 | hunts / camps on one good Aloha |
+| interface | `iface_bit_reversed/byte_swapped_pairs/shift_one_octet` / `iface_truncated` | L6 / L5 | hunts, `chip_ok_crc_bad` > 0 / `t3rx.short` > 0 |
 | messages | `unknown_opcode`, `vendor_fid`, `vendor_between_alohas`, `foreign_system`, `data_header_mask` | none | as §5 |
-| color code | `other_cc` | none (filtered) | never camps |
-| timing | `duplicates`, `intermittent`, `signal_loss`, `loss_and_return` | none | T_Nosig 5 s rules hold |
-
-The `interface` group matters for the field: a fault between the chip and software would show `chip_ok` with a
-software failure. The field showed the chip failing too (`crc`), which is the `distortion` signature, not the
-`interface` one.
+| color code, timing | `other_cc`, `duplicates`, `intermittent`, `signal_loss`, `loss_and_return` | none | rules hold |
 
 ### 6.2 Reproducible failures
 
-**F1 (confirmed, fixed by patch 0013).**
+| ID | Input | Expected | Actual before 0013 | Layer | Fixed by |
+|---|---|---|---|---|---|
+| F01 | `data_header_mask`: 20 good DPF 2 headers | `t3.crc_bad` 0 | 18 (`t3rx.crc_ok` 20) | L7 counter | 0013 #1 |
+| F01 | good header: DPF 2 / opcode 0x3E / SAP 1 | `crc_bad` +0 | +1 each | L7 counter | 0013 #1 |
+| site 9 | good MBC, CdefType ≠ 0 | `crc_bad` +0, not taken | +1, not taken | L7 counter | 0013 #2 |
 
-| | |
-|---|---|
-| Input | scenario `data_header_mask`: 20 data headers, DPF 2 (unconfirmed packet data), good CRC under 0xCCCC, TS1, CC 2 |
-| Expected | `t3.crc_bad` 0 (t3_ms.h: "CSBKs / MBC headers with a bad CRC"); state HUNT |
-| Actual | `t3.crc_bad` 18, while `t3rx.crc_ok` 20 (the other 2 reached the engine inside the hunt's 60 ms settle window) |
-| First failing layer | L7, counter only; nothing was accepted wrongly |
-| Source | t3_ms.c:2385 `udt_rx`: every header `t3_udt_parse` refuses counts, and it refuses good non-UDT headers |
-| Regression tests | `rxPathTest` `data_header_mask` (both builds); `t3MsTest` `test_data_header_crc` (fails without the fix: negative control run) |
-| Fix | patch 0013: `crc_bad += !t3_crc_ok(d, T3_CRC_MASK_DATA_HDR)` |
-| Field effect | at most the data headers among `D` = 76 of 1203 (≤ 6%) in 29e §15. **It does not explain the field failure** |
+All are counter defects: nothing was accepted wrongly before or after. The field failure is not reproduced on the
+host. What the host cannot model: the FD6818 and HR_C7000 analog path, the chip's sync threshold, the field
+transmitter.
 
-**Simulated versus hardware.** F1 is a host-reproduced software defect. No other scenario failed. The field failure
-is not reproduced on the host: every software layer accepts standard input and rejects corrupted input as the
-standard requires. What the host cannot model: the FD6818 and HR_C7000 analog path (deviation, offset, DC,
-multipath), the chip's sync threshold, and the field transmitter.
+## 7. Size and memory
 
-## 7. Patch 0013
+`tools/fw-variants.sh --repro` (csky-elf GCC 14.2.0, `build/fw-variants-p1012b`), against Phase 10.11
+(`build/fw-variants-p1011`):
 
-| | |
-|---|---|
-| Files | `core/dmr/trunk/t3_ms.c` (1 line), `t3_ms.h` (comment), `docs/spec/dmr-trunking.md` §6.2, `tests/host/t3MsTest.c` |
-| Behavior | the same bursts are accepted and rejected as before; only the count changes |
-| Integrity | the CRC check is unchanged; no option, mask or acceptance path changed; `test_patch_0013_guard.py` fails if the patch names `ACCEPT_BAD_CRC`, `crc_taken`, `rx_seen`, `unverified`, a TX call or a tune |
-| Not changed | site 9 (parse failure counted as CRC) and the `t3.ticks` scope: documented here, not reproduced as a defect against a written rule |
-| Status | IMPLEMENTED_NOT_TESTED (on hardware); host VERIFIED |
+| Profile | Flash 10.11 | Flash 10.12 (0013) | Δ | RAM 10.11 | RAM 10.12 | Δ | Warnings | `check-no-rf` | Stack | `.bin` repro |
+|---|---|---|---|---|---|---|---|---|---|---|
+| A `rx-only-sysmgr` | 454,472 | 454,500 | +28 B | 153,080 | 153,080 | 0 | 0 | PASS | every task fits (least free: idle, 120 B) | identical `5c4b4367…` |
+| B `rx-only-diag` | 449,700 | 450,092 | +392 B | 152,904 | 153,048 | +144 B | 0 | PASS | every task fits | identical `cc80a580…` |
+| C `rx-only-freqdiag` | 451,608 | 452,000 | +392 B | 152,960 | 153,104 | +144 B | 0 | PASS | every task fits | identical `a32273f6…` |
 
-## 8. Ranked root-cause hypotheses (none confirmed)
+Limits: flash 880 KB (A 50.44%, B 49.95%, C 50.16%), RAM 211,456 B (72.4% at most). The flashed `.bin` and the
+stripped ELF are identical between the two repro builds; the ELF and map differ by build path, as in 10.11. Profile A
+carries only the two counter corrections (+28 B: the `t3_crc_ok` call in `udt_rx`; site 9 is one dropped increment).
+Profiles B/C add the classes, behind the existing `CONFIG_DMR_RX_STATS`: +364 B code, +144 B RAM (five engine counters,
+the view's five, three driver and three HAL fields, alignment). No TX path, calibration, tuning or acceptance rule
+changed (`check-no-rf`, guard test). No image was installed; the installation kits are unchanged.
 
-Evidence that rules things out: R8 (the same radio, the same software path, an independent ETSI TSCC at the same
-level decodes 503 CSBK with 1 CRC error) and this phase's corpus (no software layer fails standard input).
+## 8. Ranked hypotheses for the field failure (none confirmed)
+
+Evidence that rules things out: R8 (the same radio and software path decode an independent ETSI TSCC with 1 CRC error
+in 503) and this phase's corpus and FEC conformance (no software layer fails standard input).
 
 | Rank | Hypothesis | For | Against | Test that decides |
 |---|---|---|---|---|
-| 1 | **Field signal off-center by about one symbol step** (transmitter or radio offset ~0.6–1.3 kHz, or deviation, 29h H2c/H2d): sync (all ±3) survives, inner symbols land wrong | sync and deframing work in the field while ~all CRCs fail; soft combining never helped; R8 shows the path works when centered; R9 shows a 3.9 kHz offset kills sync, so the field offset was smaller | no frequency measurement of the field transmitter | measure the TSCC carrier and deviation with a calibrated receiver (validation plan V1/V2, extended to the field transmitter, receive only) |
-| 2 | **Non-standard or access-controlled CRC on the field system** (29e H4, keyed or vendor mask) | a constant residual would pass SDRTrunk's repeat heuristic (R5) | the chip's own `crc` flag also fails, and a keyed CRC would not make the chip's BPTC fail; soft combining changed 202 payloads, which a pure CRC convention would not need | profile B `t3rx.res_same` / `res_*` on the field signal: one constant class means a convention; `res_other` scattered means distortion. Supported? **No**: such a system would stay NOT_SUPPORTED |
-| 3 | Multipath, simulcast or adjacent-channel interference at the field site | field-only; −41 dBm is strong, so noise alone is unlikely | none | a second receiver at the same spot; spectrum view |
-| 4 | DC content of real payloads with an AF high-pass (29h H2e) | real Capacity Max traffic is not the generator's C_ALOHA stream | R8's generator stream decoded, so a DC effect would have to come from content the generator did not send | profile C `freq_diag` center versus time on the field signal |
-| 5 | Chip-to-software interface fault | — | R8 and the `interface` corpus group: such a fault would show chip OK / software fail, while the field shows the chip failing | `t3rx.chip_ok_crc_bad` on profile B |
-| 6 | Software CRC, masks, parser, queue, state machine | — | R2, R4, R8, this corpus (32/32), F1 too small | closed for standard input |
+| 1 | **Field signal off-center by about one symbol step** (offset ~0.6–1.3 kHz, or deviation) | sync survives while ~all CRCs fail; R8 works when centered; R9 shows 3.9 kHz kills sync | no frequency measurement of the field transmitter | measure the TSCC carrier and deviation with a calibrated receiver (receive only) |
+| 2 | **Non-standard or access-controlled CRC on the field system** (RAS, alternate CRC initial value) | sdrtrunk 1787 reports exactly this on a Capacity Max system in Advantage mode (§H); a constant residual passes SDRTrunk's repeat heuristic (R5) | soft combining changed 202 payloads in 61 s, which a pure CRC convention would not need; the chip's BPTC/Golay bits are not separated on the 10.3 image | profile B `t3rx.res_same` / `res_*` and `dmrrx.err_golay` against `err_crc16` on the field signal. Even if confirmed: **NOT_SUPPORTED**, no bypass |
+| 3 | Multipath, simulcast or adjacent-channel interference | field only | −41 dBm is strong | a second receiver at the same spot |
+| 4 | DC content of real payloads with an AF high-pass | real traffic differs from the generator's | R8 decoded | profile C `freq_diag` on the field signal |
+| 5 | Chip-to-software interface fault | — | R8; the field shows the chip failing too | `t3rx.chip_ok_crc_bad` |
+| 6 | Software CRC, masks, parser, queue, state machine, FEC decoders | — | R2, R4, R8, corpus 32/32, §E; F01/site 9 too small and counter-only | closed for standard input |
 
 ## 9. Regression
 
-See §9.1 for the run of this phase (filled from `build/p1012-reg-*.log`).
+Run in progress at this commit (`build/p1012b-reg-*.log`); the results follow in the next commit.
 
-## 10. Flash and RAM
+## 10. Diagnostic schema
 
-`tools/fw-variants.sh --repro` (csky-elf GCC 14.2.0, `build/fw-variants-p1012`), against Phase 10.11
-(`build/fw-variants-p1011`):
-
-| Profile | Flash 10.11 | Flash 10.12 | Δ | RAM | Warnings | `check-no-rf` | Stack | Binary repro |
-|---|---|---|---|---|---|---|---|---|
-| A `rx-only-sysmgr` | 454,472 | 454,500 | +28 B | 153,080 (unchanged) | 0 | PASS | every task fits | identical (`9e9c3bd1…`) |
-| B `rx-only-diag` | 449,700 | 449,728 | +28 B | 152,904 (unchanged) | 0 | PASS | every task fits | identical (`351e5c40…`) |
-| C `rx-only-freqdiag` | 451,608 | 451,636 | +28 B | 152,960 (unchanged) | 0 | PASS | every task fits | identical (`66fd3fe9…`) |
-
-The ELF and map files differ between the two repro builds as they did in 10.11 (build paths); the flashed `.bin`
-and the stripped ELF are identical. The 28 bytes are the call to `t3_crc_ok` in `udt_rx`. No CONFIG switch: it is a
-correction of a counter against its own definition, like patch 0006, not a feature. No image was installed and the
-existing installation kits are unchanged.
+The overlay's keys are versioned by `t3m.diag` (5: 0011, 6: 0012, 7: 0013); `view` stays upstream's. A reader keys
+its parsing on `t3m.diag`, treats a missing section as "not built", never as zero, and records availability
+(`dm32-lab.py collect`). Version 7 adds keys only; no key changed meaning (F02 was handled by new keys, not by
+redefining `t3.csbk`). Privacy: counts, states, flags and dBm only. No raw frame, address, identity, syscode, residual
+value or authentication material is exposed; the lab collector also filters such keys if a debug tool serves them.
 
 ## 11. HOST_VERIFIED and HARDWARE_NOT_VERIFIED
 
 | HOST_VERIFIED | HARDWARE_NOT_VERIFIED |
 |---|---|
 | receive path and counter audit (source) | any claim about the field signal |
-| corpus known answers and layer results | the chip's sync threshold and its b24–b30 semantics on every kind |
-| 32/32 scenarios through the radio core and engine, TX on and off | patch 0013 on the radio |
-| F1 reproduced, fixed, negative control | profiles A/B/C with 0013 on the radio |
-| no TX: `sim.air_count` and `hw.tx_calls` unchanged; `crc_taken` 0 in every scenario | whether the chip can deframe one burst twice |
-| builds A/B/C reproducible, `check-no-rf` | the MBC last-block CRC convention against the standard text |
+| F01, site 9 reproduced, fixed, negative controls on two earlier engines | patch 0013 on the radio; profiles A/B/C with 0013 |
+| four counter categories and MBC rules (`t3MsTestRxStats`) | the chip's sync threshold and its b24–b30 semantics per kind |
+| driver class counters with **simulated** RX_TYPE_INFO | whether the HR_C7000 frames or FEC-decodes USBD on air |
+| BPTC/Golay conformance of the software decoder | the chip's own BPTC behavior on uncorrectable bursts |
+| 32/32 corpus scenarios, TX on and off; no TX in any test | whether the chip can deframe one burst twice |
+| builds A/B/C reproducible, `check-no-rf` | standard n-block MBC layouts on a real system |
 
 ## 12. GO / NO-GO
 
 | Decision | Verdict |
 |---|---|
-| Merge patch 0013 into the overlay queue | **GO** (host verified, counter only) |
+| Merge patch 0013 into the overlay queue | **GO** (host verified; counters and diagnostics only) |
 | Install any new image (A/B/C with 0013) | **NO-GO** in this phase: no reviewed kit; the 10.9 kit stays PROPOSED and untouched |
-| Future hardware validation, receive only, calibrated lab (validation plan V1/V2) | **GO to plan**, with the preconditions of `docs/hardware-validation-freqdiag.md` §0 and a separate approval |
-| Field measurement of the TSCC carrier and deviation (receive only, calibrated receiver, no radio change) | **GO to plan** as the first test of hypothesis 1 |
+| Future isolated lab validation, receive only, calibrated (validation plan V1/V2, profile B or C with 0013) | **GO to plan**, with the preconditions of `docs/hardware-validation-freqdiag.md` §0 and a separate approval |
+| Field measurement of the TSCC carrier and deviation (receive only, no radio change) | **GO to plan** as the first test of hypothesis 1 |
+| General n-block MBC support | **NO-GO** until real captures of standard layouts exist |
+| USBD reception on the HR_C7000 | **NO-GO** (unsupported; no evidence) |
 | Claiming the field CRC failure is resolved | **NO-GO**: not reproduced, not fixed |
-| AFC, Pluto changes, TX, live-network testing | **NO-GO** (frozen) |
+| CRC/RAS/authentication bypass, AFC, Pluto changes, TX, live-network testing | **NO-GO** |

@@ -311,9 +311,9 @@ ALLOW = [re.compile(p) for p in (
 MONOTONIC = re.compile(
     r"^(t3\.(csbk|crc_bad|ticks|grants|hunts)|"
     r"t3rx\.(bursts|slot1|slot2|csbk|mbc_hdr|mbc_cont|data_hdr|blocks|short|chip_ok|chip_bad|crc_ok|crc_bad|"
-    r"chip_ok_crc_bad|chip_bad_crc_ok|res_[a-z_]+|rep_bad|rssi_n)|"
+    r"chip_ok_crc_bad|chip_bad_crc_ok|res_[a-z_]+|rep_bad|rssi_n|pdu_[a-z_]+)|"
     r"dmrrx\.(ticks|bursts|acquired|lost|stale|restarts|late_entry|abnormal|voice|lc_header|terminator|csbk|data|"
-    r"idle|unusable|crc_bad|err_[a-z0-9]+|overflow)|"
+    r"idle|unusable|crc_bad|err_[a-z0-9]+|overflow|usbd|dt_reserved|rc)|"
     r"freqdiag\.(samples|invalid_samples|rate_limited)|"
     r"t3m\.(listens|busy|loaded|unusable|no_id|starts|started|refused|stops|hunts|sent|scan_ended|reloads))$")
 DMRRX_ERRS = ("err_crc8", "err_golay", "err_qr", "err_cs", "err_crc16", "err_rs", "err_block")

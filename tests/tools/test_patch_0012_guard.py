@@ -99,7 +99,8 @@ class Guard(unittest.TestCase):
 
 	def test_queue(self):
 		names = sorted(os.path.basename(p) for p in glob.glob(os.path.join(QUEUE, "*.patch")))
-		self.assertEqual([n[:4] for n in names], [f"{i:04d}" for i in range(1, 13)])
+		# 0012 sits after 0001..0011; later patches (0013 on) may follow it
+		self.assertEqual([n[:4] for n in names][:12], [f"{i:04d}" for i in range(1, 13)])
 
 
 if __name__ == "__main__":

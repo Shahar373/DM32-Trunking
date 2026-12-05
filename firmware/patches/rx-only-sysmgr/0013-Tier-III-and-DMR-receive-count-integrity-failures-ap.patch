@@ -1,0 +1,787 @@
+From 9f02e67b2c76ef3774615af333a47213974ca1e1 Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Sat, 5 Dec 2026 19:00:00 +0000
+Subject: [PATCH] Tier III and DMR receive: count integrity failures apart from
+ refusals
+
+The engine's crc_bad counter is documented as CRC failures dropped,
+but two sites counted bursts whose CRC had passed:
+
+- udt_rx counted every data header that t3_udt_parse refused, and
+  t3_udt_parse refuses a header with a good CRC that is not a UDT's
+  (a packet data header, any DPF other than 0, a SAP other than 0,
+  an opcode other than UDTHD, UDTHU and DGNAHD). On a channel
+  carrying packet data each good header raised t3.crc_bad, while
+  t3_rx_diag (t3rx.crc_ok) counted the same burst as good.
+- an MBC whose last block passed its CRC but whose channel
+  definition does not parse (another CdefType, a last-block flag or
+  opcode that doesn't match) counted as a CRC failure.
+
+Found by replaying an independent receive corpus through the radio
+core (DM32-Trunking Phase 10.12): 20 good unconfirmed data headers
+(DPF 2, mask 0xCCCC) gave t3.crc_bad=18 and t3rx.crc_ok=20.
+
+Now crc_bad counts only failed checks (t3_crc_ok with the data
+type's mask). Nothing is accepted that was not before: such a header
+still opens no UDT, such an MBC is still dropped, and every check is
+unchanged.
+
+With CONFIG_DMR_RX_STATS (profiles B and C) the refusals are counted
+instead, with what the engine made of the good bursts, so t3.csbk
+(CSBKs and MBC headers with a good CRC) can be split without
+redefining it: t3rx.pdu_mbc_hdr, pdu_unknown (no parser takes it),
+pdu_rejected (good CRC, refused), pdu_mbc_done (MBCs whole) and
+pdu_mbc_orphan (a continuation with no header open). The HR_C7000
+driver splits its unusable bursts into dmrrx.usbd (data type 11, a
+standard type it does not pass on), dt_reserved (12-15) and rc (the
+reverse channel sync). Counts only; t3m.diag goes to 7. Nothing here
+says that USBD is received: the modem's handling of it is unknown.
+
+Tests: t3MsTest test_data_header_crc, test_udt_header_cases,
+test_csbk_categories (t3MsTestRxStats); hrc7000DmrTest test_rx_stats
+(simulated RX_TYPE_INFO values); dmrRxViewTest; t3ViewTest
+(t3ViewTestMgrRx).
+---
+ core/debuglink/debuglink_t3.c         |  14 +-
+ core/debuglink/debuglink_view_dmrrx.c |   6 +-
+ core/dmr/trunk/t3_ms.c                |  29 ++-
+ core/dmr/trunk/t3_ms.h                |  10 +-
+ core/radio/radio.h                    |   4 +
+ core/radio/radio_sm.c                 |   7 +
+ docs/spec/debuglink.md                |   6 +-
+ docs/spec/dmr-trunking.md             |   9 +-
+ drivers/modem/hrc7000/hrc7000_dmr.c   |   8 +
+ drivers/modem/hrc7000/hrc7000_dmr.h   |   1 +
+ hal/hal_dmr_modem.h                   |   4 +
+ platform/hrc7000/dmr_glue.c           |   3 +
+ tests/host/Makefile                   |  17 +-
+ tests/host/dmrRxViewTest.c            |   8 +-
+ tests/host/hrc7000DmrTest.c           |  30 ++-
+ tests/host/t3MsTest.c                 | 255 ++++++++++++++++++++++++++
+ tests/host/t3ViewTest.c               |  17 +-
+ 17 files changed, 408 insertions(+), 20 deletions(-)
+
+diff --git a/core/debuglink/debuglink_t3.c b/core/debuglink/debuglink_t3.c
+index a4f49a70..fdff49d8 100644
+--- a/core/debuglink/debuglink_t3.c
++++ b/core/debuglink/debuglink_t3.c
+@@ -416,11 +416,13 @@ static void t3_mgr(const radio_t3_view_t *x, void *ctx)
+ }
+ #endif
+ 
+-// The overlay's diagnostic keys have a version of their own, t3m.diag (DL_VIEW_VERSION is upstream's). 6: the
++// The overlay's diagnostic keys have a version of their own, t3m.diag (DL_VIEW_VERSION is upstream's). 7 (patch
++// 0013): t3.crc_bad counts CRC failures only (a good header or continuation the engine doesn't take no longer
++// counts); with CONFIG_DMR_RX_STATS t3rx.pdu_* and dmrrx.usbd dt_reserved rc exist. 6: the
+ // freq_diag section exists (patch 0012; it may say freqdiag.built=0). 5: lab_no_rf in core, t3m.diag, the dmr_rx
+ // section (patch 0011). An image without t3m.diag is older: t3_mgr alone (0007), with t3m.no_id and
+ // t3m.radio_id_set (0008), with t3_rx_diag (0009; 0010 without t3rx.last_res)
+-#define T3M_DIAG_VERSION	6u
++#define T3M_DIAG_VERSION	7u
+ 
+ void debuglink_view_t3_mgr(dl_text_t *t)
+ {
+@@ -475,6 +477,14 @@ static void t3_rx_diag(const radio_t3_view_t *x, void *ctx)
+ 	dl_text(t, "t3rx.rssi_n=%u\nt3rx.rssi_min=%d\nt3rx.rssi_max=%d\nt3rx.rssi_avg=%d\nt3rx.rssi_last=%d\n"
+ 		"t3rx.level_dbm=%d\n", (unsigned)d->rssi_n, d->rssi_min, d->rssi_max,
+ 		d->rssi_n != 0 ? (int)(d->rssi_sum / (int32_t)d->rssi_n) : 0, d->rssi_last, x->level_dbm);
++#if CONFIG_DMR_RX_STATS
++	// What the engine made of the bursts that passed (t3m.diag 7): t3.csbk counts CSBKs and MBC headers with a good
++	// CRC; single CSBKs are t3.csbk - pdu_mbc_hdr, parsed t3.csbk - pdu_unknown, whole PDUs the parsed singles plus
++	// pdu_mbc_done
++	dl_text(t, "t3rx.pdu_mbc_hdr=%u\nt3rx.pdu_unknown=%u\nt3rx.pdu_rejected=%u\nt3rx.pdu_mbc_done=%u\n"
++		"t3rx.pdu_mbc_orphan=%u\n", (unsigned)x->pdu[0], (unsigned)x->pdu[1], (unsigned)x->pdu[2],
++		(unsigned)x->pdu[3], (unsigned)x->pdu[4]);
++#endif
+ }
+ #endif
+ 
+diff --git a/core/debuglink/debuglink_view_dmrrx.c b/core/debuglink/debuglink_view_dmrrx.c
+index 818436f2..c17ed3f0 100644
+--- a/core/debuglink/debuglink_view_dmrrx.c
++++ b/core/debuglink/debuglink_view_dmrrx.c
+@@ -17,9 +17,9 @@
+ // string per key (the view sits in the lab build's last few hundred bytes of flash)
+ static const char dmrrx_names[] = "ticks\0bursts\0acquired\0lost\0stale\0restarts\0late_entry\0abnormal\0voice\0"
+ 	"lc_header\0terminator\0csbk\0data\0idle\0unusable\0crc_bad\0err_crc8\0err_golay\0err_qr\0err_cs\0err_crc16\0"
+-	"err_rs\0err_block\0overflow";
+-#define DMRRX_COUNTS	24u
+-_Static_assert(offsetof(dmr_modem_rx_stats_t, overflow) - offsetof(dmr_modem_rx_stats_t, ticks) ==
++	"err_rs\0err_block\0overflow\0usbd\0dt_reserved\0rc";
++#define DMRRX_COUNTS	27u
++_Static_assert(offsetof(dmr_modem_rx_stats_t, rc) - offsetof(dmr_modem_rx_stats_t, ticks) ==
+ 	       sizeof(uint32_t) * (DMRRX_COUNTS - 1u), "dmr_rx: the counts are no longer uint32_t in a row");
+ #endif
+ 
+diff --git a/core/dmr/trunk/t3_ms.c b/core/dmr/trunk/t3_ms.c
+index 89ceba1f..35d16433 100644
+--- a/core/dmr/trunk/t3_ms.c
++++ b/core/dmr/trunk/t3_ms.c
+@@ -2382,7 +2382,13 @@ static void udt_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, const ui
+ 	if (dt == T3_DT_DATA_HDR) {
+ 		ms->udt_rx.open = t3_udt_parse(d, &ms->udt_rx.h);
+ 		if (!ms->udt_rx.open) {
+-			ms->st.crc_bad++;
++			// Only a failed check is a CRC failure: a good header of another kind (packet data, 361-3) or one the
++			// UDT parser doesn't take is just not this engine's (rejected, as before)
++			bool crc_good = t3_crc_ok(d, T3_CRC_MASK_DATA_HDR);
++			ms->st.crc_bad += !crc_good;
++#if CONFIG_DMR_RX_STATS
++			ms->st.rejected += crc_good;
++#endif
+ 			return;
+ 		}
+ 		ms->udt_rx.slot = slot;
+@@ -2432,6 +2438,9 @@ void t3_ms_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, uint8_t cc, c
+ 		bool have = ms->mbc[si].open && !since(now, ms->mbc[si].ms, MBC_GAP_MS);
+ 		ms->mbc[si].open = false;
+ 		if (!have) {
++#if CONFIG_DMR_RX_STATS
++			ms->st.mbc_orphan++;
++#endif
+ 			return;
+ 		}
+ 		bool fid08 = ms->mbc[si].hdr.fid == T3_FID_08;
+@@ -2451,6 +2460,9 @@ void t3_ms_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, uint8_t cc, c
+ 				return;
+ 			}
+ 			ms->unverified = ms->mbc[si].bad;
++#if CONFIG_DMR_RX_STATS
++			ms->st.mbc_done++;
++#endif
+ 			deliver(ms, now, slot, cc, &ms->mbc[si].hdr, &c);
+ 			return;
+ 		}
+@@ -2468,13 +2480,23 @@ void t3_ms_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, uint8_t cc, c
+ 	if (cont) {
+ 		t3_cdef_t c;
+ 		if (!t3_cdef_parse(d, ms->mbc[si].hdr.op, &c)) {
+-			ms->st.crc_bad++;
++			// Its CRC passed (or it was taken): what fails is its content (not a last block for this opcode, or a
++			// CdefType other than 0), not its integrity. Not taken, as before, and no CRC failure
++#if CONFIG_DMR_RX_STATS
++			ms->st.rejected++;
++#endif
+ 			return;
+ 		}
++#if CONFIG_DMR_RX_STATS
++		ms->st.mbc_done++;
++#endif
+ 		deliver(ms, now, slot, cc, &ms->mbc[si].hdr, &c);
+ 		return;
+ 	}
+ 	ms->st.csbk += good;
++#if CONFIG_DMR_RX_STATS
++	ms->st.mbc_hdr += good && dt == T3_DT_MBC_HDR;
++#endif
+ 	bool known = t3_csbk_parse(d, &p);
+ 	if (ms->state == T3_FOLLOW && slot == ms->call.slot) {
+ 		// Any CSBK taken on the call's slot keeps it alive, one with another FID included
+@@ -2484,6 +2506,9 @@ void t3_ms_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, uint8_t cc, c
+ 		heard_fid(ms, now, p.fid);	// taken by CRC only: one repeated with a failed CRC names nothing
+ 	}
+ 	if (!known || (p.fid != 0 && dt != T3_DT_MBC_HDR)) {
++#if CONFIG_DMR_RX_STATS
++		ms->st.unknown += good;
++#endif
+ 		return;
+ 	}
+ 	if (dt == T3_DT_MBC_HDR) {
+diff --git a/core/dmr/trunk/t3_ms.h b/core/dmr/trunk/t3_ms.h
+index df9584ff..450e7327 100644
+--- a/core/dmr/trunk/t3_ms.h
++++ b/core/dmr/trunk/t3_ms.h
+@@ -248,8 +248,16 @@ typedef struct {
+ #define T3_RA_NONE	0xFFu
+ typedef struct {
+ 	uint32_t csbk;		// CSBKs with a good CRC
+-	uint32_t crc_bad;	// CSBKs / MBC headers with a bad CRC, dropped
++	uint32_t crc_bad;	// CSBKs / MBC and data headers / last blocks with a bad CRC (and UDTs whose blocks' CRC failed)
+ 	uint32_t crc_taken;	// ... taken anyway, seen before (T3_OPT_ACCEPT_BAD_CRC)
++#if CONFIG_DMR_RX_STATS
++	// DM32-Trunking overlay, the receive diagnostics: what became of the bursts with a good CRC. csbk counts every
++	// CSBK and MBC header that passed; of those, mbc_hdr are MBC headers and unknown the ones no parser takes (an
++	// opcode 361-4 doesn't define here, another FID). rejected: a good data header that is not a UDT's, or a good
++	// continuation the engine can't use (CdefType not 0). mbc_done: MBCs delivered whole; mbc_orphan: continuations
++	// with no header open on their slot (none, failed, late or used up). Counts only, nothing decides on them
++	uint32_t mbc_hdr, unknown, rejected, mbc_done, mbc_orphan;
++#endif
+ 	uint32_t grants;	// grants heard while camped
+ 	uint32_t followed;
+ 	uint32_t unmapped;	// grants to a channel no plan knows
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 7bb1d8fe..60478e32 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -393,6 +393,10 @@ typedef struct {
+ 	uint32_t votes, vote_moves, weak_leaves;	// adjacent TSCCs sampled, moved to; TSCCs left as weak
+ 	uint32_t weak_hold_ms;		// the hold on leaving a weak TSCC last set (0: none)
+ 	uint32_t adj_refused;	// adjacent sites announced but not authorized
++#if CONFIG_DMR_RX_STATS
++	// DM32-Trunking overlay: the engine's t3_ms_t.st mbc_hdr, unknown, rejected, mbc_done, mbc_orphan (t3_rx_diag)
++	uint32_t pdu[5];
++#endif
+ 	int16_t level_dbm;	// the tuned channel's averaged level (0: none yet)
+ 	int16_t leave_dbm;	// the threshold in force
+ 	uint16_t reg_area;	// the area registered in
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index b948739b..4c5d539b 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -3925,6 +3925,13 @@ static void t3_publish(radio_sm_t *sm)
+ 	v->csbk = m->st.csbk;
+ 	v->crc_bad = m->st.crc_bad;
+ 	v->crc_taken = m->st.crc_taken;
++#if CONFIG_DMR_RX_STATS
++	v->pdu[0] = m->st.mbc_hdr;
++	v->pdu[1] = m->st.unknown;
++	v->pdu[2] = m->st.rejected;
++	v->pdu[3] = m->st.mbc_done;
++	v->pdu[4] = m->st.mbc_orphan;
++#endif
+ 	v->grants = m->st.grants;
+ 	v->followed = m->st.followed;
+ 	v->unmapped = m->st.unmapped;
+diff --git a/docs/spec/debuglink.md b/docs/spec/debuglink.md
+index b95a50d9..f6214c0c 100644
+--- a/docs/spec/debuglink.md
++++ b/docs/spec/debuglink.md
+@@ -382,9 +382,9 @@ short. View 5: the `cps.*` and `cpsf.*` keys moved from `storage` to `cps` (27),
+ | 37 | `p25_trunk` | the P25 trunking follower on a trunked channel ([p25-trunking.md](p25-trunking.md) 7): `p25t.built` (0 without `CONFIG_P25_TRUNK`, and nothing else) `p25t.on` (a trunked channel runs), the follower's view `p25t.state` (`P25_FOLLOW_*`: 0 off, 1 hunting, 2 on a control channel, 3 on a voice channel) `cc cc_hz voice_hz nac wacn sysid rfss site` (the control channel tried or held and the system heard; `wacn` 4294967295, `sysid` 65535, `rfss`/`site` 255 until heard), the call followed now or last `tg src dst unit_call enc`, `idens learned refused refused_tg fallback`, counters `blocks crc_fail crc_taken mfr mbt mbt_op pdu_other grants follows enc_skip tdma no_iden wrong_sys hunts cc_lost voice_lost wrong_call` (from the channel's start; `crc_taken` the blocks taken with a failed CRC, the channel's Accept invalid CRC), `p25t.unverified` (1 while the last block taken failed it: the transmit side waits), and the radio core's `retunes untuned skips` (RESET_COUNTERS zeroes these three). The transmit side ([p25-trunking.md](p25-trunking.md) 5): `p25t.tx` (1: on), `reg` (`P25_REG_*`: 0 off, 1 idle, 2 waiting, 3 affiliating, 4 registered and affiliated, 5 denied, 6 retrying, 7 no inbound frequency), `req` (`P25_REQ_*`: 0 idle, 1 waiting, 2 queued, 3 talking on the grant, 4 denied, 5 no answer, 6 unusable channel), `aff_tg` (the group affiliated), `talk_hz` (where it last transmitted on a grant), `deny_svc deny_reason` (the last deny's request opcode and reason), counters `reg_tx reg_ok aff_tx aff_ok req_tx req_grant denials queued timeouts send_fail inb_busy` (8 bits, from the channel's start) and the radio core's `bursts burst_refused` (inbound bursts keyed, and refused by the transmit checks) |
+ | 38 | `nxdn` | NXDN conventional on the channel ([nxdn.md](nxdn.md) 6): `nxdn.built` (0 without `CONFIG_NXDN`, and nothing else) `nxdn.on` (the engine runs on this channel), the call heard now or last `nxdn.rx played enc unit late ran src dst emergency` (`src` 0: not known yet; `dst` a group, or a unit when `unit` is 1), `nxdn.tx` (`air_tx_state_t`: 0 idle, then priming, on, ending, done), `nxdn.deny` (`tx_deny_t` of the last refusal), the provider's fit (`AIR_FIT_*`, 3.28) at the rate in use and at each rate `nxdn.fit fit4800 fit9600`, the settings `nxdn.rate rx_ran tx_ran rx_gid unit_id unit_call tx_dst tx_emergency` (as op 40), while the engine runs the parameters it runs on `nxdn.run.rate rx_ran tx_ran rx_gid unit_id unit_call tx_dst` (a stored NXDN channel's own, [nxdn-codeplug.md](nxdn-codeplug.md), else the settings), counters `nxdn.begins begin_fails rx_calls tx_calls tx_filler frames lich_fail sacch_fail facch_fail voice voice_held fec_bits ran_rejects rx_chunks tx_underruns tx_syms`. The voice path is the DMR side's (`ambe.*` in `dmr_stats`). RESET_COUNTERS zeroes the counters |
+ | 39 | `power` | the transmit power's keys, empty on a radio without them: `tx_drive` (radios with `hal_radio_t.tx_drive_level`) the PA drive of each power level at the channel's transmit frequency, lowest first, `/` between (0: the level doesn't transmit there); `pa_keyup` (radios with the DMR PA key-up, [pa-keyup.md](pa-keyup.md)) its constants (RADIO op 37), `pa_keyup.limits` the board's limits and `pa_keyup.last` the last key-up (op 37 below). In section 0 until view version 6, where they made it outgrow a reply |
+-| 40 | `t3_mgr` | the Tier III System Manager's Listen (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3m.built=0` and nothing else): `t3m.built` (1), `t3m.diag` (the overlay's diagnostic keys' version, apart from `view`: 5 adds `lab_no_rf` and section 42; 6 adds section 43; an image without the key is older and may lack section 41), the service's counts `t3m.listens busy loaded unusable no_id` (Listen asked for; refused as busy; jobs that staged a usable system; jobs that found none; Listen refused in the menu for want of an ID) `t3m.radio_id_set` (1: the radio has a DMR ID; a builtin codeplug has none) `t3m.last` (the profile last asked for, -1 none) `t3m.running` (the profile listened to now, -1 none), the system staged `t3m.staged_sys staged_ctrl staged_chans staged_sites staged_listen_only staged_own_id_set` (1: its record names an Own ID; 0: it takes the radio's), the engine `t3m.on state unavail`, the radio core's starts `t3m.starts started refused` and `t3m.last_fail` (`none`, `no_control`, `no_id`: why the last start found nothing to hunt on), `t3m.stops stop_why` (why the engine last stopped: `none`, `user`, `channel`, `scan`, `dual`, `vfo`, `reload`, `restart`), `t3m.scan_ended` (scans and dual watches a start ended), `t3m.reloads` (engines a codeplug reload stopped and started again), `t3m.hunts sent`. Counts only: no IDs, no frequencies |
+-| 41 | `t3_rx_diag` | the Tier III control bursts the engine's tap is given (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3rx.built=0` and nothing else), counted before the engine's own filters (it drops bursts while settling after a tune, so its `t3.crc_bad` is lower), cleared when a start runs the engine: `t3rx.built` (1) `t3rx.on state ticks`, `t3rx.bursts` (CSBK, MBC header and continuation, data header, rate 1/2 block) `t3rx.slot1 slot2`, by kind `t3rx.csbk mbc_hdr mbc_cont data_hdr blocks short`; for CSBKs, MBC and data headers the modem's CRC flag `t3rx.chip_ok chip_bad` against the standard check made again in the radio core (TS 102 361-1 B.3.12, the data type's mask) `t3rx.crc_ok crc_bad`, `t3rx.chip_ok_crc_bad` (the modem passed it, the check failed it: a fault between the two) `t3rx.chip_bad_crc_ok`; the failures by residual (received CRC XOR expected) `t3rx.res_no_mask res_not_inverted res_swapped res_other_mask res_other`, `t3rx.res_same` (the same residual as the failure before: a convention or a stuck bit, not noise) `t3rx.rep_bad` (all 12 octets the same as the slot's failure before, compared by a 32-bit hash: the octets are not kept); `t3rx.good_op good_age_ms` (the last CSBK or MBC header that passed; 0xff, -1 none) `t3rx.bad_age_ms`; the level once a frame while hunting or camped, as the view has it (peak held `RADIO_RSSI_HOLD_MS`) `t3rx.rssi_n rssi_min rssi_max rssi_avg rssi_last` and the engine's average `t3rx.level_dbm`. Counts and dBm only: no address, no content, no frequency, and no residual value (one constant residual would be a CRC convention's mask). Diagnostics only: the engine takes what it took before |
+-| 42 | `dmr_rx` | the DMR modem's own receive counters (DM32-Trunking overlay, `CONFIG_DMR_RX_STATS`; other builds `dmrrx.built=0` and nothing else; `dmrrx.have=0` when the board's modem keeps none), counted by the driver as it takes each burst, before any protocol looks at it, and cleared with the driver's counters (RESET_COUNTERS, start): `dmrrx.built have` (1) `dmrrx.in_sync` (a usable burst since the receiver last started over), `dmrrx.ticks` (slot ticks) `bursts` (bursts framed, a sync found, whatever happens to them next) `acquired` (receptions begun: the first usable burst after a restart) `lost` (receptions over for want of bursts) `stale` (restarts with no burst since the one before) `restarts late_entry abnormal`, by kind `voice lc_header terminator csbk data idle unusable`, `crc_bad` (delivered with the modem's verdict failed), each check the modem reports failed, per burst, `err_crc8 err_golay err_qr err_cs err_crc16 err_rs err_block`, `overflow` (events the driver dropped for a full queue), `last_flags` (the last burst's failed checks, hex: b0 block, b1 RS, b2 CRC-16, b3 checksum, b4 QR, b5 Golay, b6 CRC-8) `last_cc last_ts` (-1 none), `analog_init` (the analog control word the platform wrote at modem set-up; a value written, not a register read) and the core's `rssi_dbm noise` again. Counts, the modem's flags and dBm only: no address, no payload, no frequency. Diagnostics only: the driver takes what it took before |
++| 40 | `t3_mgr` | the Tier III System Manager's Listen (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3m.built=0` and nothing else): `t3m.built` (1), `t3m.diag` (the overlay's diagnostic keys' version, apart from `view`: 5 adds `lab_no_rf` and section 42; 6 adds section 43; 7 adds the `t3rx.pdu_*` keys and `dmrrx.usbd dt_reserved rc`; an image without the key is older and may lack section 41), the service's counts `t3m.listens busy loaded unusable no_id` (Listen asked for; refused as busy; jobs that staged a usable system; jobs that found none; Listen refused in the menu for want of an ID) `t3m.radio_id_set` (1: the radio has a DMR ID; a builtin codeplug has none) `t3m.last` (the profile last asked for, -1 none) `t3m.running` (the profile listened to now, -1 none), the system staged `t3m.staged_sys staged_ctrl staged_chans staged_sites staged_listen_only staged_own_id_set` (1: its record names an Own ID; 0: it takes the radio's), the engine `t3m.on state unavail`, the radio core's starts `t3m.starts started refused` and `t3m.last_fail` (`none`, `no_control`, `no_id`: why the last start found nothing to hunt on), `t3m.stops stop_why` (why the engine last stopped: `none`, `user`, `channel`, `scan`, `dual`, `vfo`, `reload`, `restart`), `t3m.scan_ended` (scans and dual watches a start ended), `t3m.reloads` (engines a codeplug reload stopped and started again), `t3m.hunts sent`. Counts only: no IDs, no frequencies |
++| 41 | `t3_rx_diag` | the Tier III control bursts the engine's tap is given (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3rx.built=0` and nothing else), counted before the engine's own filters (it drops bursts while settling after a tune, so its `t3.crc_bad` is lower), cleared when a start runs the engine: `t3rx.built` (1) `t3rx.on state ticks`, `t3rx.bursts` (CSBK, MBC header and continuation, data header, rate 1/2 block) `t3rx.slot1 slot2`, by kind `t3rx.csbk mbc_hdr mbc_cont data_hdr blocks short`; for CSBKs, MBC and data headers the modem's CRC flag `t3rx.chip_ok chip_bad` against the standard check made again in the radio core (TS 102 361-1 B.3.12, the data type's mask) `t3rx.crc_ok crc_bad`, `t3rx.chip_ok_crc_bad` (the modem passed it, the check failed it: a fault between the two) `t3rx.chip_bad_crc_ok`; the failures by residual (received CRC XOR expected) `t3rx.res_no_mask res_not_inverted res_swapped res_other_mask res_other`, `t3rx.res_same` (the same residual as the failure before: a convention or a stuck bit, not noise) `t3rx.rep_bad` (all 12 octets the same as the slot's failure before, compared by a 32-bit hash: the octets are not kept); `t3rx.good_op good_age_ms` (the last CSBK or MBC header that passed; 0xff, -1 none) `t3rx.bad_age_ms`; the level once a frame while hunting or camped, as the view has it (peak held `RADIO_RSSI_HOLD_MS`) `t3rx.rssi_n rssi_min rssi_max rssi_avg rssi_last` and the engine's average `t3rx.level_dbm`; with `CONFIG_DMR_RX_STATS` (`t3m.diag` 7) what the engine made of the bursts that passed, counted after its filters: `t3rx.pdu_mbc_hdr` (MBC headers among `t3.csbk`) `pdu_unknown` (CSBKs and MBCs with a good CRC that no parser takes: an opcode or a feature set it doesn't know) `pdu_rejected` (good CRC, refused as malformed or unsupported: a UDT header it doesn't take, an MBC continuation of a kind it doesn't take) `pdu_mbc_done` (MBCs whole: header and last block both passed and parsed) `pdu_mbc_orphan` (a continuation with no header open on its slot). Counts and dBm only: no address, no content, no frequency, and no residual value (one constant residual would be a CRC convention's mask). Diagnostics only: the engine takes what it took before |
++| 42 | `dmr_rx` | the DMR modem's own receive counters (DM32-Trunking overlay, `CONFIG_DMR_RX_STATS`; other builds `dmrrx.built=0` and nothing else; `dmrrx.have=0` when the board's modem keeps none), counted by the driver as it takes each burst, before any protocol looks at it, and cleared with the driver's counters (RESET_COUNTERS, start): `dmrrx.built have` (1) `dmrrx.in_sync` (a usable burst since the receiver last started over), `dmrrx.ticks` (slot ticks) `bursts` (bursts framed, a sync found, whatever happens to them next) `acquired` (receptions begun: the first usable burst after a restart) `lost` (receptions over for want of bursts) `stale` (restarts with no burst since the one before) `restarts late_entry abnormal`, by kind `voice lc_header terminator csbk data idle unusable`, `crc_bad` (delivered with the modem's verdict failed), each check the modem reports failed, per burst, `err_crc8 err_golay err_qr err_cs err_crc16 err_rs err_block`, `overflow` (events the driver dropped for a full queue), of the `unusable` bursts (`t3m.diag` 7) `usbd` (data sync, data type 11, a standard Unified Single Block Data burst the driver doesn't pass on) `dt_reserved` (data sync, data types 12 to 15) `rc` (the reverse channel sync type), `last_flags` (the last burst's failed checks, hex: b0 block, b1 RS, b2 CRC-16, b3 checksum, b4 QR, b5 Golay, b6 CRC-8) `last_cc last_ts` (-1 none), `analog_init` (the analog control word the platform wrote at modem set-up; a value written, not a register read) and the core's `rssi_dbm noise` again. Counts, the modem's flags and dBm only: no address, no payload, no frequency. Diagnostics only: the driver takes what it took before |
+ | 43 | `freq_diag` | frequency diagnostics, read only (DM32-Trunking overlay, `CONFIG_FREQ_DIAG`; other builds `freqdiag.built=0` and nothing else): viewing the section takes a sample through `hal_radio_t.freq_sample`, at most every 250 ms (sooner: the last sample, `rate_limited` counts it), and nothing runs while no host asks. The board reads its chips only in digital receive, tuned, not transmitting and not asleep. `freqdiag.built ver have` (`ver` the key set's version, 1; `have` 0: the board gives no sample), raw words as read (0 when not read, `raw_flags` says which were: b0 phase, b1 status, b2 AFC word, b3 lock bit set, b4 the receiver changed during the sample) `freqdiag.state` (`rx`, `not_digital`, `not_tuned`, `tx`, `asleep`, `no_rf`, `none` before the first) `raw_flags phase_raw phase_reread_raw` (the modem's AF phase register, then the same read again at once: a register that clears when read shows a narrower second word) `phase_reserved` (bits outside the documented fields) `afc_reg` (the RF chip's register a driver names as AFC control: raw, its meaning not verified) `afc_status_raw` (the RF chip's status word), derived values in counts `freqdiag.phase_max phase_min` (signed) `phase_center` ((max + min) / 2, half away from zero) `phase_amplitude` ((max - min) / 2) `phase_limit` (the largest magnitude the phase can read at the modem's AF gain, inferred; 0 not known) `phase_clip` (`none`, `max`, `min`, `both`: which extreme is at the limit; `max` alone makes the center a lower bound, `min` alone an upper bound) `pll_locked` (1, 0, -1 not read), and the verdict `freqdiag.valid reason` (`ok`, `no_sample`, `no_hook`, `state`, `race`, `settling` (under 100 ms since a tune or mode change), `no_phase`, `reserved`, `order`, `pll`, `clipped` (an extreme at the limit, a range pinned there included), `no_af` (range under 32 counts away from the limits), `stale` (over 2 s old)) `sample_age_ms ms_since_tune samples invalid_samples rate_limited` (counts saturate) `user_trim_ppb` (the Freq trim setting). No key is in Hz: one phase count is not a known number of Hz. No frequency, address or payload. Diagnostics only: nothing is written, nothing is tuned |
+ | 44 | `dmrip` | the debug link over the air (7), only in builds with `CONFIG_DEBUGLINK_DMRIP` (other builds answer the section number with BAD_ARG, out of range): `dmrip.built` (1) `dmrip.id` (the DMR ID the radio answers to) `dmrip.port dmrip.key` (`uid`, `set` or `none`) `dmrip.session dmrip.counter`, counters `dmrip.rx busy bad_auth not_ours old repeats gone refused answered chunks dropped hello`, and the detour runner `detour.phase` (0 idle, 1 arming, 2 clear, 3 running, 4 returning) `detour.left_ms detour.items detour.failed detour.result detour.runs` |
+ 
+diff --git a/docs/spec/dmr-trunking.md b/docs/spec/dmr-trunking.md
+index bb0163ce..6e35e4d5 100644
+--- a/docs/spec/dmr-trunking.md
++++ b/docs/spec/dmr-trunking.md
+@@ -245,7 +245,14 @@ channels (and the last such LPCN), returns, hunts, foreign Alohas and broadcasts
+ CSBKs sent and random access tries.
+ 
+ `crc_bad` counts per burst once it passed the engine's filters (not while settling after a tune, not another color
+-code); an MBC counts once, at the block that failed. It says a CSBK failed, not where. The DM32-Trunking overlay's
++code); an MBC counts once, at the block that failed; a data header only when its own CRC fails (a good header that is
++not a UDT's, such as a packet data header, is ignored, not counted; a UDT header whose CRC passed but that the engine
++doesn't take is not counted either); a UDT once, when its blocks' CRC fails; an MBC continuation whose CRC passed but
++that the parser refuses (another CdefType) is not counted. It counts failed integrity checks, nothing else: a refusal
++after a good CRC goes to the overlay's `t3rx.pdu_rejected` (with `CONFIG_DMR_RX_STATS`). An MBC of more than two blocks,
++other than the FID 0x08 packet data grant, is not taken: its middle block is checked alone and counts as a failure. It
++says a CSBK failed, not where. `csbk` counts CSBKs and MBC headers with a good CRC after the filters, not messages
++parsed. The DM32-Trunking overlay's
+ debug link section `t3_rx_diag` counts at the tap, before those filters: the modem's CRC flag against the standard
+ check, and what a failure's residual looks like (missing mask, not inverted, swapped, another mask, scattered: the class
+ only, never the value). The view's `t3.last_rx_op` is the opcode octet of the last control burst heard, whether its CRC
+diff --git a/drivers/modem/hrc7000/hrc7000_dmr.c b/drivers/modem/hrc7000/hrc7000_dmr.c
+index 6742814c..7ca2e042 100644
+--- a/drivers/modem/hrc7000/hrc7000_dmr.c
++++ b/drivers/modem/hrc7000/hrc7000_dmr.c
+@@ -807,6 +807,14 @@ static void rx_burst(hrc7000_dmr_t *e)
+ 	hrc7000_dmr_decode(rti, &s);
+ 	if (s.kind == HRC7000_KIND_NONE) {
+ 		e->st.rx_unusable++;
++#if defined(CONFIG_DMR_RX_STATS) && CONFIG_DMR_RX_STATS
++		// Which kind of unusable (diagnostics only: none of them goes up). USBD is a standard type (TS 102 361-1
++		// Table 6.12, data type 11) this driver doesn't pass on: the modem's receive FEC for it is not documented
++		uint32_t dt = (rti >> 8) & 0xFu;
++		e->st.rx_rc += (rti & 3u) == 3u;
++		e->st.rx_usbd += (rti & 3u) == 2u && dt == DMR_BURST_USBD;
++		e->st.rx_dt_reserved += (rti & 3u) == 2u && dt > DMR_BURST_USBD;
++#endif
+ 		return;
+ 	}
+ 	track_tc(e, &s);	// first: the burst that completes the TC lock gets its slot number
+diff --git a/drivers/modem/hrc7000/hrc7000_dmr.h b/drivers/modem/hrc7000/hrc7000_dmr.h
+index 95351f60..0fc4f503 100644
+--- a/drivers/modem/hrc7000/hrc7000_dmr.h
++++ b/drivers/modem/hrc7000/hrc7000_dmr.h
+@@ -108,6 +108,7 @@ typedef struct {
+ 	uint32_t rx_framed;
+ 	uint32_t rx_err[7];
+ 	uint32_t rx_acquired;
++	uint32_t rx_usbd, rx_dt_reserved, rx_rc;	// unusable bursts: USBD (data type 11), types 12-15, reverse channel
+ #endif
+ 	uint32_t last_rx_type_info;
+ 	uint32_t last_sys_list;
+diff --git a/hal/hal_dmr_modem.h b/hal/hal_dmr_modem.h
+index 5820dfc9..72f59d95 100644
+--- a/hal/hal_dmr_modem.h
++++ b/hal/hal_dmr_modem.h
+@@ -144,6 +144,10 @@ typedef struct {
+ 	// QR(16,7), LC checksum, CRC-16 (CSBK, MBC, headers), LC Reed-Solomon, data block
+ 	uint32_t err_crc8, err_golay, err_qr, err_cs, err_crc16, err_rs, err_block;
+ 	uint32_t overflow;	// events dropped: the driver's queue to the stack was full
++	// Of the unusable bursts (DM32-Trunking overlay patch 0013, t3m.diag 7): data sync with data type 11, unified
++	// single block data (TS 102 361-1 Table 6.12), which the modem driver doesn't take; data sync with a type 12-15
++	// the standard reserves; reverse channel sync. The rest of unusable is a burst with no sync type the driver uses
++	uint32_t usbd, dt_reserved, rc;
+ 	uint32_t last_flags;	// the last burst's failed checks: b0 block, b1 rs, b2 crc16, b3 cs, b4 qr, b5 golay, b6 crc8
+ 	bool in_sync;		// a burst since the receiver last started over (the timing follows a signal)
+ 	int8_t last_cc;		// the last burst's color code, -1 none
+diff --git a/platform/hrc7000/dmr_glue.c b/platform/hrc7000/dmr_glue.c
+index 7be4fb2a..67681b8e 100644
+--- a/platform/hrc7000/dmr_glue.c
++++ b/platform/hrc7000/dmr_glue.c
+@@ -279,6 +279,9 @@ HRC_FLASHFUNC static void rx_stats(dmr_modem_rx_stats_t *s)
+ 	s->err_rs = m->rx_err[1];
+ 	s->err_block = m->rx_err[0];
+ 	s->overflow = m->ev_overflow;
++	s->usbd = m->rx_usbd;
++	s->dt_reserved = m->rx_dt_reserved;
++	s->rc = m->rx_rc;
+ 	s->last_flags = (m->last_rx_type_info >> 24) & 0x7Fu;
+ 	s->in_sync = eng.rx_any;
+ 	s->last_cc = m->rx_framed != 0 ? (int8_t)m->last_cc : -1;
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 153a3aad..9633eea5 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -889,6 +889,13 @@ t3ViewTestMgr: t3ViewTest.c $(CORE)/debuglink/debuglink_t3.c $(CORE)/debuglink/d
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_T3_MGR=1 -o $@ t3ViewTest.c $(CORE)/debuglink/debuglink_t3.c \
+ 		$(CORE)/debuglink/dl_fmt.c
+ 
++# ... and with the receive diagnostics (CONFIG_DMR_RX_STATS: t3rx.pdu_*, t3m.diag 7)
++TESTS   += t3ViewTestMgrRx
++t3ViewTestMgrRx: t3ViewTest.c $(CORE)/debuglink/debuglink_t3.c $(CORE)/debuglink/dl_fmt.c $(wildcard $(CORE)/debuglink/*.h) \
++	    $(CORE)/radio/radio.h $(CORE)/radio/radio_trunk.h $(CORE)/ui/ui_svc.h
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_T3_MGR=1 -DCONFIG_DMR_RX_STATS=1 -o $@ t3ViewTest.c \
++		$(CORE)/debuglink/debuglink_t3.c $(CORE)/debuglink/dl_fmt.c
++
+ # DM32-Trunking overlay: the DMR modem's receive counters (dmr_rx), with the switch and without
+ TESTS   += dmrRxViewTest dmrRxViewTestOff
+ DMRRXV  := $(CORE)/debuglink/debuglink_view_dmrrx.c $(CORE)/debuglink/dl_fmt.c
+@@ -915,9 +922,10 @@ run-freqdiag: freqDiagTest freqDiagViewTest freqDiagViewTestOff
+ 	./freqDiagViewTestOff
+ .PHONY: run-freqdiag
+ run: run-t3view
+-run-t3view: t3ViewTest t3ViewTestMgr dmrRxViewTest dmrRxViewTestOff
++run-t3view: t3ViewTest t3ViewTestMgr t3ViewTestMgrRx dmrRxViewTest dmrRxViewTestOff
+ 	./t3ViewTest
+ 	./t3ViewTestMgr
++	./t3ViewTestMgrRx
+ 	./dmrRxViewTest
+ 	./dmrRxViewTestOff
+ .PHONY: run-t3view
+@@ -1802,9 +1810,14 @@ run-t3cp: t3CodeplugTest
+ 
+ t3MsTest: t3MsTest.c $(T3PDU) $(CORE)/dmr/trunk/t3_ms.c $(wildcard $(CORE)/dmr/trunk/*.h)
+ 	$(CC) $(CFLAGS) -o $@ t3MsTest.c $(T3PDU) $(CORE)/dmr/trunk/t3_ms.c
++# DM32-Trunking overlay: the same with the receive diagnostics (CONFIG_DMR_RX_STATS: the engine's PDU counts)
++TESTS   += t3MsTestRxStats
++t3MsTestRxStats: t3MsTest.c $(T3PDU) $(CORE)/dmr/trunk/t3_ms.c $(wildcard $(CORE)/dmr/trunk/*.h)
++	$(CC) $(CFLAGS) -DCONFIG_DMR_RX_STATS=1 -o $@ t3MsTest.c $(T3PDU) $(CORE)/dmr/trunk/t3_ms.c
+ run: run-t3ms
+-run-t3ms: t3MsTest
++run-t3ms: t3MsTest t3MsTestRxStats
+ 	./t3MsTest
++	./t3MsTestRxStats
+ .PHONY: run-t3ms
+ TESTS   += t3AccessTest
+ t3AccessTest: t3AccessTest.c $(T3PDU) $(CORE)/dmr/trunk/t3_ms.c $(wildcard $(CORE)/dmr/trunk/*.h)
+diff --git a/tests/host/dmrRxViewTest.c b/tests/host/dmrRxViewTest.c
+index 2d26e8e7..82bf47f7 100644
+--- a/tests/host/dmrRxViewTest.c
++++ b/tests/host/dmrRxViewTest.c
+@@ -38,7 +38,7 @@ static void rx_stats(dmr_modem_rx_stats_t *s)
+ {
+ 	memset(s, 0, sizeof *s);
+ 	uint32_t *c = &s->ticks;
+-	for (uint32_t i = 0; i <= (uint32_t)(&s->overflow - &s->ticks); i++) {
++	for (uint32_t i = 0; i <= (uint32_t)(&s->rc - &s->ticks); i++) {
+ 		c[i] = widest ? 0xFFFFFFFFu : 1000u + i;	// each count its own value: a name printed from the wrong field shows
+ 	}
+ 	s->last_flags = widest ? 0x7Fu : 0x24u;
+@@ -68,9 +68,9 @@ int main(void)
+ 	static const char *const counts[] = { "ticks", "bursts", "acquired", "lost", "stale", "restarts", "late_entry",
+ 					      "abnormal", "voice", "lc_header", "terminator", "csbk", "data", "idle",
+ 					      "unusable", "crc_bad", "err_crc8", "err_golay", "err_qr", "err_cs", "err_crc16",
+-					      "err_rs", "err_block", "overflow" };
++					      "err_rs", "err_block", "overflow", "usbd", "dt_reserved", "rc" };
+ 	CHECK(sizeof counts / sizeof counts[0] ==
+-	      (size_t)(offsetof(dmr_modem_rx_stats_t, overflow) - offsetof(dmr_modem_rx_stats_t, ticks)) / 4u + 1u);
++	      (size_t)(offsetof(dmr_modem_rx_stats_t, rc) - offsetof(dmr_modem_rx_stats_t, ticks)) / 4u + 1u);
+ 	CHECK(!full && strncmp(text, "dmrrx.built=1\ndmrrx.have=1\ndmrrx.in_sync=1\n", 42) == 0);
+ 	const char *at = text;
+ 	for (size_t i = 0; i < sizeof counts / sizeof counts[0]; i++) {
+@@ -91,7 +91,7 @@ int main(void)
+ 	v.noise = 255;
+ 	size_t n = section(&v, text, &full);
+ 	printf("# dmr_rx widest: %u bytes of %u\n", (unsigned)n, (unsigned)(DL_REPLY_MAX - 6u - 16u));
+-	CHECK(!full && has(text, "\ndmrrx.overflow=4294967295\n") && has(text, "\ndmrrx.last_flags=0x7f\n") &&
++	CHECK(!full && has(text, "\ndmrrx.overflow=4294967295\n") && has(text, "\ndmrrx.rc=4294967295\n") && has(text, "\ndmrrx.last_flags=0x7f\n") &&
+ 	      has(text, "\ndmrrx.noise=255\n"));
+ 	// No key a host could read as an address or a payload
+ 	CHECK(!has(text, "src") && !has(text, "dst") && !has(text, "id=") && !has(text, "payload"));
+diff --git a/tests/host/hrc7000DmrTest.c b/tests/host/hrc7000DmrTest.c
+index d6e341fb..aebc1efe 100644
+--- a/tests/host/hrc7000DmrTest.c
++++ b/tests/host/hrc7000DmrTest.c
+@@ -140,7 +140,7 @@ static void test_pure(void)
+ 	CHECK(s.kind == DMR_BURST_CSBK && s.sync == DMR_SYNC_TS1 && !s.crc_ok);
+ 	hrc7000_dmr_decode((rti(0, DMR_BURST_CSBK, 1, 0, 0, 0) & ~3u) | 1u, &s);		// RC sync: unusable
+ 	CHECK(s.kind == HRC7000_KIND_NONE);
+-	hrc7000_dmr_decode(rti(0, 0xB, 1, 0, 0, 0), &s);					// reserved type
++	hrc7000_dmr_decode(rti(0, 0xB, 1, 0, 0, 0), &s);	// USBD (361-1 Table 6.12): a standard type, not passed on
+ 	CHECK(s.kind == HRC7000_KIND_NONE);
+ 
+ 	// 0x08 + (n << 4) + LCSS (2.6). The user guide's example gives F as 0x50; the formula gives 0x58 (open item)
+@@ -2028,6 +2028,8 @@ static void test_bs_mode_cleared(void)
+ // The receive counters (CONFIG_DMR_RX_STATS, hal_dmr_modem.h dmr_modem_rx_stats_t): each burst the modem frames
+ // counts once, each of RX_TYPE_INFO's error bits 24..30 into its own count, a reception begins at the first usable
+ // burst after a restart, and the counts change nothing the engine does
++_Static_assert(offsetof(hrc7000_dmr_stats_t, rx_rc) < offsetof(hrc7000_dmr_stats_t, last_rx_type_info),
++	       "the platform's counter reset clears the unusable kinds too");
+ _Static_assert(offsetof(hrc7000_dmr_stats_t, rx_acquired) < offsetof(hrc7000_dmr_stats_t, last_rx_type_info),
+ 	       "the platform's counter reset clears every field before last_rx_type_info");
+ 
+@@ -2097,6 +2099,32 @@ static void test_rx_stats(void)
+ 	deframe(rti(1, 0, 2, 0, 0, 0));
+ 	CHECK(eng.st.rx_framed > f0 && eng.st.rx_acquired == 2 && eng.rx_any);	// once, however often it is framed
+ 
++	// F03 (research/29k): which kind of unusable. SIMULATED register values: they test the driver's reading of
++	// RX_TYPE_INFO, not what the modem reports on air. Each kind counts with unusable, once per framing, nothing goes up
++	{
++		static const struct {
++			uint32_t rti;
++			uint8_t usbd, reserved, rc;
++		} kinds[] = {
++			{ 0x00000B00u | 2u, 1, 0, 0 },		// data sync, type 11: USBD
++			{ 0x00000C00u | 2u, 0, 1, 0 },		// data sync, type 12: reserved
++			{ 0x00000F00u | 2u, 0, 1, 0 },		// type 15
++			{ 0x00000300u | 3u, 0, 0, 1 },		// reverse channel sync
++			{ 0x00000000u, 0, 0, 0 },		// no sync type, no voice number
++		};
++		for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
++			uint32_t u0 = eng.st.rx_unusable, fr0 = eng.st.rx_framed, b0 = eng.st.rx_usbd,
++				 r0 = eng.st.rx_dt_reserved, c0 = eng.st.rx_rc, csbk0 = eng.st.rx_csbk, data0 = eng.st.rx_data;
++			tick(false);
++			deframe(kinds[k].rti | 2u << 4);
++			uint32_t d = eng.st.rx_framed - fr0;
++			CHECK(d >= 1u && eng.st.rx_unusable - u0 == d);
++			CHECK(eng.st.rx_usbd - b0 == kinds[k].usbd * d && eng.st.rx_dt_reserved - r0 == kinds[k].reserved * d &&
++			      eng.st.rx_rc - c0 == kinds[k].rc * d);
++			CHECK(eng.st.rx_csbk == csbk0 && eng.st.rx_data == data0);
++		}
++	}
++
+ 	// Lost on silence, then a new reception
+ 	uint32_t lost = eng.st.rx_lost;
+ 	for (int i = 0; i < 14; i++) {
+diff --git a/tests/host/t3MsTest.c b/tests/host/t3MsTest.c
+index 9855624f..c07be2ea 100644
+--- a/tests/host/t3MsTest.c
++++ b/tests/host/t3MsTest.c
+@@ -542,6 +542,258 @@ static void test_other_fid(void)
+ 	CHECK(ms.state == T3_CAMPED && !t3_ms_other_fid(&ms, T, &fid), "camped: not shown");
+ }
+ 
++// A data header counts in crc_bad only when its CRC fails: a good one that isn't a UDT's (here an unconfirmed packet
++// data header, DPF 2, 361-1 9.3.6) is another service's, ignored
++static void test_data_header_crc(void)
++{
++	setup();
++	t3_ms_t ms;
++	t3_ms_start(&ms, &cfg, T);
++	poll_all(&ms);
++	adv(&ms, 100);
++	uint8_t d[T3_CSBK_BYTES] = { 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x02, 0x81, 0x00 };
++	t3_crc_append(d, T3_CRC_MASK_DATA_HDR);
++	rx(&ms, 1, T3_DT_DATA_HDR, CC, d);
++	CHECK(ms.st.crc_bad == 0 && ms.st.csbk == 0 && ms.state == T3_HUNT, "a good packet data header: not a CRC failure");
++	d[3] ^= 0x10;
++	rx(&ms, 1, T3_DT_DATA_HDR, CC, d);
++	CHECK(ms.st.crc_bad == 1 && ms.st.crc_taken == 0, "a failed one is (%u)", (unsigned)ms.st.crc_bad);
++	t3_crc_append(d, T3_CRC_MASK_CSBK);
++	rx(&ms, 1, T3_DT_DATA_HDR, CC, d);
++	CHECK(ms.st.crc_bad == 2, "a CSBK's mask on a data header fails");
++}
++
++// An independent CRC for the tests below: ETSI TS 102 361-1 B.3.12 written out bit by bit (CCITT, MSB first, init 0,
++// inverted), then the data type's mask (Table B.21). Not the engine's routine: what a header must carry
++static uint16_t crc_n(const uint8_t *d, size_t n)
++{
++	uint16_t c = 0;
++	for (size_t i = 0; i < n; i++) {
++		for (int b = 7; b >= 0; b--) {
++			bool in = ((d[i] >> b) & 1u) != 0;
++			bool top = (c & 0x8000u) != 0;
++			c = (uint16_t)(c << 1);
++			if (in != top) {
++				c ^= 0x1021u;
++			}
++		}
++	}
++	return (uint16_t)~c;
++}
++
++static void crc_put(uint8_t d[T3_CSBK_BYTES], uint16_t mask)
++{
++	uint16_t c = (uint16_t)(crc_n(d, 10) ^ mask);
++	d[10] = (uint8_t)(c >> 8);
++	d[11] = (uint8_t)c;
++}
++
++#if CONFIG_DMR_RX_STATS
++#define RJ(ms)	((ms).st.rejected)
++#else
++#define RJ(ms)	0u
++#endif
++
++// F01 (research/29k): a data header's integrity and its meaning are judged apart. Only a failed CRC counts in crc_bad;
++// a good header the engine doesn't take (not a UDT's format or opcode, a SAP it doesn't serve) is rejected, as before,
++// and counted as rejected where the receive diagnostics are built. None of them opens a UDT
++static void test_udt_header_cases(void)
++{
++	setup();
++	t3_ms_t ms;
++	t3_ms_start(&ms, &cfg, T);
++	poll_all(&ms);
++	adv(&ms, 100);
++	t3_udt_t h = { .op = T3_OP_C_UDTHD, .group = true, .format = T3_UDTF_ISO7, .dst = TG_A, .src = 1234, .blocks = 1 };
++	uint8_t good[T3_CSBK_BYTES], d[T3_CSBK_BYTES];
++	t3_udt_build(&h, good);
++	memcpy(d, good, sizeof d);
++	crc_put(d, 0xCCCCu);
++	CHECK(memcmp(d, good, sizeof d) == 0, "the engine's UDT header carries the standard CRC");
++	static const struct {
++		const char *what;
++		uint8_t at, and_mask, or_bits;	// d[at] = (d[at] & and_mask) | or_bits, then the CRC again
++		bool keep_crc;			// true: leave the CRC as built (then flip a payload bit: an invalid CRC)
++		bool opens, crc_bad;
++	} cases[] = {
++		{ "a supported UDT header", 0, 0xFF, 0x00, false, true, false },
++		{ "a good CRC, DPF 2 (another data format)", 0, 0xF0, 0x02, false, false, false },
++		{ "a good CRC, an opcode that isn't a UDT's", 9, 0xC0, 0x3E, false, false, false },
++		{ "a good CRC, SAP 1 (malformed for a UDT)", 1, 0x0F, 0x10, false, false, false },
++		{ "an invalid CRC", 3, 0xFF, 0x00, true, false, true },
++	};
++	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
++		memcpy(d, good, sizeof d);
++		d[cases[i].at] = (uint8_t)((d[cases[i].at] & cases[i].and_mask) | cases[i].or_bits);
++		if (cases[i].keep_crc) {
++			d[cases[i].at] ^= 0x01u;
++		} else {
++			crc_put(d, 0xCCCCu);
++		}
++		uint32_t bad = ms.st.crc_bad, rej = RJ(ms);
++		ms.udt_rx.open = false;
++		rx(&ms, 1, T3_DT_DATA_HDR, CC, d);
++		CHECK(ms.udt_rx.open == cases[i].opens, "%s: opens %u", cases[i].what, ms.udt_rx.open);
++		CHECK(ms.st.crc_bad - bad == (cases[i].crc_bad ? 1u : 0u), "%s: crc_bad +%u", cases[i].what,
++		      (unsigned)(ms.st.crc_bad - bad));
++		CHECK(RJ(ms) - rej == (CONFIG_DMR_RX_STATS && !cases[i].opens && !cases[i].crc_bad ? 1u : 0u),
++		      "%s: rejected +%u", cases[i].what, (unsigned)(RJ(ms) - rej));
++		CHECK(ms.st.crc_taken == 0 && ms.state == T3_HUNT, "%s: nothing taken", cases[i].what);
++		adv(&ms, 60);
++	}
++}
++
++#if CONFIG_DMR_RX_STATS
++typedef struct {
++	uint32_t csbk, crc_bad, mbc_hdr, unknown, rejected, done, orphan, learned;
++} cats_t;
++
++static cats_t cats(const t3_ms_t *ms)
++{
++	return (cats_t){ ms->st.csbk, ms->st.crc_bad, ms->st.mbc_hdr, ms->st.unknown, ms->st.rejected, ms->st.mbc_done,
++			 ms->st.mbc_orphan, ms->st.learned };
++}
++
++#define DIFF(a, b, f)	((unsigned)((b).f - (a).f))
++static void expect_cats(const char *what, cats_t a, cats_t b, unsigned csbk, unsigned hdr, unsigned unknown,
++			unsigned rejected, unsigned done, unsigned orphan, unsigned crc_bad)
++{
++	CHECK(DIFF(a, b, csbk) == csbk && DIFF(a, b, mbc_hdr) == hdr && DIFF(a, b, unknown) == unknown &&
++	      DIFF(a, b, rejected) == rejected && DIFF(a, b, done) == done && DIFF(a, b, orphan) == orphan &&
++	      DIFF(a, b, crc_bad) == crc_bad,
++	      "%s: csbk +%u mbc_hdr +%u unknown +%u rejected +%u mbc_done +%u orphan +%u crc_bad +%u", what,
++	      DIFF(a, b, csbk), DIFF(a, b, mbc_hdr), DIFF(a, b, unknown), DIFF(a, b, rejected), DIFF(a, b, done),
++	      DIFF(a, b, orphan), DIFF(a, b, crc_bad));
++}
++#endif
++
++// F02 and F04 (research/29k): what t3.csbk counts (every CSBK and MBC header with a good CRC, as before: the key is
++// not redefined), told apart from the four things it could be taken for by the receive diagnostics' counts
++// (CONFIG_DMR_RX_STATS): single CSBKs (csbk - mbc_hdr), CRC-good headers (csbk), parsed (csbk - unknown) and whole
++// PDUs (single parsed + mbc_done). The MBC rules of 361-1 7.4 that the engine keeps: the header's own CRC, the last
++// block's CRC over the continuation, one header per slot, the next block within 130 ms, nothing taken incomplete
++static void test_csbk_categories(void)
++{
++	setup();
++	t3_ms_t ms;
++	hunt_to_ours(&ms);
++	camp(&ms, 120);
++	uint8_t d[T3_CSBK_BYTES];
++	t3_csbk_t b = { .lb = false, .op = T3_OP_C_BCAST };
++	b.u.bcast.type = T3_ANN_CHAN_FREQ;
++	b.u.bcast.syscode = ours;
++	b.u.bcast.parms2 = 2000;
++	t3_cdef_t c = { 0, 0, 2000, 465000000u, 460000000u };
++
++	// A continuation whose channel definition type isn't 0 (Table 7.103 has others) but whose CRC is good: the
++	// engine can't use it, which is not a CRC failure
++	t3_cdef_t c1 = c;
++	c1.cdeftype = 1;
++	t3_csbk_build(&b, T3_CRC_MASK_MBC_HDR, d);
++	rx(&ms, 1, T3_DT_MBC_HDR, CC, d);
++	adv(&ms, 60);
++	uint32_t bad = ms.st.crc_bad, learned = ms.st.learned;
++	t3_cdef_build(&c1, b.op, d);
++	rx(&ms, 1, T3_DT_MBC_CONT, CC, d);
++	CHECK(ms.st.crc_bad == bad && ms.st.learned == learned, "an unsupported CdefType: not a CRC failure, not taken");
++	camp(&ms, 120);
++#if CONFIG_DMR_RX_STATS
++	cats_t a = cats(&ms);
++	t3_csbk_t al = { .lb = true, .op = T3_OP_C_ALOHA };
++	al.u.aloha.syscode = ours;
++	send(&ms, 1, CC, &al);
++	expect_cats("a single C_ALOHA", a, cats(&ms), 1, 0, 0, 0, 0, 0, 0);
++	a = cats(&ms);
++	memset(d, 0, sizeof d);
++	d[0] = 0x80u | 0x3Eu;	// LB, an opcode 361-4 doesn't define
++	crc_put(d, 0xA5A5u);
++	rx(&ms, 1, T3_DT_CSBK, CC, d);
++	expect_cats("an unknown opcode", a, cats(&ms), 1, 0, 1, 0, 0, 0, 0);
++	a = cats(&ms);
++	d[1] = 0x10;		// another FID
++	crc_put(d, 0xA5A5u);
++	rx(&ms, 1, T3_DT_CSBK, CC, d);
++	expect_cats("another FID", a, cats(&ms), 1, 0, 1, 0, 0, 0, 0);
++	a = cats(&ms);
++	adv(&ms, 60);
++	send_mbc(&ms, 1, &b, &c);
++	expect_cats("a whole MBC", a, cats(&ms), 1, 1, 0, 0, 1, 0, 0);
++	a = cats(&ms);
++	adv(&ms, 60);
++	t3_csbk_build(&b, T3_CRC_MASK_MBC_HDR, d);
++	rx(&ms, 1, T3_DT_MBC_HDR, CC, d);
++	adv(&ms, 300);
++	t3_cdef_build(&c, b.op, d);
++	rx(&ms, 1, T3_DT_MBC_CONT, CC, d);
++	expect_cats("a header, its continuation late", a, cats(&ms), 1, 1, 0, 0, 0, 1, 0);
++	a = cats(&ms);
++	rx(&ms, 1, T3_DT_MBC_CONT, CC, d);
++	expect_cats("a continuation alone", a, cats(&ms), 0, 0, 0, 0, 0, 1, 0);
++	// Interleaved slots: slot 1's header, a CSBK on slot 2, slot 1's continuation: whole
++	a = cats(&ms);
++	adv(&ms, 60);
++	t3_csbk_build(&b, T3_CRC_MASK_MBC_HDR, d);
++	rx(&ms, 1, T3_DT_MBC_HDR, CC, d);
++	adv(&ms, 30);
++	send(&ms, 2, CC, &al);
++	adv(&ms, 30);
++	t3_cdef_build(&c, b.op, d);
++	rx(&ms, 1, T3_DT_MBC_CONT, CC, d);
++	expect_cats("slots interleaved", a, cats(&ms), 2, 1, 0, 0, 1, 0, 0);
++	// The same continuation again: its header is used up
++	a = cats(&ms);
++	rx(&ms, 1, T3_DT_MBC_CONT, CC, d);
++	expect_cats("a duplicate continuation", a, cats(&ms), 0, 0, 0, 0, 0, 1, 0);
++	// The unsupported CdefType above, counted
++	a = cats(&ms);
++	adv(&ms, 60);
++	t3_csbk_build(&b, T3_CRC_MASK_MBC_HDR, d);
++	rx(&ms, 1, T3_DT_MBC_HDR, CC, d);
++	adv(&ms, 60);
++	t3_cdef_build(&c1, b.op, d);
++	rx(&ms, 1, T3_DT_MBC_CONT, CC, d);
++	expect_cats("an unsupported CdefType", a, cats(&ms), 1, 1, 0, 1, 0, 0, 0);
++	// A header with a bad CRC: its continuation has nothing to join
++	a = cats(&ms);
++	adv(&ms, 60);
++	t3_csbk_build(&b, T3_CRC_MASK_MBC_HDR, d);
++	d[4] ^= 0x01u;
++	rx(&ms, 1, T3_DT_MBC_HDR, CC, d);
++	adv(&ms, 60);
++	t3_cdef_build(&c, b.op, d);
++	rx(&ms, 1, T3_DT_MBC_CONT, CC, d);
++	expect_cats("a failed header", a, cats(&ms), 0, 0, 0, 0, 0, 1, 1);
++	// A standard MBC of three blocks (7.4: the intermediate block carries no CRC, the last block's CRC covers both
++	// continuations): the engine takes two-block MBCs only (and the FID 0x08 grant), so it must not take this one.
++	// What it does count is recorded in 29k (the intermediate block is checked as if it were a last block)
++	a = cats(&ms);
++	adv(&ms, 60);
++	t3_csbk_build(&b, T3_CRC_MASK_MBC_HDR, d);
++	rx(&ms, 1, T3_DT_MBC_HDR, CC, d);
++	adv(&ms, 60);
++	uint8_t mid[T3_CSBK_BYTES], last[T3_CSBK_BYTES];
++	t3_cdef_build(&c, b.op, mid);
++	mid[0] &= 0x7Fu;	// LB 0
++	memcpy(last, mid, sizeof last);
++	last[0] |= 0x80u;
++	uint8_t both[2 * T3_CSBK_BYTES - 2];
++	memcpy(both, mid, T3_CSBK_BYTES);
++	memcpy(both + T3_CSBK_BYTES, last, T3_CSBK_BYTES - 2);
++	uint16_t crc = crc_n(both, sizeof both);
++	last[10] = (uint8_t)(crc >> 8);
++	last[11] = (uint8_t)crc;
++	rx(&ms, 1, T3_DT_MBC_CONT, CC, mid);
++	adv(&ms, 60);
++	rx(&ms, 1, T3_DT_MBC_CONT, CC, last);
++	cats_t z = cats(&ms);
++	CHECK(DIFF(a, z, done) == 0 && DIFF(a, z, learned) == 0 && ms.st.crc_taken == 0,
++	      "a three-block standard MBC is not taken (unsupported): crc_bad +%u rejected +%u orphan +%u",
++	      DIFF(a, z, crc_bad), DIFF(a, z, rejected), DIFF(a, z, orphan));
++	printf("# three-block MBC (unsupported): crc_bad +%u rejected +%u orphan +%u\n", DIFF(a, z, crc_bad),
++	       DIFF(a, z, rejected), DIFF(a, z, orphan));
++#endif
++}
++
+ static void test_slc(void)
+ {
+ 	setup();
+@@ -1004,6 +1256,9 @@ int main(void)
+ 	test_slc();
+ 	test_other();
+ 	test_other_fid();
++	test_data_header_crc();
++	test_udt_header_cases();
++	test_csbk_categories();
+ 	test_learn();
+ 	test_monitor_emergency();
+ 	test_adjacent();
+diff --git a/tests/host/t3ViewTest.c b/tests/host/t3ViewTest.c
+index bd0a0290..9449d664 100644
+--- a/tests/host/t3ViewTest.c
++++ b/tests/host/t3ViewTest.c
+@@ -112,7 +112,7 @@ int main(void)
+ 	wide.mgr.last_fail = RADIO_T3_FAIL_NO_CTRL;
+ 	wide.mgr.stop_why = RADIO_T3_WHY_RESTART;
+ 	section(mgr_section, text, &full);
+-	CHECK(!full && has(text, "t3m.built=1\nt3m.diag=6\n") && has(text, "t3m.listens=") && has(text, "t3m.staged_ctrl=") &&
++	CHECK(!full && has(text, "t3m.built=1\nt3m.diag=7\n") && has(text, "t3m.listens=") && has(text, "t3m.staged_ctrl=") &&
+ 	      has(text, "t3m.last_fail=no_control") && has(text, "t3m.stop_why=restart") && has(text, "t3m.sent=") &&
+ 	      has(text, "t3m.no_id=") && has(text, "t3m.radio_id_set=0") && has(text, "t3m.staged_own_id_set=1"));
+ 	// ... and the receive chain's (t3_rx_diag), every count at its widest and the levels at their longest
+@@ -147,6 +147,21 @@ int main(void)
+ 	CHECK(has(text, "\nt3rx.short=7\n") && has(text, "\nt3rx.rep_bad=9\n") && has(text, "\nt3rx.bursts=0\n"));
+ 	// No residual value (Phase 10.7 privacy review: one constant residual is a CRC convention's mask), no content
+ 	CHECK(!has(text, "last_res") && !has(text, "=0x0000\n"));
++#if CONFIG_DMR_RX_STATS
++	// t3m.diag 7: what the engine made of the good bursts, each from its own field
++	static const char *const pdu[] = { "mbc_hdr", "unknown", "rejected", "mbc_done", "mbc_orphan" };
++	for (unsigned i = 0; i < 5u; i++) {
++		wide.pdu[i] = 100u + i;
++	}
++	section(rxd_section, text, &full);
++	for (unsigned i = 0; i < 5u; i++) {
++		char key[48];
++		snprintf(key, sizeof key, "\nt3rx.pdu_%s=%u\n", pdu[i], 100u + i);
++		CHECK(has(text, key));
++	}
++#else
++	CHECK(!has(text, "t3rx.pdu_"));
++#endif
+ #endif
+ 
+ 	printf("t3ViewTest: %d failures\n", failures);
+-- 
+2.43.0
+

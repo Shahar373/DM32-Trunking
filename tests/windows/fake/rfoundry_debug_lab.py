@@ -6,7 +6,7 @@
 the full walk "view --json" with invented counters, scaled by DM32_FAKE_LAB_N, and on purpose also serves keys the
 collector must drop (an invented system code, own ID, call target, frequency, the last CSBK hex and a residual
 value). DM32_FAKE_LAB_TX=1 adds a transmit indicator. DM32_FAKE_LAB_FW: "p103" an image with neither t3_mgr,
-t3_rx_diag nor dmr_rx (the installed Phase 10.3), "p1010" one without dmr_rx and t3m.diag, "p1011" profile C (t3m.diag=6 and freq_diag), "noguard" a lab_no_rf=0
+t3_rx_diag nor dmr_rx (the installed Phase 10.3), "p1010" one without dmr_rx and t3m.diag, "p1011" profile C (t3m.diag=6 and freq_diag), "p1012" profile B with t3m.diag=7 (t3rx.pdu_* and the unusable kinds), "noguard" a lab_no_rf=0
 image. DM32_FAKE_LAB_TOOL=upstream: a debug tool that names none of the overlay's sections (argparse's refusal);
 the walk still works. DM32_FAKE_LAB_RESET=1 serves the modem counters cleared. Each call's arguments go to
 DM32_FAKE_LAB_LOG when set. No serial port is opened."""
@@ -56,6 +56,12 @@ def firmware(n, tx):
                              "freqdiag.afc_status_raw": "0x0202", "freqdiag.samples": str(4 * n),
                              "freqdiag.invalid_samples": str(4 * n), "freqdiag.rate_limited": "0",
                              "freqdiag.user_trim_ppb": "0"}
+    if fw == "p1012":
+        data["t3_mgr"]["t3m.diag"] = "7"
+        data["t3_rx_diag"].update({"t3rx.pdu_mbc_hdr": "0", "t3rx.pdu_unknown": str(n), "t3rx.pdu_rejected": "0",
+                                   "t3rx.pdu_mbc_done": "0", "t3rx.pdu_mbc_orphan": "0"})
+        data["dmr_rx"].update({"dmrrx.unusable": str(3 * n), "dmrrx.usbd": str(n), "dmrrx.dt_reserved": "0",
+                               "dmrrx.rc": str(2 * n)})
     if fw == "noguard":
         data["core"]["lab_no_rf"] = "0"
     if os.environ.get("DM32_FAKE_LAB_RESET") == "1" and "dmr_rx" in data:

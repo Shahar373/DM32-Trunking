@@ -229,6 +229,18 @@ class Lab(unittest.TestCase):
         self.assertTrue(lab.MONOTONIC.match("freqdiag.samples"))
         self.assertFalse(any("hz" in k for k in keys if k.startswith("freqdiag.")))
 
+    def test_burst_and_pdu_classes_are_kept(self):
+        # t3m.diag 7 (patch 0013, research/29k): the engine's PDU classes and the modem's unusable kinds are counts
+        os.environ["DM32_FAKE_LAB_FW"] = "p1012"
+        doc = self.collect("p7", 2)
+        self.assertEqual(doc["diag"]["t3m.diag"], "7")
+        keys = doc["samples"][-1]["keys"]
+        for k in ("t3rx.pdu_mbc_hdr", "t3rx.pdu_unknown", "t3rx.pdu_rejected", "t3rx.pdu_mbc_done",
+                  "t3rx.pdu_mbc_orphan", "dmrrx.usbd", "dmrrx.dt_reserved", "dmrrx.rc"):
+            self.assertIn(k, keys)
+            self.assertTrue(lab.MONOTONIC.match(k), k)
+        self.assertEqual(keys["dmrrx.usbd"], "2")
+
     def test_upstream_debug_tool_falls_back_to_the_walk(self):
         # A debug tool without the overlay's section names (the pinned upstream one): the keys come from one full
         # "view" walk, the sections are marked "walk", and every call is still a view

@@ -118,6 +118,105 @@ class AgainstFirmware(unittest.TestCase):
             else:
                 self.assertFalse(crc, c["name"])                          # strict: every reject case fails the CRC
 
+    # ---- Phase 10.12 (research/29k): BPTC(196,96) and Golay(20,8) conformance, error patterns by class ----
+    # 361-1 B.1.1: a product of Hamming(15,11,3) rows and Hamming(13,9,3) columns; B.3.1: Golay(20,8), distance 8 with
+    # the overall parity bit. The bursts are the independent generator's; the firmware's decoder must correct what the
+    # code guarantees, and on everything else a strict receiver must never take a wrong payload as valid.
+
+    @staticmethod
+    def tx_pos(row, col):
+        """The transmitted BPTC bit (0-195) holding code matrix bit (row, col): flat index 1 + 15 row + col."""
+        return ((1 + 15 * row + col) * 181) % 196
+
+    def bursts(self, pdu, flip_sets, st_flip_sets=None, cc=1, dt=s.DT_CSBK):
+        info_pos = list(range(98)) + list(range(166, 264))
+        st_pos = list(range(98, 108)) + list(range(156, 166))
+        lines = []
+        for i, flips in enumerate(flip_sets):
+            b = s.burst(cc, dt, pdu)
+            for f in flips:
+                b[info_pos[f]] ^= 1
+            for f in (st_flip_sets[i] if st_flip_sets else ()):
+                b[st_pos[f]] ^= 1
+            lines.append("B " + s.bytes_from_bits(b).hex())
+        return [ln.split() for ln in self.run_ref(lines)]
+
+    def good_pdu(self):
+        return s.pdu_from(s.c_aloha(s.syscode("large", 3, 1, 1)))
+
+    def test_bptc_clean_and_every_single_error(self):
+        pdu = self.good_pdu()
+        got = self.bursts(pdu, [()] + [(j,) for j in range(196)])
+        self.assertEqual(got[0][4:7], ["0", pdu.hex(), "1"])               # clean: nothing corrected
+        r3 = (0 * 181) % 196                                              # R(3): outside the code matrix
+        for j, f in enumerate(got[1:]):
+            self.assertEqual(f[5:7], [pdu.hex(), "1"], j)
+            self.assertEqual(int(f[4]), 0 if j == r3 else 1, j)
+
+    def test_bptc_two_errors_in_one_row_are_corrected(self):
+        # Two errors in a row defeat its Hamming(15,11); each column then holds one, which the column code corrects
+        pdu = self.good_pdu()
+        sets = [(self.tx_pos(r, c1), self.tx_pos(r, c2)) for r in range(13) for c1, c2 in ((0, 14), (3, 7), (10, 11))]
+        for f in self.bursts(pdu, sets):
+            self.assertEqual(f[5:7], [pdu.hex(), "1"], f)
+
+    def test_bptc_uncorrectable_never_passes_as_valid(self):
+        # A 2x2 square (two rows and two columns with two errors each) is beyond a product of distance-3 codes; so is
+        # random heavy damage. Whatever the decoder returns, a wrong payload must not pass the CRC (strict receiver)
+        pdu = self.good_pdu()
+        sq = [tuple(self.tx_pos(r, c) for r in rr for c in cc)
+              for rr in ((0, 1), (2, 8), (5, 12)) for cc in ((0, 1), (4, 13), (9, 14))]
+        rng = random.Random(1012)
+        heavy = [tuple(rng.sample(range(196), k)) for k in range(4, 40) for _ in range(30)]
+        got = self.bursts(pdu, sq + heavy)
+        for f in got[:len(sq)]:
+            self.assertTrue(f[4] == "-1" or f[5] != pdu.hex(), f)          # not silently "corrected" to the original
+            self.assertFalse(f[5] != pdu.hex() and f[6] == "1", f)
+        wrong_valid = [f for f in got if f[5] != pdu.hex() and f[6] == "1"]
+        self.assertEqual(wrong_valid, [])
+        print("# bptc uncorrectable: %d patterns, %d reported -1, %d decoded back to the original" %
+              (len(got), sum(f[4] == "-1" for f in got), sum(f[5] == pdu.hex() for f in got)))
+
+    def test_golay_corrects_three_and_detects_four(self):
+        # Slot type Golay(20,8): every pattern of up to 3 errors corrected, for every data type; every pattern of 4
+        # detected (distance 8: no codeword lies within 3 of a word 4 away from another)
+        import itertools
+        pdu = self.good_pdu()
+        rng = random.Random(8)
+        upto3 = [()] + [c for k in (1, 2, 3) for c in itertools.combinations(range(20), k)]
+        for cc, dt in ((1, 3), (15, 0), (0, 15), (9, 6)):
+            pats = upto3 if (cc, dt) == (1, 3) else rng.sample(upto3, 200)
+            got = self.bursts(pdu, [()] * len(pats), pats, cc=cc, dt=dt)
+            for p, f in zip(pats, got):
+                self.assertEqual(f[1:4], ["1", str(cc), str(dt)], (cc, dt, p))
+        four = list(itertools.combinations(range(20), 4))
+        got = self.bursts(pdu, [()] * len(four), four)
+        self.assertEqual([p for p, f in zip(four, got) if f[1] == "1"], [])
+
+    def test_golay_beyond_four_never_reads_as_the_sent_type(self):
+        # 5 to 20 errors: the decoder may find another codeword (that burst is then another kind), but never the one sent
+        # without saying so: whatever it reports, it isn't "ok, CC 1, CSBK" by accident unless the pattern is a codeword
+        pdu = self.good_pdu()
+        rng = random.Random(9)
+        pats = [tuple(rng.sample(range(20), k)) for k in range(5, 21) for _ in range(40)]
+        got = self.bursts(pdu, [()] * len(pats), pats)
+        same = [p for p, f in zip(pats, got) if f[1:4] == ["1", "1", "3"]]
+        self.assertEqual(same, [])
+        print("# golay 5-20 errors: %d patterns, %d detected, %d read as another type" %
+              (len(pats), sum(f[1] == "0" for f in got), sum(f[1] == "1" for f in got)))
+
+    def test_malformed_bursts(self):
+        # FEC-clean bursts a strict receiver still refuses: reserved data types (361-1 Table 6.12: 12-15) and USBD (11)
+        # decode cleanly at this layer, so refusing them is the driver's and engine's job (hrc7000DmrTest, t3MsTest);
+        # a CSBK payload under another mask, and all-ones, fail the CSBK CRC
+        pdu = self.good_pdu()
+        for dt in (11, 12, 15):
+            f = self.bursts(pdu, [()], dt=dt)[0]
+            self.assertEqual(f[1:4], ["1", "1", str(dt)])
+        for bad in (s.pdu_from(s.c_aloha(s.syscode("large", 3, 1, 1)), 0xCCCC), bytes([0xFF]) * 12):
+            f = self.bursts(bad, [()])[0]
+            self.assertEqual((f[4], f[6]), ("0", "0"), bad.hex())
+
 
 if __name__ == "__main__":
     unittest.main()
