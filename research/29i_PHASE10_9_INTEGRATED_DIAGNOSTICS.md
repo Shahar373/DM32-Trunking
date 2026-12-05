@@ -235,9 +235,25 @@ identical. The 0007–0010 patch hashes are in `SYSMGR_P109_MANIFEST.txt`.
 
 ## 8. Regression results
 
-See the table filled in at commit time below (actual runs; failures and tests not run are listed).
+Run in this container on 2026-12-05 against overlay `b8e4341c`.
 
-<!-- REGRESSION -->
+| Suite | Result |
+|---|---|
+| `make check` (pin, repository rules incl. the PROPOSED gate) | PASS |
+| `make test` (upstream t3 host tests on the pin) | PASS (t3MsTest 34,398 checks, 0 failures) |
+| `make test-tier2` | PASS (24 tests, 0 failed) |
+| `make test-rxonly` (rxOnlyTest, control with the guard off, upstream suite on the overlay) | PASS |
+| `make test-simcore` | PASS (followed every call, 0 false) |
+| `make test-tools` | PASS (279 tests, 1 skipped: `test_real_images_sector_count` of the Phase 10.3 prep, because `build/fw-variants` now holds the 10.9 images) |
+| `make sim` | PASS (all scenarios; 225 of 225 grants followed) |
+| `tests/sysmgr/run.sh` (440 UI flows, records, round trip, rxOnly ×4, i18n, upstream suite) | PASS, run after patch 0011; the firmware has not changed since |
+| Overlay host tests touched by 0011 (hrc7000DmrTest, RxStats, dmrRxViewTest on and off, t3ViewTest) | PASS, re-run at the end |
+| `fw-variants --repro` (5 variants, twice) | PASS: `.bin` and stripped ELF identical |
+| Cross-board builds with `CONFIG_DMR_RX_STATS=y` (dm32, dm1801pro, rt10, db25d) | PASS, 0 warnings |
+| Windows CI (`windows-ps`: lab kit, Phase 10 / 10.3 kits, PROPOSED 10.9 kit) | see the commit's CI run |
+
+Not run: ARM boards (no ARM toolchain here); PowerShell locally (no `pwsh`: Windows CI only); anything on the radio;
+anything on air.
 
 ## 9. Update route (PROPOSED)
 
