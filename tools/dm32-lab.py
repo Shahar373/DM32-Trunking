@@ -12,14 +12,19 @@
                                                              read-only snapshots of the radio's counters
   dm32-lab.py compare BEFORE.json AFTER.json --case ID [--out DIR]
                                                              counter deltas, rates, the acceptance criteria
+  dm32-lab.py reference ANALYSIS.json [--freq-hz F] [--out DIR]
+                                                             AC0: is the bench signal itself good enough (the
+                                                             analyzer's report on the generator, before any radio)
   dm32-lab.py report DIR                                     every compare in DIR into one CSV and JSON
   dm32-lab.py bench-plan --case ID --approval FILE           prints the bench procedure for an approved case;
                                                              runs nothing, keys nothing
 
 Everything synthetic: invented system (Large model, net 3, sites 1-2), invented MS addresses, a placeholder lab
 frequency the approval replaces. collect runs only rfoundry_debug.py's "view" (a read) and keeps only counter keys
-from an allowlist: no subscriber or system identity, no frequency, no payload, no residual value. Results are
-PASS, FAIL or INCONCLUSIVE; a firmware counter is never an RF measurement (research/29g section 7).
+from an allowlist: no subscriber or system identity, no frequency, no payload, no residual value. A section the
+debug tool or the image does not know is taken from one full "view" walk instead, and the collection records which
+sections each image has and its diagnostic version (research/29i section 5). Results are PASS, FAIL or
+INCONCLUSIVE; a firmware counter is never an RF measurement (research/29g section 7).
 """
 import argparse
 import csv
@@ -278,21 +283,37 @@ def cmd_verify(a):
 
 # ---- collect (read-only) ----
 
-SECTIONS = ("core", "t3", "t3_mgr", "t3_rx_diag", "tasks", "dmr_call")
+SECTIONS = ("core", "t3", "t3_mgr", "t3_rx_diag", "dmr_rx", "tasks", "dmr_call")
+# How a section's keys are recognized in a full walk (an image or a debug tool without the section's name)
+SECTION_KEYS = {"core": "state", "t3": "t3.", "t3_mgr": "t3m.", "t3_rx_diag": "t3rx.", "dmr_rx": "dmrrx.",
+                "tasks": "tasks.", "dmr_call": "call."}
+# What the image says about its own diagnostics (research/29i 5): view version, the overlay's t3m.diag (5 from
+# patch 0011; absent before), the receive-only build flag, whether the modem counters are built in
+DIAG_KEYS = ("view", "t3m.diag", "lab_no_rf", "can_tx", "t3rx.built", "dmrrx.built", "dmrrx.have")
 # The keys kept: counts, states, levels and flags. Everything else (IDs, the system code, frequencies, channel numbers,
 # payload hex, a residual value) is dropped before it is written, and only the number dropped is recorded
 ALLOW = [re.compile(p) for p in (
-    r"^(state|last_tx_ms|last_rx_ms|tx_auto|wakes)$",
+    r"^(state|last_tx_ms|last_rx_ms|tx_auto|wakes|view|can_tx|lab_no_rf)$",
     r"^t3\.(built|tx_built|on|state|reg|ticks|csbk|crc_bad|grants|followed|unmapped|returns|hunts|foreign|learned|"
     r"sent|ra_tries|send_fail|at_known|at_busy|last_rx_op|last_rx_age_ms|last_tx_op|last_tx_age_ms|cc|slot|"
     r"lent|lent_calls)$",
     r"^t3m\.[a-z_]+$",
     r"^t3rx\.(?!last_res$)[a-z0-9_]+$",
+    r"^dmrrx\.[a-z0-9_]+$",
     r"^tasks\.[A-Za-z0-9_.]+$",
     r"^call\.[a-z_]*overflows$",
     r"^truncated$",
 )]
-COUNTERS_RESET_OK = ("t3.ticks",)
+# Counters that only grow within one epoch (research/29i 5.5): the modem's (cleared by RESET_COUNTERS and a restart),
+# the engine's and its tap's (cleared by every engine start, which t3m.starts counts) and the manager's (boot)
+MONOTONIC = re.compile(
+    r"^(t3\.(csbk|crc_bad|ticks|grants|hunts)|"
+    r"t3rx\.(bursts|slot1|slot2|csbk|mbc_hdr|mbc_cont|data_hdr|blocks|short|chip_ok|chip_bad|crc_ok|crc_bad|"
+    r"chip_ok_crc_bad|chip_bad_crc_ok|res_[a-z_]+|rep_bad|rssi_n)|"
+    r"dmrrx\.(ticks|bursts|acquired|lost|stale|restarts|late_entry|abnormal|voice|lc_header|terminator|csbk|data|"
+    r"idle|unusable|crc_bad|err_[a-z0-9]+|overflow)|"
+    r"t3m\.(listens|busy|loaded|unusable|no_id|starts|started|refused|stops|hunts|sent|scan_ended|reloads))$")
+DMRRX_ERRS = ("err_crc8", "err_golay", "err_qr", "err_cs", "err_crc16", "err_rs", "err_block")
 
 
 def filter_keys(snap):
@@ -314,37 +335,86 @@ def view_command(debug_tool, port, section):
     return cmd
 
 
-def poll_section(debug_tool, port, section, timeout=20):
-    r = subprocess.run(view_command(debug_tool, port, section), capture_output=True, text=True, timeout=timeout)
+def walk_command(debug_tool, port):
+    cmd = [sys.executable, debug_tool, "--port", port, "view", "--json"]
+    assert cmd[4] == "view"                       # every section by the firmware's next links: still only a read
+    return cmd
+
+
+def _run_view(cmd, timeout):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout).strip()[:200] or "exit %d" % r.returncode)
     return json.loads(r.stdout)
 
 
+def poll_section(debug_tool, port, section, timeout=20):
+    return _run_view(view_command(debug_tool, port, section), timeout)
+
+
+def poll_walk(debug_tool, port, timeout=60):
+    return _run_view(walk_command(debug_tool, port), timeout)
+
+
+def in_section(key, section):
+    p = SECTION_KEYS[section]
+    return key == p if not p.endswith(".") else key.startswith(p)
+
+
+def diag_summary(keys):
+    """The image's own word on its diagnostics, from the kept keys (None: the image does not say)"""
+    return {k: keys.get(k) for k in DIAG_KEYS}
+
+
 def cmd_collect(a):
     os.makedirs(a.out, exist_ok=True)
-    doc = {"format": "dm32-lab-collect/1", "label": a.label, "level": "PHYSICAL (firmware-reported)",
-           "sections": list(SECTIONS), "samples": [], "missing_sections": [], "dropped_keys": 0}
+    doc = {"format": "dm32-lab-collect/2", "label": a.label, "level": "PHYSICAL (firmware-reported)",
+           "sections": list(SECTIONS), "samples": [], "missing_sections": [], "dropped_keys": 0,
+           "availability": {}, "diag": {}}
     t0 = time.monotonic()
+    rank = {"absent": 0, "walk": 1, "section": 2}
     for i in range(a.count):
-        snap = {}
+        snap, failed = {}, []
         for s in SECTIONS:
             try:
                 snap.update(poll_section(a.debug_tool, a.port, s))
+                got = "section"
             except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
-                if s not in doc["missing_sections"]:
-                    doc["missing_sections"].append(s)
-                    print("# section %s not read: %s" % (s, e))
+                failed.append(s)
+                got = None
+                if i == 0:
+                    print("# section %s not read by name: %s" % (s, e))
+            if got:
+                doc["availability"][s] = got
+        if failed:
+            # One full walk: what this debug tool cannot name, or this image does not number the same, by its keys
+            try:
+                walk = poll_walk(a.debug_tool, a.port)
+            except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+                walk = {}
+                if i == 0:
+                    print("# full view walk not read: %s" % e)
+            for s in failed:
+                part = {k: v for k, v in walk.items() if in_section(k, s) or (s == "core" and "." not in k)}
+                if part and (s != "core" or "state" in part):
+                    snap.update(part)
+                    got = "walk"
+                else:
+                    got = "absent"
+                if rank[got] > rank[doc["availability"].get(s, "absent")] or s not in doc["availability"]:
+                    doc["availability"][s] = got
         keep, dropped = filter_keys(snap)
         doc["dropped_keys"] = max(doc["dropped_keys"], dropped)
         doc["samples"].append({"t": round(time.time(), 3), "mono": round(time.monotonic() - t0, 3), "keys": keep})
+        doc["diag"] = diag_summary(keep)
         if i + 1 < a.count:
             time.sleep(a.every)
     path = os.path.join(a.out, "%s.json" % a.label)
+    last = doc["samples"][-1]["keys"] if doc["samples"] else {}
+    doc["missing_sections"] = [s for s in SECTIONS if doc["availability"].get(s, "absent") == "absent"]
     with open(path, "w") as f:
         json.dump(doc, f, indent=1, sort_keys=True)
         f.write("\n")
-    last = doc["samples"][-1]["keys"] if doc["samples"] else {}
     with open(os.path.join(a.out, "%s.csv" % a.label), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(("key", "value"))
@@ -352,6 +422,15 @@ def cmd_collect(a):
             w.writerow((k, last[k]))
     print("# %s: %d snapshot(s), %d keys kept, %d dropped by the allowlist, missing sections: %s" %
           (path, len(doc["samples"]), len(last), doc["dropped_keys"], ", ".join(doc["missing_sections"]) or "none"))
+    walked = [s for s in SECTIONS if doc["availability"].get(s) == "walk"]
+    if walked:
+        print("# read from the full view walk (the debug tool or the image lacks the name): %s" % ", ".join(walked))
+    dg = doc["diag"]
+    print("# diagnostics: view %s, t3m.diag %s, lab_no_rf %s, can_tx %s, t3rx.built %s, dmrrx.built %s" %
+          tuple(dg.get(k) if dg.get(k) is not None else "absent" for k in
+                ("view", "t3m.diag", "lab_no_rf", "can_tx", "t3rx.built", "dmrrx.built")))
+    if dg.get("t3m.diag") is None:
+        print("# no t3m.diag: an image before patch 0011 (installed Phase 10.3 has neither t3_mgr nor t3_rx_diag)")
     return 0 if doc["samples"] and len(doc["missing_sections"]) < len(SECTIONS) else 2
 
 
@@ -379,6 +458,25 @@ def evaluate(before, after, seconds, case, crit):
 
     exp = case.get("expect", "observe")
     res = []
+    # AC9 one counter epoch: a counter that went down, or an engine start between the snapshots (each start clears
+    # t3.* and t3rx.*), makes every delta meaningless. Those criteria are then INCONCLUSIVE, not PASS or FAIL
+    went_down = sorted(k for k in f if MONOTONIC.match(k) and (d(k) or 0) < 0)
+    restarted = (d("t3m.starts") or 0) != 0
+    if went_down or restarted:
+        why = []
+        if restarted:
+            why.append("t3m.starts +%d: the engine started again (t3/t3rx cleared)" % d("t3m.starts"))
+        if went_down:
+            why.append("went down: %s (RESET_COUNTERS, a restart or a reboot)" % ", ".join(went_down[:6]))
+        res.append(("AC9_counter_epoch", "INCONCLUSIVE", "; ".join(why)))
+        for cid in {"valid": ("AC1_strict_crc", "AC2_hw_sw_agree", "AC4_decode"),
+                    "invalid": ("AC8_rejection", "AC2_hw_sw_agree")}.get(exp, ("AC2_hw_sw_agree",)):
+            res.append((cid, "INCONCLUSIVE", "counters from two epochs (AC9)"))
+        res.extend(r for r in _absolute(b, f, case, crit) if r[0] not in ("AC5_queues",))
+        res.append(("AC5_queues", "INCONCLUSIVE", "counters from two epochs (AC9)"))
+        return res
+    res.append(("AC9_counter_epoch", "PASS" if any(MONOTONIC.match(k) for k in f) else "INCONCLUSIVE",
+                "no counter went down, no engine start between the snapshots"))
     minb = crit.get("min_bursts", 100)
     bursts = d("t3rx.bursts")
     # AC1 strict CRC (valid signal) / AC8 rejection (corrupted)
@@ -438,6 +536,25 @@ def evaluate(before, after, seconds, case, crit):
     moved = {k: v for k, v in ov.items() if v}
     res.append(("AC5_queues", "INCONCLUSIVE" if not ov else "FAIL" if moved else "PASS",
                 "overflow counters %s" % (moved or ("none moved (%d read)" % len(ov)))))
+    # The modem's own counts (dmr_rx, patch 0011): what the HR_C7000 framed, an observation only
+    if "dmrrx.bursts" in f and "dmrrx.bursts" in b:
+        errs = ", ".join("%s +%d" % (e[4:], d("dmrrx." + e)) for e in DMRRX_ERRS if d("dmrrx." + e))
+        res.append(("OBS_modem_rx", "INFO", "framed +%s, acquired +%s, lost +%s, stale +%s, csbk +%s, crc_bad +%s, "
+                    "unusable +%s, failed checks: %s; in_sync %s" % (
+                        d("dmrrx.bursts"), d("dmrrx.acquired"), d("dmrrx.lost"), d("dmrrx.stale"), d("dmrrx.csbk"),
+                        d("dmrrx.crc_bad"), d("dmrrx.unusable"), errs or "none", f.get("dmrrx.in_sync"))))
+    res.extend(_absolute(b, f, case, crit))
+    return res
+
+
+def _absolute(b, f, case, crit):
+    """The criteria read from the snapshots' values, not their deltas (meaningful across a counter reset)"""
+    res = []
+
+    def d(k):
+        x, y = num(b.get(k)), num(f.get(k))
+        return None if x is None or y is None else y - x
+
     # AC6 memory: the heap does not shrink, every stack keeps its margin
     h0, h1 = num(b.get("tasks.heap_free")), num(f.get("tasks.heap_free"))
     mf = num(f.get("tasks.min_free"))
@@ -462,6 +579,8 @@ def evaluate(before, after, seconds, case, crit):
         alarms.append("last_tx_ms")
     if num(f.get("t3m.sent"), 0) != 0:
         alarms.append("t3m.sent")
+    if f.get("lab_no_rf") == "0":
+        alarms.append("lab_no_rf=0 (not a receive-only lab image)")
     have = any(k in f for k in ("t3.sent", "last_tx_ms"))
     res.append(("AC7_zero_tx", "FAIL" if alarms else "PASS" if have else "INCONCLUSIVE",
                 "TX indicators: %s" % (", ".join(alarms) or "none (firmware-reported, not an RF measurement)")))
@@ -478,8 +597,8 @@ def cmd_compare(a):
     rates = {}
     for k in sorted(sa["keys"]):
         x, y = num(sb["keys"].get(k)), num(sa["keys"].get(k))
-        if isinstance(x, int) and isinstance(y, int) and (k.startswith("t3rx.") or k.startswith("t3.")) and \
-                not k.endswith(("_ms", ".state", ".op")):
+        if isinstance(x, int) and isinstance(y, int) and (MONOTONIC.match(k) or (
+                (k.startswith("t3rx.") or k.startswith("t3.")) and not k.endswith(("_ms", ".state", ".op")))):
             rates[k] = {"delta": y - x, "per_s": round((y - x) / seconds, 3) if seconds > 0 else None}
     res = evaluate(sb["keys"], sa["keys"], seconds, case, m["criteria"])
     overall = "FAIL" if any(r[1] == "FAIL" for r in res) else "INCONCLUSIVE" if any(r[1] == "INCONCLUSIVE"
@@ -503,6 +622,89 @@ def cmd_compare(a):
         print("%-13s %-17s %s" % (r[1], r[0], r[2]))
     print("# %s %s: %s over %.1f s (%s)" % (case["id"], case["title"], overall, seconds, base + ".json"))
     return {"PASS": 0, "INCONCLUSIVE": 3, "FAIL": 1}[overall]
+
+
+REFERENCE_DEFAULTS = {"min_bursts": 100, "crc_ok_min": 0.99, "offset_levels_max": 0.3, "deviation": [0.85, 1.15],
+                      "outer_inner": [2.7, 3.3], "mer_db_min": 20.0}
+LEVEL_HZ = 648.0
+
+
+def reference(rep, crit, freq_hz=None):
+    """AC0: the bench signal as the analyzer saw it on the reference receiver, before any radio is judged
+    (research/29i 3). [(id, result, detail)], the overall verdict and a suggested correction. The thresholds are
+    this kit's engineering choices for a closed bench (the analyzer's own "ok" bounds), not ETSI limits."""
+    c = dict(REFERENCE_DEFAULTS, **crit.get("reference", {}))
+    res = []
+    b, lv = rep.get("bursts") or {}, rep.get("levels") or {}
+    n, ok = b.get("crc_checked", 0), b.get("crc_ok", 0)
+    if n < c["min_bursts"]:
+        res.append(("AC0_crc", "INCONCLUSIVE", "%d CSBK checked, under %d" % (n, c["min_bursts"])))
+    else:
+        fr = ok / n
+        res.append(("AC0_crc", "PASS" if fr >= c["crc_ok_min"] else "FAIL", "%d of %d valid (%.2f %%), need %.0f %%" %
+                    (ok, n, 100 * fr, 100 * c["crc_ok_min"])))
+    off = lv.get("offset_hz", lv.get("offset_hz_at_nominal_deviation"))
+    ol = lv.get("offset_levels")
+    corr = None
+    if ol is None or off is None:
+        res.append(("AC0_offset", "INCONCLUSIVE", "no offset measured"))
+    else:
+        ppm = " (%.2f ppm at the lab frequency)" % (off / freq_hz * 1e6) if freq_hz else ""
+        res.append(("AC0_offset", "PASS" if abs(ol) <= c["offset_levels_max"] else "FAIL",
+                    "%+.1f Hz = %+.3f level steps%s, need within %.2f steps (%.0f Hz)" %
+                    (off, ol, ppm, c["offset_levels_max"], c["offset_levels_max"] * LEVEL_HZ)))
+        if abs(ol) > c["offset_levels_max"]:
+            corr = round(-off)
+    ds = lv.get("deviation_scale")
+    if ds is None:
+        res.append(("AC0_deviation", "INCONCLUSIVE", "no deviation measured (IQ input needed)"))
+    else:
+        lo, hi = c["deviation"]
+        res.append(("AC0_deviation", "PASS" if lo <= ds <= hi else "FAIL", "scale %s, need %s..%s" % (ds, lo, hi)))
+    r = lv.get("outer_inner_ratio")
+    if r is None:
+        res.append(("AC0_linearity", "INCONCLUSIVE", "no outer/inner ratio"))
+    else:
+        lo, hi = c["outer_inner"]
+        res.append(("AC0_linearity", "PASS" if lo <= r <= hi else "FAIL", "outer/inner %s, need %s..%s" % (r, lo, hi)))
+    m = lv.get("mer_db")
+    if m is None:
+        res.append(("AC0_mer", "INCONCLUSIVE", "no MER"))
+    else:
+        res.append(("AC0_mer", "PASS" if m >= c["mer_db_min"] else "FAIL", "%s dB, need %s dB" % (m, c["mer_db_min"])))
+    overall = "NOT_READY" if any(x[1] == "FAIL" for x in res) else "INCONCLUSIVE" if any(
+        x[1] == "INCONCLUSIVE" for x in res) else "READY"
+    return res, overall, corr
+
+
+def cmd_reference(a):
+    m = load_matrix(a.matrix)
+    with open(a.analysis) as f:
+        rep = json.load(f)
+    res, overall, corr = reference(rep, m["criteria"], a.freq_hz)
+    notes = ["The offset is relative: generator against this receiver. Neither device's absolute frequency is known "
+             "unless both were checked against a reference (GPSDO or counter), and the DM32's own offset is not "
+             "measured here.",
+             "READY means the bench signal is fit to test the radio with; it says nothing about the radio."]
+    if corr is not None:
+        notes.append("Suggested: generate the loop again with dmr-tscc-synth.py iq --offset-hz %+d (pre-compensates "
+                     "against this receiver only), or retune the generator by %+d Hz; then analyze again." %
+                     (corr, corr))
+    out = {"format": "dm32-lab-reference/1", "analysis": a.analysis, "overall": overall,
+           "criteria": [{"id": r[0], "result": r[1], "detail": r[2]} for r in res], "suggested_offset_hz": corr,
+           "notes": notes, "level": "PHYSICAL (reference receiver)" if a.physical else "SIMULATION or file"}
+    od = a.out or os.path.dirname(os.path.abspath(a.analysis))
+    os.makedirs(od, exist_ok=True)
+    path = os.path.join(od, "reference-%s.json" % os.path.splitext(os.path.basename(a.analysis))[0])
+    with open(path, "w") as f:
+        json.dump(out, f, indent=1, sort_keys=True)
+        f.write("\n")
+    for r in res:
+        print("%-13s %-15s %s" % (r[1], r[0], r[2]))
+    for n_ in notes:
+        print("# " + n_)
+    print("# AC0 bench reference: %s (%s)" % (overall, path))
+    return {"READY": 0, "INCONCLUSIVE": 3, "NOT_READY": 1}[overall]
 
 
 def cmd_report(a):
@@ -618,6 +820,11 @@ def main(argv):
     p.add_argument("after")
     p.add_argument("--case", required=True)
     p.add_argument("--out")
+    p = sub.add_parser("reference")
+    p.add_argument("analysis", help="dmr-4fsk-analyze.py --json report of the reference receiver's capture")
+    p.add_argument("--freq-hz", type=float, help="the lab frequency, for the offset in ppm")
+    p.add_argument("--physical", action="store_true", help="the analysis is of a real bench capture")
+    p.add_argument("--out")
     p = sub.add_parser("report")
     p.add_argument("dir")
     p = sub.add_parser("bench-plan")
@@ -625,7 +832,7 @@ def main(argv):
     p.add_argument("--approval", required=True)
     a = ap.parse_args(argv)
     return {"matrix": cmd_matrix, "signals": cmd_signals, "verify": cmd_verify, "collect": cmd_collect,
-            "compare": cmd_compare, "report": cmd_report, "bench-plan": cmd_bench_plan}[a.cmd](a)
+            "compare": cmd_compare, "reference": cmd_reference, "report": cmd_report, "bench-plan": cmd_bench_plan}[a.cmd](a)
 
 
 if __name__ == "__main__":

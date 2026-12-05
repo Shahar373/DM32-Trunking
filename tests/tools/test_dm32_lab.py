@@ -58,7 +58,8 @@ class Lab(unittest.TestCase):
             json.dump(MINI, f)
 
     def tearDown(self):
-        for k in ("DM32_FAKE_LAB_LOG", "DM32_FAKE_LAB_N", "DM32_FAKE_LAB_TX"):
+        for k in ("DM32_FAKE_LAB_LOG", "DM32_FAKE_LAB_N", "DM32_FAKE_LAB_TX", "DM32_FAKE_LAB_FW", "DM32_FAKE_LAB_TOOL",
+                  "DM32_FAKE_LAB_RESET"):
             os.environ.pop(k, None)
         self.tmp.cleanup()
 
@@ -121,12 +122,16 @@ class Lab(unittest.TestCase):
             a = c.split()
             self.assertEqual(a[a.index("--port") + 2], "view", c)       # never anything but a read
 
-    def compare(self, case, after_patch=None):
+    def compare(self, case, after_patch=None, before_patch=None):
         b = self.collect("b", 0)
         a = self.collect("a", 1)
         a["samples"][-1]["t"] = b["samples"][-1]["t"] + 60
         if after_patch:
             a["samples"][-1]["keys"].update(after_patch)
+        if before_patch:
+            b["samples"][-1]["keys"].update(before_patch)
+            with open(os.path.join(self.d, "b.json"), "w") as f:
+                json.dump(b, f)
         with open(os.path.join(self.d, "a.json"), "w") as f:
             json.dump(a, f)
         code, text = quiet(lab.main, ["--matrix", self.mx, "compare", os.path.join(self.d, "b.json"),
@@ -191,6 +196,114 @@ class Lab(unittest.TestCase):
         self.assertEqual(obs[0][1], "INFO")
         self.assertIn("(0.5000)", obs[0][2])
         self.assertNotIn("AC1_strict_crc", [r[0] for r in rows])
+
+    def test_diagnostic_availability_is_recorded(self):
+        doc = self.collect("cur", 1)
+        self.assertEqual(doc["format"], "dm32-lab-collect/2")
+        self.assertEqual(doc["diag"]["t3m.diag"], "5")
+        self.assertEqual((doc["diag"]["lab_no_rf"], doc["diag"]["can_tx"], doc["diag"]["dmrrx.built"]), ("1", "1", "1"))
+        self.assertEqual(doc["availability"]["dmr_rx"], "section")
+        self.assertEqual(doc["availability"]["dmr_call"], "absent")
+        keys = doc["samples"][-1]["keys"]
+        self.assertIn("dmrrx.err_golay", keys)
+        self.assertIn("dmrrx.last_cc", keys)                     # a color code, not an address
+        # The installed Phase 10.3 image: no t3_mgr, t3_rx_diag or dmr_rx, said so, nothing invented
+        os.environ["DM32_FAKE_LAB_FW"] = "p103"
+        doc = self.collect("old", 1)
+        self.assertEqual(sorted(doc["missing_sections"]), ["dmr_call", "dmr_rx", "t3_mgr", "t3_rx_diag"])
+        self.assertIsNone(doc["diag"]["t3m.diag"])
+        self.assertIsNone(doc["diag"]["lab_no_rf"])
+        self.assertFalse(any(k.startswith(("t3rx.", "t3m.", "dmrrx.")) for k in doc["samples"][-1]["keys"]))
+
+    def test_upstream_debug_tool_falls_back_to_the_walk(self):
+        # A debug tool without the overlay's section names (the pinned upstream one): the keys come from one full
+        # "view" walk, the sections are marked "walk", and every call is still a view
+        os.environ["DM32_FAKE_LAB_TOOL"] = "upstream"
+        doc = self.collect("up", 1)
+        for s in ("t3_mgr", "t3_rx_diag", "dmr_rx"):
+            self.assertEqual(doc["availability"][s], "walk", s)
+        self.assertEqual(doc["availability"]["t3"], "section")
+        keys = doc["samples"][-1]["keys"]
+        self.assertIn("t3rx.crc_ok", keys)
+        self.assertIn("t3m.diag", keys)
+        for bad in ("t3.syscode", "t3.own_id", "t3.rx_hz", "t3rx.last_res", "channel_name"):
+            self.assertNotIn(bad, keys)                           # the walk brings every section: still filtered
+        with open(os.environ["DM32_FAKE_LAB_LOG"]) as f:
+            calls = [c.split() for c in f.read().split("\n") if c]
+        self.assertTrue(any(c[-2:] == ["view", "--json"] for c in calls))
+        for c in calls:
+            self.assertEqual(c[c.index("--port") + 2], "view")
+
+    def test_counter_epoch(self):
+        # An engine start between the snapshots clears t3/t3rx: the deltas are not judged
+        _, res, rep = self.compare("P1", {"t3m.starts": "2"})
+        self.assertEqual(res["AC9_counter_epoch"], "INCONCLUSIVE")
+        self.assertEqual(res["AC1_strict_crc"], "INCONCLUSIVE")
+        self.assertEqual(rep["overall"], "INCONCLUSIVE")
+        # A modem counter that went down (RESET_COUNTERS or a reboot)
+        _, res, _ = self.compare("P1", {"t3rx.crc_ok": "10", "t3rx.crc_bad": "290"}, {"dmrrx.bursts": "5000"})
+        self.assertEqual((res["AC9_counter_epoch"], res["AC1_strict_crc"]), ("INCONCLUSIVE", "INCONCLUSIVE"))
+        # ... but a transmission indicator still fails across a reset (it is read, not differenced)
+        _, res, _ = self.compare("P1", {"t3m.starts": "2", "t3.sent": "1"})
+        self.assertEqual(res["AC7_zero_tx"], "FAIL")
+        _, res, _ = self.compare("P1")
+        self.assertEqual(res["AC9_counter_epoch"], "PASS")
+        self.assertIn("OBS_modem_rx", res)
+
+    def test_image_without_the_no_rf_guard_fails_ac7(self):
+        os.environ["DM32_FAKE_LAB_FW"] = "noguard"
+        _, res, _ = self.compare("P1")
+        self.assertEqual(res["AC7_zero_tx"], "FAIL")
+
+    def analysis(self, **lv):
+        rep = {"bursts": {"crc_checked": 332, "crc_ok": 310, "raw_ber_reencode": 0.012562},
+               "levels": {"offset_hz": -3911.1, "offset_levels": round(-3911.1 / 648, 4), "deviation_scale": 0.9906,
+                          "outer_inner_ratio": 2.993, "mer_db": 15.01}}
+        rep["levels"].update(lv.pop("levels", {}))
+        rep["bursts"].update(lv.pop("bursts", {}))
+        path = os.path.join(self.d, "ref.json")
+        with open(path, "w") as f:
+            json.dump(rep, f)
+        return path
+
+    def test_reference_gate(self):
+        # The Phase 10.9 RF reference capture's figures: not a bench to judge the radio with
+        code, text = quiet(lab.main, ["--matrix", self.mx, "reference", self.analysis(), "--freq-hz", "446000000",
+                                      "--out", self.d])
+        self.assertEqual(code, 1, text)
+        with open(os.path.join(self.d, "reference-ref.json")) as f:
+            r = json.load(f)
+        res = {c["id"]: c["result"] for c in r["criteria"]}
+        self.assertEqual(r["overall"], "NOT_READY")
+        self.assertEqual((res["AC0_crc"], res["AC0_offset"], res["AC0_mer"]), ("FAIL", "FAIL", "FAIL"))
+        self.assertEqual((res["AC0_deviation"], res["AC0_linearity"]), ("PASS", "PASS"))
+        self.assertEqual(r["suggested_offset_hz"], 3911)
+        self.assertIn("relative", " ".join(r["notes"]))
+        self.assertIn("-8.77 ppm", text)
+        # A clean, centered capture is ready
+        code, _ = quiet(lab.main, ["--matrix", self.mx, "reference", self.analysis(
+            levels={"offset_hz": 12.0, "offset_levels": 0.0185, "mer_db": 31.0},
+            bursts={"crc_ok": 332}), "--out", self.d])
+        self.assertEqual(code, 0)
+        # Too few bursts: not judged
+        code, _ = quiet(lab.main, ["--matrix", self.mx, "reference", self.analysis(
+            levels={"offset_hz": 12.0, "offset_levels": 0.0185, "mer_db": 31.0},
+            bursts={"crc_checked": 20, "crc_ok": 20}), "--out", self.d])
+        self.assertEqual(code, 3)
+
+    def test_reference_on_synthetic_signals(self):
+        # End to end on the generator and the analyzer: the bench offset fails AC0, pre-compensated it passes
+        an = lab._load("dmr_4fsk_analyze_ref", "dmr-4fsk-analyze.py")
+        s = an.synth
+        sysc = s.syscode("large", 3, 1, 1)
+        for off, want in ((-3911.1, "NOT_READY"), (0.0, "READY")):
+            iq, _ = s.modulate(s.symbols(s.stream_bits(40, 1, sysc, "none")), 48000, offset_hz=off)
+            iq = s.add_noise(iq, 48000, 35)
+            rep, _ = an.analyze("iq", [complex(i, q) for i, q in iq], 48000)
+            _, overall, corr = lab.reference(rep, {"reference": {"min_bursts": 60}})
+            self.assertEqual(overall, want, (off, rep.get("levels"), rep.get("bursts", {}).get("crc_ok")))
+            if off:
+                self.assertAlmostEqual(corr, 3911, delta=40)
 
     def test_report(self):
         self.compare("P1")

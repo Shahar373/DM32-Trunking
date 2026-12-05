@@ -8,7 +8,9 @@ System Manager route's (sysmgr-kit) use --keep-from 0xE8000 from SYSMGR_MANIFEST
 Phase 10 update kit's (sysmgr-update-kit) use --keep-from 0x7A000 from SYSMGR_UPDATE_MANIFEST.txt, the update image
 for the update and af98e843 for the rollback, and only its guard names them; the Phase 10.3 kit's (sysmgr-p103-kit)
 use --keep-from 0x7B000 from SYSMGR_P103_MANIFEST.txt, the update image, the installed Phase 10 image for the rollback
-and af98e843 for the secondary recovery, and only its guard names them."""
+and af98e843 for the secondary recovery, and only its guard names them; the PROPOSED Phase 10.9 kit's
+(sysmgr-p109-kit) the same window, the profile's update image and the installed Phase 10.3 image for the rollback, its
+write builder refuses unless the Git manifest says APPROVED, which it does not."""
 import glob
 import os
 import re
@@ -16,7 +18,7 @@ import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 KITS = [os.path.join(ROOT, "hardware", k) for k in ("windows-kit", "install-kit", "sysmgr-kit", "sysmgr-update-kit",
-                                                       "sysmgr-p103-kit", "lab-kit")]
+                                                       "sysmgr-p103-kit", "sysmgr-p109-kit", "lab-kit")]
 SCRIPTS = sorted(f for k in KITS for f in glob.glob(os.path.join(k, "*.ps1")))
 
 
@@ -70,6 +72,7 @@ def path_props():
         src = read(f)
         props |= set(re.findall(r"^\s*(\w+)\s*=\s*Join-Path", src, flags=re.M))
         props |= set(re.findall(r"-NotePropertyName\s+(\w+)", src))
+        props |= set(re.findall(r"^\s*(\w+)\s*=\s*\$Kp\.ToUpper\(\)", src, flags=re.M))    # the p109 kit's profile
     return props | {"Root", "PSObject"}
 
 
@@ -105,7 +108,7 @@ class PsKit(unittest.TestCase):
     def test_path_properties(self):
         props = path_props()
         for f in SCRIPTS:
-            if not re.search(r"\$p = Get-Dm32(Install|Sysmgr|Update|P103)?Paths", read(f)):
+            if not re.search(r"\$p = Get-Dm32(Install|Sysmgr|Update|P103|P109)?Paths", read(f)):
                 continue            # $p is something else there (Find-Dm32Port.ps1: a port)
             for name in set(re.findall(r"\$p\.(\w+)", read(f))):
                 self.assertIn(name, props, "%s reads $p.%s, set by no paths function" % (os.path.basename(f), name))
@@ -219,6 +222,35 @@ class PsKit(unittest.TestCase):
                         if bad.search(line):
                             hits.append("%s:%d: %s" % (n, i, line.strip()))
         self.assertEqual(hits, [])
+
+    def test_p109_proposed(self):
+        kit = os.path.join(ROOT, "hardware", "sysmgr-p109-kit")
+        src = read(os.path.join(kit, "Dm32SysmgrP109.ps1"))
+        body = src[src.index("function Get-Dm32P109WriteArgs"):]
+        body = body[:body.index("\n}\n")]
+        self.assertLess(body.index("Assert-Dm32P109Approved $p"), body.index("'--write-app'"))
+        self.assertIn("'--keep-from', $keep", body)
+        self.assertIn("Assert-Dm32InstallArgs", body)
+        for fn, image in (("Get-Dm32P109UpdateArgs", "$p.P109CodecImage"), ("Get-Dm32P109RollbackArgs", "$p.P103CodecImage")):
+            line = [x for x in src.splitlines() if x.startswith("function %s(" % fn)]
+            self.assertEqual(len(line), 1, fn)
+            self.assertIn("Get-Dm32P109WriteArgs $p $Port %s" % image, line[0])
+        self.assertIn("$Dm32P109KeepFrom = '0x7B000'", src)
+        self.assertIn("$Dm32P109SectorsMax = 111", src)
+        self.assertIn("if ($st -notmatch '^APPROVED(\\s|$)')", src)
+        man = read(os.path.join(kit, "SYSMGR_P109_MANIFEST.txt"))
+        self.assertRegex(man, r"(?m)^approval-status: PROPOSED ")
+        self.assertRegex(man, r"(?m)^keep-from: 0x7B000$")
+        self.assertRegex(man, r"(?m)^update-sectors-max: 111$")
+        self.assertRegex(man, r"(?m)^baseline-merged-sha256: 0a261aa46c94357fcda52dd2b6e2d6a5070bc2bfa79c2b3d8055a222bd92a756$")
+        self.assertRegex(man, r"(?m)^baseline-firmware-git: 31278dd3$")
+        self.assertRegex(man, r"(?m)^firmware-git: b8e4341c$")
+        # the write scripts refuse on the gate before anything else
+        for n in ("Install-Dm32P109Image.ps1", "Restore-Dm32P103Baseline.ps1"):
+            text = read(os.path.join(kit, n))
+            code = text[text.index("$gate = Test-Dm32P109Approved $p"):]
+            self.assertLess(code.index("exit 1"), code.index("Invoke-Dm32Write"), n)
+            self.assertLess(code.index("exit 1"), code.index("Confirm-Dm32"), n)
 
     def test_p103_builders(self):
         kit = os.path.join(ROOT, "hardware", "sysmgr-p103-kit")

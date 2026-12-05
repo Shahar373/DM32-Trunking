@@ -122,6 +122,34 @@ class Impairments(unittest.TestCase):
         ok, _ = run("iq", iq_signal(frames=8, offset_hz=600, cn_db=20), 48000)
         self.assertGreaterEqual(ok["bursts"]["crc_ok"] / ok["bursts"]["crc_checked"], 0.95)
 
+    def test_bench_offset_and_precompensation(self):
+        # Phase 10.9 (research/29i): the RF reference's relative offset, -3911 Hz, is six level steps. The adaptive
+        # slicer still decodes it; a fixed-threshold receiver (the HR_C7000 in AF mode has no offset compensation)
+        # gets no burst through. The same signal pre-compensated by the generator (--offset-hz +3911 on top of the
+        # offset) decodes with the fixed slicer too. SIMULATION only: what it shows about the radio is a hypothesis
+        off = -3911.1
+        rep, _ = run("iq", iq_signal(frames=8, offset_hz=off, cn_db=30), 48000)
+        self.assertAlmostEqual(rep["levels"]["offset_hz"], off, delta=40)
+        self.assertIn("frequency_offset", fails(rep))
+        self.assertEqual(rep["bursts"]["crc_ok"], rep["bursts"]["crc_checked"])
+        fx, _ = run("iq", iq_signal(frames=8, offset_hz=off, cn_db=30), 48000, slicer="fixed")
+        self.assertEqual(fx["bursts"].get("crc_ok", 0), 0)
+        comp, _ = run("iq", iq_signal(frames=8, offset_hz=off + 3911.1, cn_db=30), 48000, slicer="fixed")
+        self.assertEqual(comp["bursts"]["crc_ok"], comp["bursts"]["crc_checked"])
+        self.assertGreaterEqual(comp["bursts"]["crc_checked"], 8)
+
+    def test_sync_failure(self):
+        # No DMR signal at all (noise only) and a carrier without modulation: no data sync, no burst, no CRC pass
+        import random
+        rng = random.Random(7)
+        noise = [complex(rng.gauss(0, 0.2), rng.gauss(0, 0.2)) for _ in range(48000 // 2)]
+        rep, _ = run("iq", noise, 48000)
+        self.assertEqual(rep.get("bursts", {}).get("crc_ok", 0), 0)
+        self.assertTrue(rep.get("error") or "data_sync" in fails(rep))
+        cw = [complex(0.5, 0.0)] * (48000 // 2)
+        rep, _ = run("iq", cw, 48000)
+        self.assertEqual(rep.get("bursts", {}).get("crc_ok", 0), 0)
+
     def test_inverted_polarity(self):
         rep, _ = run("iq", iq_signal(invert=True), 48000)
         self.assertEqual(rep["polarity"], "inverted")

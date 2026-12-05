@@ -15,7 +15,12 @@ Actions:
   collect     read-only snapshots of the radio's counters (-Port, -Label) into C:\dm32\lab\runs: the debug link's
               "view" command only, checked by Dm32Kit.ps1's read-only guard; identities, frequencies, payload and
               residual values are dropped before anything is written
+              (a section the debug tool cannot name comes from one full "view" walk; the snapshot records which
+              sections the image has and its diagnostic version, t3m.diag)
   compare     -Before and -After snapshots against -Case: counter deltas, rates, PASS / FAIL / INCONCLUSIVE
+              (INCONCLUSIVE when a counter went down or the engine started again between them: AC9)
+  reference   AC0, before any radio is judged: -Analysis, the analyzer's JSON of the reference receiver's capture
+              of the generator: READY (exit 0) or NOT_READY (exit 1), and the offset correction it suggests
   report      every compare in -Dir (default C:\dm32\lab\runs) into lab-report.csv and lab-report.json
   bench-plan  prints the bench steps of one PHYSICAL case when -Approval holds a complete, matching approval;
               it starts nothing, plays nothing and keys nothing
@@ -31,10 +36,11 @@ Exit codes: 0 PASS (or done), 1 FAIL, 2 refused or a usage error, 3 INCONCLUSIVE
 .\Invoke-Dm32Lab.ps1 -Action verify
 .\Invoke-Dm32Lab.ps1 -Action collect -Port COM4 -Label p1-before
 .\Invoke-Dm32Lab.ps1 -Action compare -Case P1 -Before C:\dm32\lab\runs\p1-before.json -After C:\dm32\lab\runs\p1-after.json
+.\Invoke-Dm32Lab.ps1 -Action reference -Analysis C:\dm32\lab\runs\reference.json -FreqHz 446000000
 .\Invoke-Dm32Lab.ps1 -Action bench-plan -Case P1 -Approval C:\dm32\lab\approval.json
 #>
 param(
-	[Parameter(Mandatory)][ValidateSet('matrix', 'signals', 'verify', 'collect', 'compare', 'report', 'bench-plan')]
+	[Parameter(Mandatory)][ValidateSet('matrix', 'signals', 'verify', 'collect', 'compare', 'reference', 'report', 'bench-plan')]
 	[string]$Action,
 	[string]$Root = 'C:\dm32',
 	[string]$Dir = '',
@@ -47,6 +53,8 @@ param(
 	[string]$Before = '',
 	[string]$After = '',
 	[string]$Approval = '',
+	[string]$Analysis = '',
+	[double]$FreqHz = 0,
 	[switch]$ShowAll
 )
 . "$PSScriptRoot\..\windows-kit\Dm32Kit.ps1"
@@ -81,10 +89,12 @@ switch ($Action) {
 		if ($Label -eq '') { Fail-Usage 'collect needs -Label (letters, digits, dot, dash, underscore)' }
 		if (-not (Test-Path $p.DebugTool)) { Fail-Usage "$($p.DebugTool) not found" }
 		if ($Count -lt 1 -or $EverySeconds -lt 0) { Fail-Usage '-Count is at least 1, -EverySeconds at least 0' }
-		# the same guard as every kit command, on the only command the collector runs (once per section)
-		foreach ($s in @('core', 't3', 't3_mgr', 't3_rx_diag', 'tasks', 'dmr_call')) {
+		# the same guard as every kit command, on the only commands the collector runs (once per section, and the
+		# full walk for a section the debug tool cannot name)
+		foreach ($s in @('core', 't3', 't3_mgr', 't3_rx_diag', 'dmr_rx', 'tasks', 'dmr_call')) {
 			Assert-Dm32ReadOnly @($p.DebugTool, '--port', $Port, 'view', '--section', $s, '--json')
 		}
+		Assert-Dm32ReadOnly @($p.DebugTool, '--port', $Port, 'view', '--json')
 		$a += @('collect', '--label', $Label, '--out', (Join-Path $labDir 'runs'), '--port', $Port, '--debug-tool',
 			$p.DebugTool, '--every', "$EverySeconds", '--count', "$Count")
 	}
@@ -92,6 +102,12 @@ switch ($Action) {
 		if ($Case.Count -ne 1) { Fail-Usage 'compare needs one -Case' }
 		if (-not (Test-Path $Before) -or -not (Test-Path $After)) { Fail-Usage 'compare needs -Before and -After snapshot files' }
 		$a += @('compare', $Before, $After, '--case', $Case[0])
+		if ($Dir -ne '') { $a += @('--out', $Dir) }
+	}
+	'reference' {
+		if (-not (Test-Path $Analysis)) { Fail-Usage 'reference needs -Analysis (dmr-4fsk-analyze.py --json of the reference capture)' }
+		$a += @('reference', $Analysis)
+		if ($FreqHz -gt 0) { $a += @('--freq-hz', "$FreqHz") }
 		if ($Dir -ne '') { $a += @('--out', $Dir) }
 	}
 	'report' {

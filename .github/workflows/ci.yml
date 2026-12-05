@@ -48,6 +48,10 @@ jobs:
       # and its interruption, the primary rollback to Phase 10, the secondary recovery to Phase 9, the emergency paths
       - shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\Invoke-SysmgrP103Tests.ps1
+      # The PROPOSED Phase 10.3 -> 10.9 kit: offline preparation of profiles A and B, readiness, and the negative
+      # controls (the update and the rollback refuse while the manifest says PROPOSED; nothing reaches the radio)
+      - shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\Invoke-SysmgrP109Tests.ps1
   firmware:
     if: github.event_name == 'workflow_dispatch' && inputs.firmware
     runs-on: ubuntu-24.04

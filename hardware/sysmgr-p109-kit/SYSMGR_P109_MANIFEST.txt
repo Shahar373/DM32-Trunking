@@ -1,0 +1,58 @@
+# DM32-Trunking System Manager UPDATE, Phase 10.9 (research/29i): PROPOSED, NOT APPROVED FOR A RADIO.
+# From the INSTALLED Phase 10.3 image (firmware 31278dd3) to a Phase 10.9 image (firmware b8e4341c, overlay patches
+# 0007..0011), profile A (the standard RX-only System Manager) or profile B (A + the modem's own receive counters,
+# view dmr_rx), and back. SYSMGR_MANIFEST.txt, SYSMGR_UPDATE_MANIFEST.txt and SYSMGR_P103_MANIFEST.txt are unchanged.
+# This file is the Git copy; a copy inside a downloaded zip is not authoritative. The update image holds the owner's
+# codec slot and is NEVER in Git: tools/dm32-sysmgr-p109-prep.py derives it on the owner's PC from this image and the
+# INSTALLED image's slot. Reproduce: make bootstrap && tools/bootstrap.sh --firmware && make fw-variants-repro
+approval-status: PROPOSED (offline review only; the Windows kit refuses to write a radio while this line says PROPOSED)
+board: dm32 (Baofeng DM-32UV), make BOARD=dm32
+# Profile A: firmware/configs/rx-only-sysmgr.cfg (the rx-only-lab image + CONFIG_T3_MGR=y)
+variant-a: rx-only-sysmgr
+image-a: rfoundry_dm32_rx-only-sysmgr-p109a.bin (raw application image linked at 0x0300C000; not BFUV32-V2-wrapped)
+image-sha256-a: 3d36560d617429dc7bb0469d4947ffb6df3aad6840fe877d535724c352a7448d
+image-size-a: 454392
+image-layout-a: 0x00C000..0x07AEF8, 111 sectors of 4 KB (0x00C000..0x07B000); codec slot 0x0E8000..0x100000 untouched
+ram-a: 153080 of 211456 B (+296 against Phase 10.3); modem SRAM 6 KB of 12128 B
+update-sectors-expected-a: 111
+# Profile B: firmware/configs/rx-only-diag.cfg (profile A + CONFIG_DMR_RX_STATS=y, CONFIG_DMR_ARS=n, CONFIG_DMR_LRRP=n)
+variant-b: rx-only-diag
+image-b: rfoundry_dm32_rx-only-sysmgr-p109b.bin (raw application image linked at 0x0300C000; not BFUV32-V2-wrapped)
+image-sha256-b: 9267f3fd88c93d594d21715472ca8337e1cfcc07c81fe3f9ac3336e83bb5a3ea
+image-size-b: 449620
+image-layout-b: 0x00C000..0x079C54, 110 sectors of 4 KB (0x00C000..0x07A000); codec slot 0x0E8000..0x100000 untouched
+ram-b: 152904 of 211456 B (+120 against Phase 10.3); modem SRAM 6 KB of 12128 B
+update-sectors-expected-b: 111
+upstream: RadioFoundry a8941a69a2bf0f6846bae4a0739b6e55ff9772f4 (unmodified submodule)
+patch-queue: firmware/patches/rx-only-sysmgr/ 0001..0006 as in SYSMGR_P103_MANIFEST.txt; 0007 07c93e5a3a05650cdab94996d30e97063542cb0c6b786ab99d64a93bf7240e1b, 0008 6e495deff0bbc87f6c5dcbecfe74a902ca5f2fdfbacc480611d66601016f139a, 0009 a5d60cfd349664b76fe0cb5b005599c55053286975f3f7e8f33ceb9cc222bdb3, 0010 1b29bdfb4a756496e83f44ff506e340c7cb3dad37cfffd51cf1895debe7e534f, 0011 434f924fd4cab653f5515c40bff3593be7d2ccae75de15eb38c5f17cae67ea82 (overlay commit b8e4341c)
+toolchain: csky-elf-gcc 14.2.0, gcc sha256 bc2d15a13f79733d8e5d637a46da53a78324716514f50160c992062c4dcd5892
+reproducible: both profiles built twice from clean trees: rfoundry_dm32.bin and the stripped ELF byte-identical (build/fw-variants/repro.txt)
+no-rf: tools/check-no-rf.sh PASS on both linked ELFs (no FM or DMR transmit path, tx() empty, burst_on() only PA off)
+storage: System Manager records and entries unchanged from Phase 10.3 (patches 0007..0011 change no encoder or decoder)
+# The baseline: what the radio runs now and the PRIMARY rollback target (owner-reported, verified on the radio by a
+# full program flash check; the merged image and the program flash hold the codec and are the owner's files, never in Git)
+baseline-app-sha256: 7ef684f5eaabdcef1feae4ee6510b2266ff12569151add1a6ffc47c90e612ee9
+baseline-app-size: 451196
+baseline-merged-sha256: 0a261aa46c94357fcda52dd2b6e2d6a5070bc2bfa79c2b3d8055a222bd92a756
+baseline-progmem-sha256: 60aa73a60e0b4b7fba80560df45145497b5e1e6cfdc95d53f03842ebe8b1a015
+# The SECONDARY recovery: the Phase 10 image the radio ran before Phase 10.3 (same codec slot)
+secondary-app-sha256: 4e1d0140dfb544cfe1e6bc9f5137fc26673726567447d9b5e7f195969b9f0765
+secondary-merged-sha256: 4bbc68e92c60f8050073ed8d627ea1abee332f2d6d533fb226655876a47d2b05
+secondary-progmem-sha256: 080eaf79d64356dcbfabe069c1f8a3fd07ed7980fb4e6cf52988c3b2c28240e6
+older-fallback-codec-image-sha256: 658c180f9d202866fa79b770952d4b52bcbe8c7f783f5b7d6589fb5dd43377b1
+codec-id: dm32-049
+# The firmware the debug link's version command names (git=)
+firmware-git: b8e4341c
+baseline-firmware-git: 31278dd3
+secondary-firmware-git: 928a40b9
+# The update, the rollback and the secondary recovery write a whole image through write_image (only differing sectors),
+# with --keep-from: any sector at or above it to write is refused before the first write. 0x7B000 is the end of the
+# update window, the sector after the largest of the applications (Phase 10.3's and profile A's, 111 sectors): only the
+# 111 sectors 0xC000..0x7B000 can change; the empty sectors 0x7B000..0xE8000 and the codec slot 0xE8000..0x100000 can
+# not. The window is NOT widened against Phase 10.3. Bootloader and data flash are never written.
+# update-sectors-expected-* is the count of 4 KB sectors that differ between the Phase 10.3 and the profile's
+# application areas (each padded with 0xFF to the slot), computed from the bare images: every one of the 111 changes.
+keep-from: 0x7B000
+update-sectors-max: 111
+codec-slot: 0xE8000
+radio-status: NEVER RUN ON A RADIO. PROPOSED kit hardware/sysmgr-p109-kit, tested on Windows PowerShell in CI against an emulated radio only. Physical installation needs a separate review, this file changed from PROPOSED to APPROVED in Git, every gate and a separate written flash approval (FLASH-APPROVAL-P109.txt).

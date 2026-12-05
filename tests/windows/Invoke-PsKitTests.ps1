@@ -252,7 +252,23 @@ $env:DM32_FAKE_LAB_TX = '1'
 $r = Run-Script $lab @('-Action', 'collect', '-Port', 'COM9', '-Label', 'after-tx', '-EverySeconds', '0', '-Root', $tmp)
 $r = Run-Script $lab @('-Action', 'compare', '-Case', 'P1', '-Before', (Join-Path $runs 'before.json'), '-After', (Join-Path $runs 'after-tx.json'), '-Root', $tmp)
 T ($r.Code -eq 1 -and $r.Text -match 'FAIL\s+AC7_zero_tx') "lab: a transmit indicator FAILS AC7 (exit $($r.Code))"
-Remove-Item Env:\DM32_FAKE_LAB_TX, Env:\DM32_FAKE_LAB_N, Env:\DM32_FAKE_LAB_LOG
+Remove-Item Env:\DM32_FAKE_LAB_TX
+# Phase 10.9: a debug tool without the overlay's section names reads them from the full walk, and says so
+$env:DM32_FAKE_LAB_TOOL = 'upstream'
+$r = Run-Script $lab @('-Action', 'collect', '-Port', 'COM9', '-Label', 'walk', '-EverySeconds', '0', '-Root', $tmp)
+$w = Get-Content -Raw (Join-Path $runs 'walk.json') | ConvertFrom-Json
+T ($r.Code -eq 0 -and $w.availability.dmr_rx -eq 'walk' -and $w.diag.'t3m.diag' -eq '5') "lab: an upstream debug tool falls back to the full view walk (exit $($r.Code))"
+T (-not (Get-Content $env:DM32_FAKE_LAB_LOG | Where-Object { ($_ -split ' ')[2] -ne 'view' })) 'lab: the walk is still only "view"'
+Remove-Item Env:\DM32_FAKE_LAB_TOOL
+$env:DM32_FAKE_LAB_FW = 'p103'
+$r = Run-Script $lab @('-Action', 'collect', '-Port', 'COM9', '-Label', 'p103', '-EverySeconds', '0', '-Root', $tmp)
+T ($r.Code -eq 0 -and $r.Text -match 'no t3m.diag') "lab: an image before patch 0011 is named as such (exit $($r.Code))"
+Remove-Item Env:\DM32_FAKE_LAB_FW, Env:\DM32_FAKE_LAB_N, Env:\DM32_FAKE_LAB_LOG
+# AC0: the Phase 10.9 RF reference figures are not a bench to judge the radio with
+$ref = Join-Path $tmp 'reference.json'
+Set-Content -Encoding ascii -Path $ref -Value '{"bursts": {"crc_checked": 332, "crc_ok": 310}, "levels": {"offset_hz": -3911.1, "offset_levels": -6.0357, "deviation_scale": 0.9906, "outer_inner_ratio": 2.993, "mer_db": 15.01}}'
+$r = Run-Script $lab @('-Action', 'reference', '-Analysis', $ref, '-FreqHz', '446000000', '-Root', $tmp)
+T ($r.Code -eq 1 -and $r.Text -match 'NOT_READY' -and $r.Text -match 'offset-hz \+3911') "lab: reference gate NOT_READY on the 10.9 figures, suggests +3911 Hz (exit $($r.Code))"
 $r = Run-Script $lab @('-Action', 'report', '-Root', $tmp)
 T ($r.Code -eq 0 -and (Test-Path (Join-Path $runs 'lab-report.csv'))) "lab: report (exit $($r.Code))"
 $r = Run-Script $lab @('-Action', 'collect', '-Label', 'x', '-Root', $tmp)

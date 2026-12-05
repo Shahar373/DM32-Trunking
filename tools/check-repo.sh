@@ -60,6 +60,17 @@ bad=$(git ls-files 'hardware/sysmgr-p103-kit/*.ps1' | grep -v 'Dm32SysmgrP103\.p
 	-e "'(claim|clear|detour|set|remove)'" -e "cpkv_(set|remove)" -e "(Loader|serial_loader)[^#]*'--stock'" \
 	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
 [ -z "$bad" ] || { echo "a sysmgr-p103-kit script names a write outside Dm32SysmgrP103.ps1:" >&2; echo "$bad" >&2; fail=1; }
+# The PROPOSED Phase 10.9 update kit (research/29i) the same: writes only through its guard Dm32SysmgrP109.ps1, whose
+# write builder refuses while SYSMGR_P109_MANIFEST.txt says PROPOSED; the manifest in Git must say PROPOSED here
+bad=$(git ls-files 'hardware/sysmgr-p109-kit/*.ps1' | grep -v 'Dm32SysmgrP109\.ps1$' | xargs -r grep -n -E -i \
+	-e "'--(write|erase|flash|boot|rfoundry-enter|attach|yes|force|replace-stage|stub|load-base|legacy-stub|keep-)" \
+	-e "'(claim|clear|detour|set|remove)'" -e "cpkv_(set|remove)" -e "(Loader|serial_loader)[^#]*'--stock'" \
+	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[ -z "$bad" ] || { echo "a sysmgr-p109-kit script names a write outside Dm32SysmgrP109.ps1:" >&2; echo "$bad" >&2; fail=1; }
+if [ -f hardware/sysmgr-p109-kit/SYSMGR_P109_MANIFEST.txt ] \
+	&& ! grep -q '^approval-status: PROPOSED' hardware/sysmgr-p109-kit/SYSMGR_P109_MANIFEST.txt; then
+	echo "SYSMGR_P109_MANIFEST.txt no longer says approval-status: PROPOSED (approval needs a separate review)" >&2; fail=1
+fi
 # The Tier III lab kit (research/29g) only reads, like the Windows lab kit: no write flag, no debug-link command but a
 # read; its Python runs the debug tool in one place (view_command, asserted to be "view")
 bad=$(git ls-files 'hardware/lab-kit/*.ps1' | xargs -r grep -n -E -i \
