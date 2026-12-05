@@ -1,0 +1,6 @@
+sigma	seeds	runs_with_a_repeat	wrong_payloads	repeats
+22	200	1	318	1
+24	200	5	567	5
+26	200	17	1607	19
+28	200	42	3704	61
+30	200	9	1065	9
