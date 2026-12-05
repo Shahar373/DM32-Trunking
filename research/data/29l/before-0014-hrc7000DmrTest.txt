@@ -1,0 +1,4 @@
+# soft context: same channel, site B's burst replaced by site A's Aloha
+# soft context: new channel, site B's burst replaced by site A's Aloha
+FAIL hrc7000DmrTest.c:2213: memcmp(got.payload, b, 12) == 0 && !replaced
+hrc7000DmrTest: 1 failures

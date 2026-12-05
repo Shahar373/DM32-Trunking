@@ -176,9 +176,12 @@ class Scenario:
         self.name, self.group, self.note, self.expect = name, group, note, expect
         self.events = []       # ("B", ts, cc, kind, crc_flag, octets, layers) or ("T", ms)
 
-    def air(self, body12, ts=1, cc=None, dt=DT["csbk"], flips=(), st_flips=(), sync_flips=(), driver=None):
+    def air(self, body12, ts=1, cc=None, dt=DT["csbk"], flips=(), st_flips=(), sync_flips=(), driver=None,
+            advance=True, flags=""):
         """One burst on air, received by the reference receiver; L5 is what reaches the driver boundary.
-        driver: a function changing the octets between the chip and the core (an interface fault model)."""
+        driver: a function changing the octets between the chip and the core (an interface fault model).
+        advance: then one slot time (30 ms) passes; False puts the next burst at the same time (Phase 10.13, F08).
+        flags: "isr2" the chip's interrupt reports the burst twice, "q2" its event is queued twice (F08)."""
         cc = SYSTEM["cc"] if cc is None else cc
         b = synth.burst(cc, dt, body12)
         b = flip_bits(b, [INFO_POS[f] for f in flips])
@@ -192,12 +195,22 @@ class Scenario:
             mask = DT_MASK.get(r["dt"])
             r["L5_event"] = True
             r["L6_core_crc"] = mask is not None and ((octets[10] << 8) | octets[11]) == synth.crc16(octets[:10], mask)
+            r["flags"] = flags
             self.events.append(("B", ts, r["cc"], r["dt"], int(bool(r.get("L4_chip_crc"))), octets, r))
         else:
             r["L5_event"] = False
             self.events.append(("N", ts, r))
-        self.events.append(("T", SLOT_MS))
+        if advance:
+            self.events.append(("T", SLOT_MS))
         return r
+
+    def restart(self):
+        """The driver's receiver restarts (a resync or a retune the engine did not ask for): register boundary only."""
+        self.events.append(("R",))
+
+    def hold(self, on):
+        """The DMR task stops taking events (on) or runs again (off): register boundary only."""
+        self.events.append(("H", 1 if on else 0))
 
     def raw(self, octets, ts=1, cc=None, dt=DT["csbk"], chip_crc=1, length=12):
         """An event at the driver boundary directly (L5), for interface cases with no air equivalent."""
@@ -364,7 +377,9 @@ def scenarios(seed=12):
         s.wait(SLOT_MS)
 
     # -- Duplicates, intermittent, loss --
-    s = sc("duplicates", "timing", "each Aloha twice in the same slot time: both counted, nothing else changes",
+    # Phase 10.13 F08: this scenario never put two observations at one time: air() moves 30 ms after each burst.
+    # Kept under its name for continuity, described as what it does; the same-time cases follow (dup_*)
+    s = sc("duplicates", "timing", "each Aloha twice, 30 ms apart (consecutive slot times): both counted",
            state="camped", crc_bad=0, csbk_min=20)
     for _ in range(15):
         s.air(good)
@@ -388,6 +403,75 @@ def scenarios(seed=12):
     for _ in range(20):
         s.air(good)
         s.wait(SLOT_MS)
+    # -- Phase 10.13 F08: duplicates, each kind apart --
+    s = sc("dup_same_time", "duplicates", "two identical observations at the same time, then a slot of nothing",
+           state="camped", crc_bad=0, csbk_min=20)
+    for _ in range(15):
+        s.air(good, advance=False)
+        s.air(good, advance=False)
+        s.wait(2 * SLOT_MS)
+    s = sc("dup_processing_delay", "duplicates", "two identical observations at one time, taken 90 ms later "
+           "(the DMR task held): register boundary only", state="camped", crc_bad=0, csbk_min=20)
+    for _ in range(10):
+        s.hold(True)
+        s.air(good, advance=False)
+        s.air(good, advance=False)
+        s.wait(3 * SLOT_MS)
+        s.hold(False)
+    s.wait(SLOT_MS)     # the call layer takes what the task handed on at its next tick (10 ms): wait for it
+    s = sc("repeat_different_times", "duplicates", "the same Aloha 60 ms, 120 ms and 1 s apart: legitimate repeats",
+           state="camped", crc_bad=0, csbk_min=12)
+    for gap in (2 * SLOT_MS, 4 * SLOT_MS, 1000):
+        for _ in range(4):
+            s.air(good)
+            s.wait(gap - SLOT_MS)
+    s = sc("dup_interrupt", "duplicates", "the chip's interrupt reports each burst twice (same RX_TYPE_INFO, same "
+           "RX RAM): register boundary only", state="camped", crc_bad=0, csbk_min=15)
+    for _ in range(15):
+        s.air(good, flags="isr2")
+        s.wait(SLOT_MS)
+    s = sc("dup_queue_entry", "duplicates", "each burst's event handed to the call layer twice: burst boundary only",
+           state="camped", crc_bad=0, csbk_min=15)
+    for _ in range(15):
+        s.air(good, flags="q2")
+        s.wait(SLOT_MS)
+
+    # -- Phase 10.13 F09: receiver lifecycle, register boundary only --
+    s = sc("restart_midstream", "lifecycle", "camped, the receiver restarts (no retune by the engine), Alohas go on",
+           state="camped", crc_bad=0, csbk_min=15)
+    for i in range(20):
+        if i == 10:
+            s.restart()
+        s.air(good)
+        s.wait(SLOT_MS)
+    s = sc("restart_pending", "lifecycle", "five Alohas waiting in the driver's queue when the receiver restarts: "
+           "delivered after it (the driver keeps them, the engine judges)", state="camped", crc_bad=0, csbk_min=15)
+    for _ in range(10):
+        s.air(good)
+        s.wait(SLOT_MS)
+    s.hold(True)
+    for _ in range(5):
+        s.air(good)
+        s.wait(SLOT_MS)
+    s.restart()
+    s.hold(False)
+    for _ in range(5):
+        s.air(good)
+        s.wait(SLOT_MS)
+    s = sc("queue_pressure", "lifecycle", "the DMR task held 2.4 s while Alohas and slot ticks fill the driver's "
+           "24-entry queue: the overflow is dropped and counted, what fits is delivered, nothing else changes",
+           state="camped", crc_bad=0, csbk_min=10)
+    for _ in range(10):
+        s.air(good)
+        s.wait(SLOT_MS)
+    s.hold(True)
+    for _ in range(40):
+        s.air(good)
+        s.wait(SLOT_MS)
+    s.hold(False)
+    for _ in range(10):
+        s.air(good)
+        s.wait(SLOT_MS)
     return out
 
 
@@ -397,7 +481,8 @@ def write(out_dir, seed=12):
     os.makedirs(out_dir, exist_ok=True)
     scs = scenarios(seed)
     lines = ["# Phase 10.12 receive corpus (SYNTHETIC; tools/dmr-rx-corpus.py build). One scenario per S line.",
-             "# C model net site par cc | S name | B ts cc dt chip_crc len octets | T ms | X key value"]
+             "# C model net site par cc | S name | B ts cc dt chip_crc len octets [flags] | T ms | X key value",
+             "# Phase 10.13: R receiver restart | H 1/0 the DMR task held / running (register boundary only)"]
     sysd = dict(SYSTEM)
     lines.append("C %d %d %d %d %d" % (synth.MODELS[sysd["model"]][0], sysd["net"], sysd["site"], sysd["par"],
                                          sysd["cc"]))
@@ -410,8 +495,16 @@ def write(out_dir, seed=12):
         for e in s.events:
             if e[0] == "B":
                 _, ts, cc, dt, chip, octets, layers = e
-                lines.append("B %d %d %d %d %d %s" % (ts, cc, dt, chip, len(octets), octets.hex() or "-"))
+                fl = layers.get("flags", "")
+                lines.append(("B %d %d %d %d %d %s" % (ts, cc, dt, chip, len(octets), octets.hex() or "-")) +
+                             (" " + fl if fl else ""))
                 ev.append({"k": "burst", "ts": ts, "layers": layers})
+            elif e[0] == "R":
+                lines.append("R")
+                ev.append({"k": "restart"})
+            elif e[0] == "H":
+                lines.append("H %d" % e[1])
+                ev.append({"k": "hold", "on": e[1]})
             elif e[0] == "N":
                 ev.append({"k": "lost", "ts": e[1], "layers": e[2]})
             else:

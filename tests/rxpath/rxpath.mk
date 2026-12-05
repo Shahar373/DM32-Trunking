@@ -12,5 +12,11 @@ rxPathTest: $(RPDEP)
 	$(CC) $(RPFLAGS) -o $@ $(RPSRC) -lm
 rxPathTestT3Rx: $(RPDEP)
 	$(CC) $(RPFLAGS) -DCONFIG_DMR_TRUNK_TX=0 -o $@ $(RPSRC) -lm
-rxpath-all: rxPathTest rxPathTestT3Rx
+# Phase 10.13: the same corpus from the register boundary, through the production HR_C7000 driver (hrcFix.c)
+RPINTEG := $(RPSRC) $(RPDIR)/hrcFix.c $(HRC7)/hrc7000_dmr.c $(HRC7)/hrc7000_cach.c $(HRC7)/hrc7000.c
+rxPathTestInteg: $(RPDEP) $(RPDIR)/hrcFix.c $(RPDIR)/hrcFix.h $(HRC7)/hrc7000_dmr.c
+	$(CC) $(RPFLAGS) -I$(ROOT)/hal -I$(RPDIR) -DRX_INTEG=1 -o $@ $(RPINTEG) -lm
+rxPathTestIntegT3Rx: $(RPDEP) $(RPDIR)/hrcFix.c $(RPDIR)/hrcFix.h $(HRC7)/hrc7000_dmr.c
+	$(CC) $(RPFLAGS) -I$(ROOT)/hal -I$(RPDIR) -DRX_INTEG=1 -DCONFIG_DMR_TRUNK_TX=0 -o $@ $(RPINTEG) -lm
+rxpath-all: rxPathTest rxPathTestT3Rx rxPathTestInteg rxPathTestIntegT3Rx
 .PHONY: rxpath-all

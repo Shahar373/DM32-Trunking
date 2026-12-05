@@ -1,0 +1,581 @@
+From 29fce304e2ef344145b0c5ae6de1d1650215acb1 Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Sat, 5 Dec 2026 19:00:00 +0000
+Subject: [PATCH] DMR soft combining: keep sums to one receive context, take a
+ stage only whole
+
+Three defects in core/dmr/fec/dmrSoftComb.c, each with a failing host test first:
+
+- The sums outlived a receiver restart. After a retune, a burst whose CRC
+  failed on the new channel could be replaced by a decode of the last
+  channel's sums. Each staged burst now carries the driver's receive
+  context (rx_ctx, changed by run and rx_restart in the HR_C6000 and
+  HR_C7000 drivers); a burst from another context drops the sets first.
+- A stage overwritten while it was taken had already been summed into a
+  set before the stale check. The take now copies the stage, checks the
+  tag after the copy and only then changes the sets.
+- The tag wrapped 255 to 1, both on stage 1: the second burst overwrote
+  the first. It now wraps to DMR_SOFT_STAGES.
+
+crc_ok stays false and what a receiver accepts is unchanged: this only
+narrows what the combiner may offer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CAer7acNGnViQMKoTraAKU
+---
+ core/dmr/fec/dmrSoftComb.c             |  26 +++--
+ core/dmr/fec/dmrSoftComb.h             |   8 +-
+ docs/spec/dmr-modem.md                 |   6 ++
+ drivers/modem/hrc7000/hrc7000_dmr.c    |   5 +-
+ drivers/modem/hrc7000/hrc7000_dmr.h    |   2 +
+ drivers/modem/hrc_common/hrc6000_dmr.c |   5 +-
+ drivers/modem/hrc_common/hrc6000_dmr.h |   2 +
+ tests/host/dmrSoftCombTest.c           | 133 +++++++++++++++++++++++--
+ tests/host/hrc7000DmrTest.c            | 114 +++++++++++++++++++++
+ 9 files changed, 284 insertions(+), 17 deletions(-)
+
+diff --git a/core/dmr/fec/dmrSoftComb.c b/core/dmr/fec/dmrSoftComb.c
+index 1c4ba5b6..db3700c3 100644
+--- a/core/dmr/fec/dmrSoftComb.c
++++ b/core/dmr/fec/dmrSoftComb.c
+@@ -55,8 +55,10 @@ void dmrSoftCombInit(dmrSoftComb_t *c)
+ 
+ int8_t *dmrSoftCombStage(dmrSoftComb_t *c, uint8_t *tag)
+ {
++	// Never 0, and consecutive tags on different stages across the wrap (255 then STAGES, not 1)
++	_Static_assert(256 % DMR_SOFT_STAGES == 0, "tags must cycle the stages evenly");
+ 	if (++c->next_tag == 0) {
+-		c->next_tag = 1;
++		c->next_tag = DMR_SOFT_STAGES;
+ 	}
+ 	uint8_t i = c->next_tag % DMR_SOFT_STAGES;
+ 	c->stage_tag[i] = c->next_tag;
+@@ -107,24 +109,33 @@ static dmrSoftSet_t *join(dmrSoftComb_t *c, dmrSoftSet_t *sets, const int8_t *l)
+ 	return near;
+ }
+ 
+-bool dmrSoftCombTake(dmrSoftComb_t *c, uint8_t tag, uint8_t slot, uint8_t *payload)
++bool dmrSoftCombTake(dmrSoftComb_t *c, uint8_t tag, uint8_t ctx, uint8_t slot, uint8_t *payload)
+ {
+ 	uint8_t i = tag % DMR_SOFT_STAGES;
+ 	if (tag == 0 || slot >= DMR_SOFT_SLOTS) {
+ 		return false;
+ 	}
++	// A copy, checked after: the stage's tag changes before its values do (dmrSoftCombStage), so a tag still the same
++	// once copied means values all of this burst. Only then do the sets change: a stale stage leaves them as they were
++	int8_t l[DMR_SOFT_BITS];
+ 	if (c->stage_tag[i] != tag) {
+ 		c->st.stale++;
+ 		return false;
+ 	}
+-	const int8_t *l = c->stage[i];
+-	c->st.taken++;
+-	c->clock++;
+-	const dmrSoftSet_t *set = join(c, c->set[slot], l);
++	memcpy(l, c->stage[i], sizeof(l));
++	__asm__ volatile("" ::: "memory");	// the copy before the second read of the tag
+ 	if (c->stage_tag[i] != tag) {
+-		c->st.stale++;	// staged again while taken: a burst that came in between (not seen with two stages)
++		c->st.stale++;	// staged again while copied: a burst that came in between
+ 		return false;
+ 	}
++	if (ctx != c->ctx) {
++		memset(c->set, 0, sizeof(c->set));
++		c->ctx = ctx;
++		c->st.reset++;
++	}
++	c->st.taken++;
++	c->clock++;
++	const dmrSoftSet_t *set = join(c, c->set[slot], l);
+ 	if (set == NULL) {
+ 		return false;	// a new set: the burst alone. Its own decode isn't offered: through heavy noise BPTC miscorrects
+ 				// to a codeword that fits the soft values better than the chip's right decode (dmr-modem.md 2.2.1)
+@@ -152,6 +163,7 @@ static void statsAdd(dmrSoftStats_t *to, const dmrSoftStats_t *from)
+ 	to->combined += from->combined;
+ 	to->changed += from->changed;
+ 	to->stale += from->stale;
++	to->reset += from->reset;
+ }
+ 
+ void dmrSoftHoldSet(dmrSoftHold_t *h, bool on)
+diff --git a/core/dmr/fec/dmrSoftComb.h b/core/dmr/fec/dmrSoftComb.h
+index a1582047..97a0b97e 100644
+--- a/core/dmr/fec/dmrSoftComb.h
++++ b/core/dmr/fec/dmrSoftComb.h
+@@ -38,6 +38,7 @@ typedef struct {
+ 	uint32_t combined;	// joined a set and the set decoded (BPTC clean)
+ 	uint32_t changed;	// the chip's payload replaced
+ 	uint32_t stale;		// staged values overwritten before they were taken
++	uint32_t reset;		// sets dropped: the burst came from another receive context (a restart or retune)
+ } dmrSoftStats_t;
+ 
+ typedef struct {
+@@ -46,6 +47,7 @@ typedef struct {
+ 	volatile uint8_t stage_tag[DMR_SOFT_STAGES];
+ 	uint8_t next_tag;
+ 	uint8_t clock;
++	uint8_t ctx;		// the receive context the sets were summed in
+ 	dmrSoftStats_t st;
+ } dmrSoftComb_t;
+ 
+@@ -57,8 +59,10 @@ int8_t *dmrSoftCombStage(dmrSoftComb_t *c, uint8_t *tag);
+ 
+ // The staged burst tag, on slot 0 or 1, combined: payload (12 bytes) holds the chip's decode and is replaced when a
+ // decode matches the soft values better. Returns true when it was replaced. The reserved bits R(3)-R(0) a decode
+-// carried (non-zero on some systems) are kept for the comparison
+-bool dmrSoftCombTake(dmrSoftComb_t *c, uint8_t tag, uint8_t slot, uint8_t *payload);
++// carried (non-zero on some systems) are kept for the comparison. ctx is the modem's receive context when the burst
++// was staged: the driver changes it on every receiver restart (a retune, a new run), and a burst from another context
++// than the sets' drops them first, so no sum carries a burst heard on another channel. A stale stage changes nothing
++bool dmrSoftCombTake(dmrSoftComb_t *c, uint8_t tag, uint8_t ctx, uint8_t slot, uint8_t *payload);
+ 
+ // A combiner held only while DMR runs, for the modem glue: what the memory comes from, and the lock that keeps the
+ // diag line's read of the counters off a combiner being freed (the glue's own, ctx NULL)
+diff --git a/docs/spec/dmr-modem.md b/docs/spec/dmr-modem.md
+index 10ae145d..5946913a 100644
+--- a/docs/spec/dmr-modem.md
++++ b/docs/spec/dmr-modem.md
+@@ -200,6 +200,12 @@ burst's soft values better than the chip's right decode (the chip decodes with s
+ `crc_ok` stays false: the receivers check the CRC of what they take, and a channel set to accept an invalid CRC takes
+ a payload only on a repeat. A wrong decode doesn't repeat, since the sets keep changing.
+ 
++Each staged burst carries the driver's receive context, which changes on every receiver restart the stack asks for
++(`run`, `rx_restart`: a retune or a new channel). A burst from another context than the sets' drops them all first,
++so a sum never mixes bursts heard on two channels. The take copies the stage and checks its tag after the copy; a stage
++overwritten meanwhile (stale) leaves the sets as they were. Tags skip 0 and wrap so that two bursts staged back to
++back never share a stage.
++
+ The sums live in about 2 KB that the modem glue allocates when DMR starts and frees when DMR stops.
+ Counters: `soft` in the modem's diag line (taken, combined, changed, stale).
+ 
+diff --git a/drivers/modem/hrc7000/hrc7000_dmr.c b/drivers/modem/hrc7000/hrc7000_dmr.c
+index 7ca2e042..191d73c0 100644
+--- a/drivers/modem/hrc7000/hrc7000_dmr.c
++++ b/drivers/modem/hrc7000/hrc7000_dmr.c
+@@ -930,6 +930,7 @@ static void rx_burst(hrc7000_dmr_t *e)
+ 		}
+ 	}
+ 	slot->soft_tag = 0;
++	slot->soft_ctx = e->rx_ctx;
+ #if CONFIG_DMR
+ 	soft_stage(e, b, &slot->soft_tag);
+ #endif
+@@ -1112,6 +1113,7 @@ void hrc7000_dmr_run(hrc7000_dmr_t *e)
+ 	e->tx_listen = false;
+ 	e->txq_tail = e->txq_head;
+ 	e->rx_any = false;
++	e->rx_ctx++;	// no soft sum carries a burst from before
+ 	chip_rx_restart(e);
+ 	e->sys_seen = e->st.sys_ints;	// the stuck request check starts over
+ 	e->sys_waiting = false;
+@@ -1151,7 +1153,7 @@ bool hrc7000_dmr_pop(hrc7000_dmr_t *e, dmr_event_t *ev, dmr_burst_t *burst)
+ #if CONFIG_DMR
+ 		dmrSoftComb_t *c = e->soft;
+ 		if (s->soft_tag != 0 && c != NULL) {
+-			(void)dmrSoftCombTake(c, s->soft_tag, burst->ts == 2 ? 1u : 0u, burst->payload);
++			(void)dmrSoftCombTake(c, s->soft_tag, s->soft_ctx, burst->ts == 2 ? 1u : 0u, burst->payload);
+ 		}
+ #endif
+ 	} else {
+@@ -1221,6 +1223,7 @@ void hrc7000_dmr_configure(hrc7000_dmr_t *e, const dmr_config_t *cfg)
+ void hrc7000_dmr_rx_restart(hrc7000_dmr_t *e)
+ {
+ 	lock(e);
++	e->rx_ctx++;	// a new frequency: no soft sum carries a burst from the last one
+ 	if (e->running && e->tx_state == TXS_IDLE && !BS_ACTIVE(e)) {
+ 		chip_rx_restart(e);
+ 	}
+diff --git a/drivers/modem/hrc7000/hrc7000_dmr.h b/drivers/modem/hrc7000/hrc7000_dmr.h
+index 0fc4f503..51a940c6 100644
+--- a/drivers/modem/hrc7000/hrc7000_dmr.h
++++ b/drivers/modem/hrc7000/hrc7000_dmr.h
+@@ -137,6 +137,7 @@ typedef struct {
+ 	dmr_event_t ev;
+ 	dmr_burst_t burst;
+ 	uint8_t soft_tag;	// the burst's soft values staged in soft (dmrSoftCombStage), 0 none
++	uint8_t soft_ctx;	// rx_ctx when it was staged
+ } hrc7000_dmr_evslot_t;
+ 
+ typedef struct {
+@@ -230,6 +231,7 @@ typedef struct {
+ 	// Soft combining of control bursts whose CRC failed (dmr-modem.md 2.2.1): the glue's task sets it while DMR runs,
+ 	// NULL otherwise. The receive interrupt stages, hrc7000_dmr_pop combines
+ 	dmrSoftComb_t *volatile soft;
++	uint8_t rx_ctx;		// receive context: changes on each restart the stack asks for (run, rx_restart)
+ #endif
+ 	hrc7000_dmr_evslot_t evq[HRC7000_DMR_EVQ_DEPTH];
+ 	volatile uint8_t evq_head, evq_tail;
+diff --git a/drivers/modem/hrc_common/hrc6000_dmr.c b/drivers/modem/hrc_common/hrc6000_dmr.c
+index 12401873..20029349 100644
+--- a/drivers/modem/hrc_common/hrc6000_dmr.c
++++ b/drivers/modem/hrc_common/hrc6000_dmr.c
+@@ -1537,6 +1537,7 @@ static void take(hrc6000_dmr_t *e, const hrc6000_rx_status_t *s, const dmr_burst
+ 	slot->ev.burst = NULL;
+ 	slot->dms = dms;
+ 	slot->soft_tag = 0;
++	slot->soft_ctx = e->rx_ctx;
+ #if CONFIG_DMR
+ 	slot->soft_tag = voice ? 0u : e->soft_pending;
+ 	e->soft_pending = 0;
+@@ -2277,6 +2278,7 @@ void hrc6000_dmr_init(hrc6000_dmr_t *e, hrc_t *dev, const hrc6000_dmr_ops_t *ops
+ void hrc6000_dmr_run(hrc6000_dmr_t *e)
+ {
+ 	lock(e);
++	e->rx_ctx++;	// no soft sum carries a burst from before
+ 	e->tx_state = TXS_IDLE;
+ 	txq_flush(e);
+ 	e->tick = 0;
+@@ -2350,7 +2352,7 @@ bool hrc6000_dmr_pop(hrc6000_dmr_t *e, dmr_event_t *ev, dmr_burst_t *burst)
+ #if CONFIG_DMR
+ 		dmrSoftComb_t *c = e->soft;
+ 		if (s->soft_tag != 0 && c != NULL) {
+-			(void)dmrSoftCombTake(c, s->soft_tag, burst->ts == 2 ? 1u : 0u, burst->payload);
++			(void)dmrSoftCombTake(c, s->soft_tag, s->soft_ctx, burst->ts == 2 ? 1u : 0u, burst->payload);
+ 		}
+ #endif
+ 	}
+@@ -2574,6 +2576,7 @@ void hrc6000_dmr_configure(hrc6000_dmr_t *e, const dmr_config_t *cfg)
+ void hrc6000_dmr_rx_restart(hrc6000_dmr_t *e)
+ {
+ 	lock(e);
++	e->rx_ctx++;	// a new frequency: no soft sum carries a burst from the last one
+ 	slot_lc_forget(e);	// a new frequency (or a scan step): its slots carry other calls
+ 	if (e->running) {
+ 		if (e->tx_state == TXS_IDLE) {
+diff --git a/drivers/modem/hrc_common/hrc6000_dmr.h b/drivers/modem/hrc_common/hrc6000_dmr.h
+index 9f2386e3..e0f31b6c 100644
+--- a/drivers/modem/hrc_common/hrc6000_dmr.h
++++ b/drivers/modem/hrc_common/hrc6000_dmr.h
+@@ -221,6 +221,7 @@ typedef struct {
+ 	dmr_burst_t burst;
+ 	uint8_t dms;		// DMR_EV_BURST_RX: ms after the timeslot interrupt the report came, 255 = unknown / at the tick
+ 	uint8_t soft_tag;	// DMR_EV_BURST_RX: its soft values staged in soft (dmrSoftCombStage), 0 none
++	uint8_t soft_ctx;	// rx_ctx when it was staged
+ } hrc6000_dmr_evslot_t;
+ 
+ // A report taken but not yet delivered: a lone voice sync (burst A with nothing before it on its slot) waits for the
+@@ -398,6 +399,7 @@ typedef struct {
+ 	// NULL otherwise. The report stages (soft_pending until the burst is queued), hrc6000_dmr_pop combines
+ 	dmrSoftComb_t *volatile soft;
+ 	uint8_t soft_pending;
++	uint8_t rx_ctx;		// receive context: changes on each restart the stack asks for (run, rx_restart)
+ #endif
+ 	hrc6000_dmr_stats_t st;
+ #if defined(CONFIG_HOTSPOT_SPLIT) && CONFIG_HOTSPOT_SPLIT
+diff --git a/tests/host/dmrSoftCombTest.c b/tests/host/dmrSoftCombTest.c
+index d243d220..b931aae5 100644
+--- a/tests/host/dmrSoftCombTest.c
++++ b/tests/host/dmrSoftCombTest.c
+@@ -9,6 +9,8 @@
+  */
+ 
+ #include <math.h>
++#include <signal.h>
++#include <sys/time.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -102,7 +104,7 @@ static void testRotation(double sigma, int minPct, bool chipRight)
+ 		memcpy(guess, msg[s][m], 12);
+ 		guess[5] ^= chipRight ? 0 : 0x10;
+ 		memcpy(pay, guess, 12);
+-		dmrSoftCombTake(&c, tag, (uint8_t)s, pay);
++		dmrSoftCombTake(&c, tag, 0, (uint8_t)s, pay);
+ 		n++;
+ 		right += memcmp(pay, msg[s][m], 12) == 0;
+ 		if (memcmp(pay, msg[s][m], 12) != 0 && memcmp(pay, guess, 12) != 0) {
+@@ -128,13 +130,129 @@ static void testKeepsAndStale(void)
+ 	dmrSoftCombInit(&c);
+ 	received(p, 0, 0.0, dmrSoftCombStage(&c, &tag));
+ 	memcpy(pay, p, 12);
+-	CHECK(!dmrSoftCombTake(&c, tag, 0, pay) && memcmp(pay, p, 12) == 0, "a clean burst changed");
++	CHECK(!dmrSoftCombTake(&c, tag, 0, 0, pay) && memcmp(pay, p, 12) == 0, "a clean burst changed");
+ 
+ 	(void)dmrSoftCombStage(&c, &tag);
+ 	(void)dmrSoftCombStage(&c, &tag2);
+ 	(void)dmrSoftCombStage(&c, &tag2);	// two stages: the first is reused
+-	CHECK(!dmrSoftCombTake(&c, tag, 0, pay) && c.st.stale == 1, "stale stage taken");
+-	CHECK(!dmrSoftCombTake(&c, 0, 0, pay) && !dmrSoftCombTake(&c, tag2, 2, pay), "bad tag or slot taken");
++	CHECK(!dmrSoftCombTake(&c, tag, 0, 0, pay) && c.st.stale == 1, "stale stage taken");
++	CHECK(!dmrSoftCombTake(&c, 0, 0, 0, pay) && !dmrSoftCombTake(&c, tag2, 0, 2, pay), "bad tag or slot taken");
++}
++
++// The tag wraps 255 to a tag on the other stage: two bursts staged back to back across the wrap are both taken
++static void testWrap(void)
++{
++	static dmrSoftComb_t c;
++	uint8_t p[12] = { 0x83, 0x06, 0x0f, 0x53, 0x5f, 0x1c, 0xfe, 0x78, 0x50, 0x02, 0xbc, 0x5d }, pay[12], a, b;
++	dmrSoftCombInit(&c);
++	int stale = 0;
++	for (int n = 0; n < 3 * 256; n++) {
++		received(p, 0, 0.0, dmrSoftCombStage(&c, &a));
++		received(p, 0, 0.0, dmrSoftCombStage(&c, &b));
++		CHECK(a != 0 && b != 0 && a % DMR_SOFT_STAGES != b % DMR_SOFT_STAGES, "tags %u then %u share a stage", a, b);
++		memcpy(pay, p, 12);
++		(void)dmrSoftCombTake(&c, a, 0, 0, pay);
++		(void)dmrSoftCombTake(&c, b, 0, 0, pay);
++		stale += (int)c.st.stale;
++		c.st.stale = 0;
++	}
++	printf("# wrap: %d of %d pairs had a stale stage\n", stale, 3 * 256);
++	CHECK(stale == 0, "%d bursts lost to the tag wrap", stale);
++}
++
++// Context isolation. Channel A's Aloha is summed until a damaged burst decodes to it; then channel B's own message,
++// with the chip's decode wrong, comes in. Same context (negative control): the sums still apply. A new context: B's
++// burst never comes out as A's message, and nothing heard on A is left in the sums
++static void testContext(void)
++{
++	static dmrSoftComb_t c;
++	uint8_t a[12] = { 0x19, 0x00, 0x20, 0x04, 0x01, 0, 0, 0, 0, 0, 0x12, 0x34 };
++	uint8_t b[12] = { 0x19, 0x00, 0x20, 0x05, 0x01, 0, 0, 0, 0, 0, 0x56, 0x78 };
++	for (int newCtx = 0; newCtx < 2; newCtx++) {
++		uint8_t tag, pay[12];
++		dmrSoftCombInit(&c);
++		for (int k = 0; k < 5; k++) {
++			received(a, 0, 6.0, dmrSoftCombStage(&c, &tag));
++			memset(pay, 0, 12);
++			(void)dmrSoftCombTake(&c, tag, 7, 0, pay);
++		}
++		// B's burst is weak enough that A's sums outweigh it: its hard bits fall within the join distance of A's
++		int8_t *v = dmrSoftCombStage(&c, &tag);
++		received(b, 0, 0.0, v);
++		for (int i = 0; i < DMR_SOFT_BITS; i++) {
++			v[i] = (int8_t)(v[i] / 8);
++		}
++		memset(pay, 0, 12);
++		bool replaced = dmrSoftCombTake(&c, tag, newCtx ? 8 : 7, 0, pay);
++		printf("# context %s: B's burst %s\n", newCtx ? "new" : "same",
++		       replaced ? (memcmp(pay, a, 12) == 0 ? "became A's message" : "replaced") : "left as the chip gave it");
++		if (newCtx) {
++			CHECK(!replaced && memcmp(pay, a, 12) != 0, "a burst on a new channel decoded to the last channel's message");
++			CHECK(c.st.reset == 2 && c.ctx == 8, "sets not dropped: reset %u", (unsigned)c.st.reset);
++			int left = 0;
++			for (int k = 0; k < DMR_SOFT_SETS; k++) {
++				left += c.set[0][k].n != 0 || c.set[1][k].n != 0;
++			}
++			CHECK(left == 1, "%d sets after a new context, want only B's", left);
++		} else {
++			CHECK(replaced && memcmp(pay, a, 12) == 0, "control: the sums did not apply in one context");
++			CHECK(c.st.reset == 1, "the first context change only (from 0)");
++		}
++	}
++}
++
++// A producer on an interrupt (here a timer signal) staging bursts while the task takes them. Whenever a take finds
++// its stage overwritten, the sets must be as they were before it: a stale burst changes nothing
++static dmrSoftComb_t conc;
++static volatile sig_atomic_t concBursts;
++static uint8_t concTag[2];
++static void concStage(int sig)
++{
++	(void)sig;
++	uint8_t tag;
++	int8_t *v = dmrSoftCombStage(&conc, &tag);
++	for (int i = 0; i < DMR_SOFT_BITS; i++) {
++		v[i] = (int8_t)((i + concBursts) & 1 ? 20 : -20);	// another burst's values each time
++	}
++	concTag[tag % DMR_SOFT_STAGES] = tag;
++	concBursts++;
++}
++
++static void testConcurrent(void)
++{
++	static dmrSoftSet_t before[DMR_SOFT_SLOTS][DMR_SOFT_SETS];
++	uint8_t p[12] = { 0x83, 0x06, 0x0f, 0x53, 0x5f, 0x1c, 0xfe, 0x78, 0x50, 0x02, 0xbc, 0x5d }, pay[12];
++	dmrSoftCombInit(&conc);
++	struct sigaction sa;
++	memset(&sa, 0, sizeof(sa));
++	sa.sa_handler = concStage;
++	sigaction(SIGALRM, &sa, NULL);
++	struct itimerval it = { { 0, 20 }, { 0, 20 } };
++	setitimer(ITIMER_REAL, &it, NULL);
++	int stale = 0, changed = 0;
++	for (int n = 0; n < 200000 && concBursts < 20000; n++) {
++		sigset_t m, old;
++		sigemptyset(&m);
++		sigaddset(&m, SIGALRM);
++		sigprocmask(SIG_BLOCK, &m, &old);	// stage and read the tag as one, like the ISR and ev_commit
++		uint8_t tag;
++		received(p, 0, 4.0, dmrSoftCombStage(&conc, &tag));
++		uint32_t s0 = conc.st.stale;
++		memcpy(before, conc.set, sizeof(before));
++		sigprocmask(SIG_SETMASK, &old, NULL);
++		memcpy(pay, p, 12);
++		(void)dmrSoftCombTake(&conc, tag, 0, 0, pay);
++		if (conc.st.stale != s0) {
++			stale++;
++			changed += memcmp(before, conc.set, sizeof(before)) != 0;
++		}
++	}
++	struct itimerval off = { { 0, 0 }, { 0, 0 } };
++	setitimer(ITIMER_REAL, &off, NULL);
++	signal(SIGALRM, SIG_DFL);
++	printf("# concurrent: %d bursts from the timer, %d takes stale, %d of them changed the sets\n", (int)concBursts,
++	       stale, changed);
++	CHECK(changed == 0, "%d stale takes changed the sets", changed);
+ }
+ 
+ // The glue's holder: allocated on, counters kept over a free, everything under the lock that the diag read takes
+@@ -158,14 +276,14 @@ static void testHold(void)
+ 	(void)dmrSoftCombStage(at, &tag);
+ 	(void)dmrSoftCombStage(at, &tag2);
+ 	(void)dmrSoftCombStage(at, &tag2);
+-	(void)dmrSoftCombTake(at, tag, 0, pay);	// one stale: its stage was reused
++	(void)dmrSoftCombTake(at, tag, 0, 0, pay);	// one stale: its stage was reused
+ 	dmrSoftHoldSet(&h, false);
+ 	CHECK(at == NULL && frees == 1 && locks == 0, "hold: freed");
+ 	dmrSoftHoldSet(&h, true);
+ 	(void)dmrSoftCombStage(at, &tag);
+ 	(void)dmrSoftCombStage(at, &tag2);
+ 	(void)dmrSoftCombStage(at, &tag2);
+-	(void)dmrSoftCombTake(at, tag, 0, pay);	// another: its stage was reused
++	(void)dmrSoftCombTake(at, tag, 0, 0, pay);	// another: its stage was reused
+ 	dmrSoftHoldStats(&h, &st);
+ 	CHECK(st.stale == 2 && locks == 0, "hold: counters over a free, %u stale", (unsigned)st.stale);
+ 	dmrSoftHoldSet(&h, false);
+@@ -177,6 +295,9 @@ int main(void)
+ 	testHold();
+ 	testReservedBits();
+ 	testKeepsAndStale();
++	testWrap();
++	testContext();
++	testConcurrent();
+ 	testRotation(22.0, 90, false);	// none decode alone
+ 	testRotation(26.0, 40, false);
+ 	testRotation(32.0, 0, false);	// too noisy to combine: only no repeats
+diff --git a/tests/host/hrc7000DmrTest.c b/tests/host/hrc7000DmrTest.c
+index aebc1efe..2be97a2b 100644
+--- a/tests/host/hrc7000DmrTest.c
++++ b/tests/host/hrc7000DmrTest.c
+@@ -2142,6 +2142,118 @@ static void test_rx_stats(void)
+ }
+ #endif
+ 
++// Phase 10.13 (DM32-Trunking research/29l): soft combining keeps each burst with the copies of its own reception. A CSBK
++// whose CRC the chip failed is combined with the sums of the earlier failed copies on its slot (dmr-modem.md 2.2.1);
++// those sums belong to the channel they were heard on. After rx_restart (a new frequency: dmr_begin, a Tier III
++// retune) a burst must not be replaced by a message summed on the channel before: that payload passes its CRC and
++// would be taken as heard here. Synthetic CSBKs, simulated register values and RX RAM
++static uint16_t csbk_crc(const uint8_t *d)
++{
++	uint16_t crc = 0;	// CRC-CCITT (TS 102 361-1 B.3.12): x^16 + x^12 + x^5 + 1, inverted, then the CSBK mask
++	for (int i = 0; i < 10; i++) {
++		crc ^= (uint16_t)(d[i] << 8);
++		for (int k = 0; k < 8; k++) {
++			crc = (uint16_t)((crc & 0x8000u) ? ((unsigned)crc << 1) ^ 0x1021u : (unsigned)crc << 1);
++		}
++	}
++	return (uint16_t)(crc ^ 0xFFFFu ^ 0xA5A5u);
++}
++
++// A CSBK the chip failed (CRC-16 flag), its octets as given and its soft values those of payload's clean codeword
++static void failed_csbk(const uint8_t payload[12])
++{
++	uint8_t burst[DMR_FEC_BURST_BYTES];
++	memset(burst, 0, sizeof burst);
++	dmrFecBptcEncode(payload, burst);
++	for (int i = 0; i < 196; i++) {
++		int bit = i < 98 ? i : i + 68;
++		bool one = (burst[bit / 8] >> (7 - bit % 8)) & 1u;
++		buf[C7_RX_RAM + 0x48 + 68 + i] = one ? (uint8_t)(64 - 24) : 24u;	// 6-bit tap values, strength 24
++	}
++	memcpy(&buf[C7_RX_RAM], payload, 12);
++	tick(false);
++	deframe(rti(0, DMR_BURST_CSBK, 2, 1, 0, 0) | (1u << 26));
++}
++
++static void test_soft_context(void)
++{
++	static dmrSoftComb_t comb;
++	// Two C_ALOHAs of one system, two sites: one octet apart, both with a good CRC
++	uint8_t a[12] = { 0x19, 0x00, 0x20, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 }, b[12];
++	memcpy(b, a, 12);
++	b[3] = 0x05;
++	uint16_t c = csbk_crc(a);
++	a[10] = (uint8_t)(c >> 8);
++	a[11] = (uint8_t)c;
++	c = csbk_crc(b);
++	b[10] = (uint8_t)(c >> 8);
++	b[11] = (uint8_t)c;
++	for (int same = 1; same >= 0; same--) {
++		setup();
++		dmrSoftCombInit(&comb);
++		eng.soft = &comb;
++		hrc7000_dmr_run(&eng);
++		const dmr_config_t cfg = { .own_id = 1234, .cc = 2, .access = DMR_ACCESS_IMPOLITE, .repeater = true };
++		hrc7000_dmr_configure(&eng, &cfg);
++		count_kind(0xFF, NULL);
++		for (int k = 0; k < 5; k++) {	// site A's Aloha, five failed copies: summed
++			failed_csbk(a);
++			count_kind(0xFF, NULL);
++		}
++		if (!same) {
++			hrc7000_dmr_rx_restart(&eng);	// another channel
++		}
++		failed_csbk(b);			// site B's Aloha, its octets right, the chip's flag failed
++		dmr_burst_t got;
++		CHECK(count_kind(DMR_EV_BURST_RX, &got) == 1);
++		bool replaced = memcmp(got.payload, a, 12) == 0;
++		printf("# soft context: %s channel, site B's burst %s\n", same ? "same" : "new",
++		       replaced ? "replaced by site A's Aloha" : "kept");
++		if (!same) {
++			CHECK(memcmp(got.payload, b, 12) == 0 && !replaced);	// nothing from the channel before
++		}
++		eng.soft = NULL;
++	}
++}
++
++// Phase 10.13 track E (research/29l): what a restart does to bursts already queued. rx_restart resets the chip's receive
++// state, not the event queue: bursts deframed on the channel before are still delivered after it, in order, their
++// slot counter (ev.arg) from before. The stack's own time check drops them (t3_ms: T3_SETTLE_MS after the retune, at
++// the time it handles them), so the contract is: the driver keeps them, the receiver judges them. A characterization:
++// it fails if either side changes without the other being looked at
++static void test_restart_queue(void)
++{
++	uint8_t p[12] = { 0x19, 0x00, 0x20, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
++	uint16_t c = csbk_crc(p);
++	p[10] = (uint8_t)(c >> 8);
++	p[11] = (uint8_t)c;
++	setup();
++	hrc7000_dmr_run(&eng);
++	const dmr_config_t cfg = { .own_id = 1234, .cc = 2, .access = DMR_ACCESS_IMPOLITE, .repeater = true };
++	hrc7000_dmr_configure(&eng, &cfg);
++	count_kind(0xFF, NULL);
++	for (int k = 0; k < 3; k++) {	// three good CSBKs heard, not yet taken by the task
++		memcpy(&buf[C7_RX_RAM], p, 12);
++		tick(false);
++		deframe(rti(0, DMR_BURST_CSBK, 2, 1, 0, 0));
++	}
++	hrc7000_dmr_rx_restart(&eng);	// a retune while they wait
++	dmr_event_t evs[32];
++	static dmr_burst_t bs[32];
++	int n = drain(evs, bs, 32), bursts = 0;
++	uint32_t last = 0;
++	bool ordered = true;
++	for (int i = 0; i < n; i++) {
++		if (evs[i].kind == DMR_EV_BURST_RX) {
++			ordered &= evs[i].arg > last;
++			last = evs[i].arg;
++			bursts++;
++		}
++	}
++	printf("# restart queue: %d bursts from before the restart delivered after it\n", bursts);
++	CHECK(bursts == 3 && ordered);
++}
++
+ int main(void)
+ {
+ 	test_pure();
+@@ -2155,6 +2267,8 @@ int main(void)
+ #if defined(CONFIG_DMR_RX_STATS) && CONFIG_DMR_RX_STATS
+ 	test_rx_stats();
+ #endif
++	test_soft_context();
++	test_restart_queue();
+ 	test_cc_any();
+ 	test_tx_color_code();
+ 	test_cc_restore();
+-- 
+2.43.0
+

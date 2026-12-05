@@ -1,0 +1,18 @@
+FAIL dmrSoftCombTest.c:152: tags 255 then 1 share a stage
+FAIL dmrSoftCombTest.c:152: tags 255 then 1 share a stage
+FAIL dmrSoftCombTest.c:152: tags 255 then 1 share a stage
+# wrap: 3 of 768 pairs had a stale stage
+FAIL dmrSoftCombTest.c:160: 3 bursts lost to the tag wrap
+# context same: B's burst became A's message
+FAIL dmrSoftCombTest.c:199: the first context change only (from 0)
+# context new: B's burst became A's message
+FAIL dmrSoftCombTest.c:190: a burst on a new channel decoded to the last channel's message
+FAIL dmrSoftCombTest.c:191: sets not dropped: reset 0
+# concurrent: 20008 bursts from the timer, 2188 takes stale, 796 of them changed the sets
+FAIL dmrSoftCombTest.c:255: 796 stale takes changed the sets
+sigma 22, chip wrong: 0% decode alone, 99% right after combining, 0 replaced wrongly, 0 repeats
+sigma 26, chip wrong: 0% decode alone, 85% right after combining, 11 replaced wrongly, 0 repeats
+sigma 32, chip wrong: 0% decode alone, 0% right after combining, 2 replaced wrongly, 0 repeats
+sigma 22, chip right: 0% decode alone, 100% right after combining, 0 replaced wrongly, 0 repeats
+sigma 32, chip right: 0% decode alone, 99% right after combining, 1 replaced wrongly, 0 repeats
+dmrSoftCombTest: 8 failure(s)

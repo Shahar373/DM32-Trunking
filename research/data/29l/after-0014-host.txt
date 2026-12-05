@@ -1,0 +1,16 @@
+# wrap: 0 of 768 pairs had a stale stage
+# context same: B's burst became A's message
+# context new: B's burst left as the chip gave it
+# concurrent: 20004 bursts from the timer, 1404 takes stale, 0 of them changed the sets
+sigma 22, chip wrong: 0% decode alone, 98% right after combining, 0 replaced wrongly, 0 repeats
+sigma 26, chip wrong: 0% decode alone, 91% right after combining, 8 replaced wrongly, 0 repeats
+sigma 32, chip wrong: 0% decode alone, 0% right after combining, 2 replaced wrongly, 0 repeats
+sigma 22, chip right: 0% decode alone, 100% right after combining, 0 replaced wrongly, 0 repeats
+sigma 32, chip right: 0% decode alone, 99% right after combining, 1 replaced wrongly, 0 repeats
+dmrSoftCombTest: all passed
+# soft context: same channel, site B's burst replaced by site A's Aloha
+# soft context: new channel, site B's burst kept
+hrc7000DmrTest: all passed
+# soft context: same channel, site B's burst replaced by site A's Aloha
+# soft context: new channel, site B's burst kept
+hrc7000DmrTest: all passed
