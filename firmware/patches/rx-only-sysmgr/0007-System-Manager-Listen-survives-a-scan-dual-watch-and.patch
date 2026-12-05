@@ -1,0 +1,1335 @@
+From da8f8f9f8ea3079ba129cc56fd98b52f424a159c Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Sat, 5 Dec 2026 00:00:00 +0000
+Subject: [PATCH] System Manager: Listen survives a scan, dual watch and a
+ reload
+
+Listen in the System Manager starts the Tier III engine untagged, on whatever conventional channel the radio is on.
+Three paths in the radio core took that engine down again, leaving the monitor at State: Off with t3.hunts at 1:
+
+- a zone scan running when Listen was pressed: its next step (150 ms on) tuned a conventional channel, and
+  t3_channel stopped the engine;
+- dual watch running: the same through its next alternation;
+- any codeplug reload while listening (a setting changed, a CPS or zone write, a new radio ID): reload reselects the
+  channel through set_channel, which stopped the engine for good.
+
+RADIO_T3_START (CONFIG_T3_MGR) now ends a running scan or dual watch first, back where it began, as the user's own
+stop does. A reload that takes down an engine the System Manager started starts it again on the same system, still
+listen only, once the channel is back. A channel, scan or VFO change made after Listen still stops listening, as
+before.
+
+Diagnostics, counts only (no IDs, no frequencies): radio_t3_view_t.mgr keeps the starts, the starts refused and why
+(no control channel, no ID), the stops and why (user, channel, scan, dual, VFO, reload, restart), the scans ended and
+the reload restarts, across engine restarts. The service counts Listen requests, busy refusals and jobs that staged a
+usable system or none. A new debug link section, t3_mgr (40; dmrip moves to 41), shows them with the system staged.
+The monitor's State row says why it is Off.
+
+Tests: radioCoreTestT3m builds the radio core with CONFIG_T3_MGR and the real ui_svc_t3m.c and t3_profile.c: the
+start-up matrix (plan, table, control and traffic, two and three sites, unknown TX, large model, a disabled site, a
+draft, multisite LCN conflicts, an invalid band) and the sequences (save and reload, a reload while listening, boot,
+stop and listen, the monitor read often, profile switching, start and stop again, Listen during a scan and dual
+watch, a channel step and a scan after Listen, a start with nothing to hunt on, Listen while a save runs). Without
+the fix six checks fail (reload, scan, dual watch). t3ViewTestMgr checks the new section fits a reply.
+---
+ core/debuglink/debuglink.h      |   2 +
+ core/debuglink/debuglink_t3.c   |  43 ++++
+ core/debuglink/debuglink_view.c |   5 +-
+ core/radio/radio.h              |  21 ++
+ core/radio/radio_sm.c           |  84 ++++++-
+ core/radio/radio_sm.h           |   3 +
+ core/ui/lang/es.po              |  35 +++
+ core/ui/lang/fr.po              |  35 +++
+ core/ui/lang/it.po              |  35 +++
+ core/ui/lang/zh.po              |  35 +++
+ core/ui/ui_svc.h                |  11 +
+ core/ui/ui_svc_t3m.c            |  18 +-
+ core/ui/ui_t3mgr.c              |  31 ++-
+ docs/spec/debuglink.md          |   3 +-
+ tests/host/Makefile             |  22 +-
+ tests/host/radioCoreTest.c      | 417 +++++++++++++++++++++++++++++++-
+ tests/host/sim/t3m_sim.c        |   2 +
+ tests/host/sim/t3m_sim.h        |   1 +
+ tests/host/t3ViewTest.c         |  25 ++
+ tests/host/t3mgrTest.c          |  22 ++
+ tools/rfoundry_debug.py         |   2 +-
+ 21 files changed, 840 insertions(+), 12 deletions(-)
+
+diff --git a/core/debuglink/debuglink.h b/core/debuglink/debuglink.h
+index 6b756a28..0ce892b9 100644
+--- a/core/debuglink/debuglink.h
++++ b/core/debuglink/debuglink.h
+@@ -59,6 +59,7 @@ enum {
+ 	DL_VIEW_P25_TRUNK,	// a trunked P25 channel's follower: system, channels, call followed, counters (the same file)
+ 	DL_VIEW_NXDN,		// NXDN on the channel: the call, settings, the provider's fit, engine counters (debuglink_view_nxdn.c)
+ 	DL_VIEW_POWER,		// the power levels' drives and the DMR PA key-up (were in DL_VIEW_CORE until view version 6)
++	DL_VIEW_T3_MGR,		// the System Manager's Listen: requests, the system staged, starts, why it stopped (overlay)
+ 	// New sections go above: dmrip, only in builds with the switch, stays last so no other section's number moves
+ #if CONFIG_DEBUGLINK_DMRIP
+ 	DL_VIEW_DMRIP,		// the debug link over the air: its counters and the detour (debuglink_dmrip.c)
+@@ -234,6 +235,7 @@ size_t debuglink_cmd_t3(const uint8_t *req, uint16_t len, uint8_t *out, size_t c
+ void debuglink_view_t3(const radio_view_t *v, dl_text_t *t);
+ void debuglink_view_t3_svc(const radio_view_t *v, dl_text_t *t);
+ void debuglink_view_t3_roam(const radio_view_t *v, dl_text_t *t);
++void debuglink_view_t3_mgr(dl_text_t *t);
+ void debuglink_view_t3_msg(const radio_view_t *v, dl_text_t *t);
+ void debuglink_view_t3_ra(const radio_view_t *v, dl_text_t *t);
+ 
+diff --git a/core/debuglink/debuglink_t3.c b/core/debuglink/debuglink_t3.c
+index 81fa8013..0e91c8b8 100644
+--- a/core/debuglink/debuglink_t3.c
++++ b/core/debuglink/debuglink_t3.c
+@@ -9,6 +9,9 @@
+ #include "radio/radio.h"
+ #include "radio/radio_trunk.h"
+ #include "hal_time.h"
++#if CONFIG_T3_MGR && CONFIG_DMR_TRUNK
++#include "ui/ui_svc.h"
++#endif
+ 
+ #if CONFIG_DMR_TRUNK
+ static uint16_t rd16(const uint8_t *p)
+@@ -391,6 +394,46 @@ void debuglink_view_t3_roam(const radio_view_t *v, dl_text_t *t)
+ #endif
+ }
+ 
++// The System Manager's Listen (DM32-Trunking overlay), each step from the menu to the engine: the requests and what
++// their jobs staged (the service), then the radio core's starts and why the engine last stopped. Counts and the staged
++// system's shape only: no subscriber IDs, no frequencies
++#if CONFIG_T3_MGR && CONFIG_DMR_TRUNK
++static const char *const t3m_fails[RADIO_T3_FAIL_COUNT] = { "none", "no_control", "no_id" };
++static const char *const t3m_whys[RADIO_T3_WHY_COUNT] = { "none", "user", "channel", "scan", "dual", "vfo", "reload",
++							  "restart" };
++
++static void t3_mgr(const radio_t3_view_t *x, void *ctx)
++{
++	dl_text_t *t = ctx;
++	const radio_t3_mgr_t *m = &x->mgr;
++	dl_text(t, "t3m.on=%u\nt3m.state=%s\nt3m.unavail=%u\nt3m.starts=%u\nt3m.started=%u\nt3m.refused=%u\n"
++		"t3m.last_fail=%s\n", x->on, word(x->state, t3_states, 4), x->unavail, m->starts, m->started, m->refused,
++		word(m->last_fail, t3m_fails, RADIO_T3_FAIL_COUNT));
++	dl_text(t, "t3m.stops=%u\nt3m.stop_why=%s\nt3m.scan_ended=%u\nt3m.reloads=%u\nt3m.hunts=%u\nt3m.sent=%u\n",
++		m->stops, word(m->stop_why, t3m_whys, RADIO_T3_WHY_COUNT), m->scan_ended, m->reloads, (unsigned)x->hunts,
++		(unsigned)x->sent);
++}
++#endif
++
++void debuglink_view_t3_mgr(dl_text_t *t)
++{
++#if CONFIG_T3_MGR && CONFIG_DMR_TRUNK
++	dl_text(t, "t3m.built=1\n");
++	ui_t3m_diag_t d;
++	ui_svc_t3m_diag(&d);
++	dl_text(t, "t3m.listens=%u\nt3m.busy=%u\nt3m.loaded=%u\nt3m.unusable=%u\nt3m.last=%d\nt3m.running=%d\n",
++		d.listens, d.busy, d.loaded, d.unusable, d.last, ui_svc_t3m_running());
++	// The system the last job staged (radio_t3_load): what RADIO_T3_START takes
++	const radio_t3_setup_t *s = radio_t3_staged();
++	dl_text(t, "t3m.staged_sys=%u\nt3m.staged_ctrl=%u\nt3m.staged_chans=%u\nt3m.staged_sites=%u\n"
++		"t3m.staged_listen_only=%u\n", s->sys, s->cfg.nctrl, s->nchans, s->cfg.auth.nsites,
++		(s->cfg.opts & T3_OPT_LISTEN_ONLY) != 0 ? 1u : 0u);
++	radio_with_t3_view(t3_mgr, t);
++#else
++	dl_text(t, "t3m.built=0\n");
++#endif
++}
++
+ // Its own section: with these keys the t3 section outgrew a reply (truncated=1 before t3.sd_*)
+ #if CONFIG_DMR_TRUNK
+ // len octets (at most 46) as lowercase hex
+diff --git a/core/debuglink/debuglink_view.c b/core/debuglink/debuglink_view.c
+index f4d23fb4..c3bbd899 100644
+--- a/core/debuglink/debuglink_view.c
++++ b/core/debuglink/debuglink_view.c
+@@ -607,7 +607,7 @@ static const char *const section_names[DL_VIEW_COUNT] = { "core", "channel", "dm
+ 						  "dmr_data_stats", "roam", "aprs", "aprs_set", "dmr_ip", "net", "snmp", "usrp",
+ 						  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc",
+ 						  "net_link", "cps", "board", "audio", "t3", "t3_svc", "t3_roam", "voice_cap", "t3_msg",
+-						  "t3_ra", "p25", "p25_trunk", "nxdn", "power",
++						  "t3_ra", "p25", "p25_trunk", "nxdn", "power", "t3_mgr",
+ #if CONFIG_DEBUGLINK_DMRIP
+ 						  "dmrip",
+ #endif
+@@ -731,6 +731,9 @@ void debuglink_view_section(uint8_t section, const radio_view_t *v, dl_text_t *t
+ 	case DL_VIEW_T3_ROAM:
+ 		debuglink_view_t3_roam(v, t);
+ 		break;
++	case DL_VIEW_T3_MGR:
++		debuglink_view_t3_mgr(t);
++		break;
+ 	case DL_VIEW_VOICE_CAP:
+ 		voice_cap_section(t);
+ 		break;
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index a7fcf18c..8f070d9d 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -303,8 +303,29 @@ typedef struct {
+ 
+ // ... and all of it, for the debug link: radio_get_t3_view, one copy (the view itself is copied by every task)
+ #define RADIO_T3_DGNA	15	// T3_DGNA_MAX
++// Why a running engine stopped, and why a start found nothing to hunt on (radio_t3_mgr_t)
++enum { RADIO_T3_FAIL_NONE, RADIO_T3_FAIL_NO_CTRL, RADIO_T3_FAIL_NO_ID, RADIO_T3_FAIL_COUNT };
++enum { RADIO_T3_WHY_NONE, RADIO_T3_WHY_USER, RADIO_T3_WHY_CHANNEL, RADIO_T3_WHY_SCAN, RADIO_T3_WHY_DUAL,
++       RADIO_T3_WHY_VFO, RADIO_T3_WHY_RELOAD, RADIO_T3_WHY_RESTART, RADIO_T3_WHY_COUNT };
++#if CONFIG_T3_MGR
++// The System Manager's starts and stops (DM32-Trunking overlay): why an engine asked for is not running. Kept over a
++// restart of the engine, as polls are; read with the rest of the view
++typedef struct {
++	uint16_t starts;	// RADIO_T3_START requests handled
++	uint16_t started;	// ... of them, the engine running
++	uint16_t refused;	// ... of them, nothing to hunt on (last_fail says why; the view's unavail is set)
++	uint16_t stops;		// running engines stopped, for any reason
++	uint16_t scan_ended;	// scans and dual watches a start ended (they would have stopped the engine)
++	uint16_t reloads;	// engines a codeplug reload took down and started again
++	uint8_t last_fail;	// RADIO_T3_FAIL_*: the last start's (NONE: it ran)
++	uint8_t stop_why;	// RADIO_T3_WHY_*: why the engine last stopped
++} radio_t3_mgr_t;
++#endif
+ typedef struct {
+ 	bool on;		// a trunked system is running
++#if CONFIG_T3_MGR
++	radio_t3_mgr_t mgr;
++#endif
+ 	uint8_t sys;		// the channel's codeplug system, n + 1 (0: a conventional channel, or the debug link's system)
+ 	bool unavail;		// the channel is trunked and its system isn't set up (dmr-trunking.md 12.4)
+ 	uint8_t fallback;	// 12.5: 0 off, 1 on the fallback channel, 2 looking for the TSCC from it
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index b7ec269b..192983e8 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -1197,6 +1197,7 @@ static void set_zone(radio_sm_t *sm, uint16_t index, const zone_t *z)
+ #if CONFIG_DMR_TRUNK
+ static bool t3_channel(radio_sm_t *sm, uint16_t number, const channel_t *ch);
+ static void t3_off(radio_sm_t *sm);
++static void t3_off_why(radio_sm_t *sm, uint8_t why);
+ #endif
+ 
+ // A channel's own settings into the view, temporary changes dropped (P7)
+@@ -1298,7 +1299,7 @@ static void enter_vfo(radio_sm_t *sm, uint32_t now_ms)
+ 		vfo_set_hz(sm, hz);
+ 	}
+ #if CONFIG_DMR_TRUNK
+-	t3_off(sm);
++	t3_off_why(sm, RADIO_T3_WHY_VFO);
+ #endif
+ 	sm->view.ch = sm->vfo_ch;
+ 	sm->view.vfo = true;
+@@ -3996,7 +3997,13 @@ static void t3_begin(radio_sm_t *sm, uint32_t now_ms)
+ 	uint8_t sys = radio_t3v.sys, fallback = radio_t3v.fallback;		// not a whole copy: the view is big
+ 	uint32_t fallbacks = radio_t3v.fallbacks, backs = radio_t3v.backs;
+ 	uint16_t polls = radio_t3v.polls, poll_fails = radio_t3v.poll_fails;
++#if CONFIG_T3_MGR
++	radio_t3_mgr_t mgr = radio_t3v.mgr;
++#endif
+ 	memset(&radio_t3v, 0, sizeof(radio_t3v));
++#if CONFIG_T3_MGR
++	radio_t3v.mgr = mgr;
++#endif
+ 	radio_t3v.polls = polls;
+ 	radio_t3v.poll_fails = poll_fails;
+ 	radio_t3v.sys = sys;
+@@ -4068,14 +4075,39 @@ void radio_sm_t3_brief(radio_sm_t *sm)
+ 	b->why = x->why;
+ }
+ 
++#if CONFIG_T3_MGR && CONFIG_SCAN
++static void scan_stop_asked(radio_sm_t *sm, bool cancel, uint32_t now_ms);
++#endif
++
+ // RADIO_T3_START: the debug link's staged system, on whatever channel the radio is on
+ static void t3_start(radio_sm_t *sm, uint32_t now_ms)
+ {
+-	t3_off(sm);
++#if CONFIG_T3_MGR && CONFIG_SCAN
++	// The System Manager's Listen (and the debug link's start) runs on the channel the radio is on, untagged: a scan or
++	// dual watch going on would tune its next channel within a step and take the engine down with it (t3_channel).
++	// Listening ends them, back where they began, as the user's own stop does
++	if (scan_on(&sm->scan)) {
++		radio_t3v.mgr.scan_ended++;
++		scan_stop_asked(sm, true, now_ms);
++	}
++#endif
++	t3_off_why(sm, RADIO_T3_WHY_RESTART);
+ 	t3s = *radio_t3_staged();
+ 	radio_t3_fix(&t3s);
+ 	sm->t3_monitor_set = (t3s.cfg.opts & T3_OPT_MONITOR) != 0;
+ 	t3_begin(sm, now_ms);
++#if CONFIG_T3_MGR
++	radio_t3_mgr_t *m = &radio_t3v.mgr;
++	m->starts++;
++	if (sm->t3_on) {
++		m->started++;
++		m->last_fail = RADIO_T3_FAIL_NONE;
++	} else {
++		m->refused++;
++		m->last_fail = t3s.cfg.nctrl == 0 ? RADIO_T3_FAIL_NO_CTRL : RADIO_T3_FAIL_NO_ID;
++	}
++	t3_publish(sm);
++#endif
+ }
+ 
+ static void t3_leave(radio_sm_t *sm)
+@@ -4119,13 +4151,43 @@ static void t3_off(radio_sm_t *sm)
+ 	radio_t3v.fallback = 0;
+ }
+ 
++// t3_off, noting why a running engine went (the System Manager's diagnostics: t3_mgr in the debug link, the monitor)
++static void t3_off_why(radio_sm_t *sm, uint8_t why)
++{
++#if CONFIG_T3_MGR
++	if (sm->t3_on) {
++		radio_t3v.mgr.stops++;
++		radio_t3v.mgr.stop_why = sm->t3_reloading ? (uint8_t)RADIO_T3_WHY_RELOAD : why;
++	}
++#else
++	(void)why;
++#endif
++	t3_off(sm);
++}
++
++// A conventional channel tuned: by the user, or by a scan or dual watch stepping
++static uint8_t t3_why_channel(const radio_sm_t *sm)
++{
++#if CONFIG_SCAN
++	if (sm->scan.kind == SCAN_DUAL) {
++		return RADIO_T3_WHY_DUAL;
++	}
++	if (scan_on(&sm->scan)) {
++		return RADIO_T3_WHY_SCAN;
++	}
++#else
++	(void)sm;
++#endif
++	return RADIO_T3_WHY_CHANNEL;
++}
++
+ // A channel selected (docs/spec/dmr-trunking-codeplug.md 4): a trunked one starts its system, or on the system running
+ // takes the channel's talk target and talkgroups; an unavailable one leaves any; a conventional one leaves it. True:
+ // the system running kept its engine and channel
+ static bool t3_channel(radio_sm_t *sm, uint16_t number, const channel_t *ch)
+ {
+ 	if (number == 0 || ch->kind != CODEPLUG_KIND_DMR_TRUNK) {
+-		t3_off(sm);
++		t3_off_why(sm, t3_why_channel(sm));
+ 		return false;
+ 	}
+ 	sm->t3_fb = 0;
+@@ -4221,7 +4283,7 @@ static void t3_stop(radio_sm_t *sm, uint32_t now_ms)
+ 		sm->t3_als_keyed = false;
+ 		ptt_release(sm, false, now_ms);
+ 	}
+-	t3_off(sm);
++	t3_off_why(sm, RADIO_T3_WHY_USER);
+ 	// Back to the channel or the VFO the user had
+ 	channel_t ch;
+ 	if (sm->view.vfo) {
+@@ -8205,6 +8267,13 @@ static uint32_t zone_sum(const radio_sm_t *sm)
+ static void reload(radio_sm_t *sm, uint32_t now_ms)
+ {
+ 	settings_t *st = &st_copy;
++#if CONFIG_T3_MGR
++	// An engine the System Manager started runs untagged on whatever channel the radio is on: reselecting the channel
++	// (a setting changed, the CPS or a zone write, a new radio ID) takes it down. It starts again on the same system
++	// once the channel is back, hunting; a trunked channel's engine is the channel's own and comes back with it
++	bool t3_again = sm->t3_on && !sm->t3_tagged;
++	sm->t3_reloading = true;
++#endif
+ 	roam_cancel(sm, now_ms);	// back to the site the search started from first
+ 	settings_read(st);
+ #if CONFIG_DMR_ROAMING
+@@ -8271,6 +8340,13 @@ static void reload(radio_sm_t *sm, uint32_t now_ms)
+ 	} else {
+ 		tune(sm, now_ms);
+ 	}
++#if CONFIG_T3_MGR
++	sm->t3_reloading = false;
++	if (t3_again && !sm->t3_on) {
++		radio_t3v.mgr.reloads++;
++		t3_begin(sm, now_ms);		// t3s still holds the system, listen only as it was staged
++	}
++#endif
+ }
+ 
+ #if CONFIG_RADIO_DETOUR
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index ee8e8f63..e683c4f4 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -545,6 +545,9 @@ typedef struct {
+ 	bool t3_on;
+ 	bool t3_pending;		// a trunked channel was selected: start its system (t3s) at the next t3_tick
+ 	bool t3_tagged;			// the channel is a trunked one (channel_t.kind)
++#if CONFIG_T3_MGR
++	bool t3_reloading;		// reload() is reselecting the channel: an engine it stops starts again after it
++#endif
+ 	bool t3_ch_rx;			// and receive only (its tag): the system runs listen only from it
+ 	bool t3_monitor_set;		// the loaded system's own T3_OPT_MONITOR; digital monitor adds it while on (t3_monitor)
+ 	uint8_t t3_kv;			// codeplug_kv_serial() when t3s was loaded from the codeplug
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index a343b06b..215e6060 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -6497,6 +6497,41 @@ msgctxt "T3M_STATE_OFF"
+ msgid "Off"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_CHANNEL"
++msgid "Off: new channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_SCAN"
++msgid "Off: scan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_DUAL"
++msgid "Off: dual watch"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_VFO"
++msgid "Off: VFO"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_RELOAD"
++msgid "Off: reloaded"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_NO_CTRL"
++msgid "Off: no control ch"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_NO_ID"
++msgid "Off: no radio ID"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_MON_STATE"
+ msgid "State"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index 8cc4af08..f0e9cff8 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -6497,6 +6497,41 @@ msgctxt "T3M_STATE_OFF"
+ msgid "Off"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_CHANNEL"
++msgid "Off: new channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_SCAN"
++msgid "Off: scan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_DUAL"
++msgid "Off: dual watch"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_VFO"
++msgid "Off: VFO"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_RELOAD"
++msgid "Off: reloaded"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_NO_CTRL"
++msgid "Off: no control ch"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_NO_ID"
++msgid "Off: no radio ID"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_MON_STATE"
+ msgid "State"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index c151e862..20ee77d9 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -6497,6 +6497,41 @@ msgctxt "T3M_STATE_OFF"
+ msgid "Off"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_CHANNEL"
++msgid "Off: new channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_SCAN"
++msgid "Off: scan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_DUAL"
++msgid "Off: dual watch"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_VFO"
++msgid "Off: VFO"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_RELOAD"
++msgid "Off: reloaded"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_NO_CTRL"
++msgid "Off: no control ch"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_NO_ID"
++msgid "Off: no radio ID"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_MON_STATE"
+ msgid "State"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index 0eec0bd5..4c85a39d 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -6499,6 +6499,41 @@ msgctxt "T3M_STATE_OFF"
+ msgid "Off"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_CHANNEL"
++msgid "Off: new channel"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_SCAN"
++msgid "Off: scan"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_DUAL"
++msgid "Off: dual watch"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_VFO"
++msgid "Off: VFO"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_RELOAD"
++msgid "Off: reloaded"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_NO_CTRL"
++msgid "Off: no control ch"
++msgstr ""
++
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_OFF_NO_ID"
++msgid "Off: no radio ID"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_MON_STATE"
+ msgid "State"
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index ae7181a5..01db1daa 100644
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -564,7 +564,17 @@ typedef struct {
+ 	int16_t level_dbm;
+ 	uint32_t rx_hz, call_dst;	// the call's talkgroup (0 a private call: no subscriber IDs are shown)
+ 	uint32_t csbk, crc_bad, grants, followed, unmapped, returns, hunts, foreign, sent, ra_tries;
++	uint8_t stop_why;	// off: why the engine last stopped (RADIO_T3_WHY_*)
++	uint8_t last_fail;	// off: why the last start found nothing to hunt on (RADIO_T3_FAIL_*, NONE: it ran)
+ } ui_t3m_mon_t;
++// Listen's way from the menu to the radio core, for the debug link (t3_mgr): counts only, no IDs
++typedef struct {
++	uint16_t listens;	// ui_svc_t3m_select calls
++	uint16_t busy;		// ... refused: a storage job going on, another firmware's codeplug
++	uint16_t loaded;	// select jobs that staged a usable system and asked the radio core to start it
++	uint16_t unusable;	// ... that found none to start (a draft, no control channel, a key it needs)
++	int8_t last;		// the profile last asked for, -1 none
++} ui_t3m_diag_t;
+ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s);
+ // Profile n from the codeplug: the record, its channel table and sites (t3p_add_entry); false: no Tier III record there
+ bool ui_svc_t3m_read(uint8_t n, t3p_t *p, bool *tx);
+@@ -578,6 +588,7 @@ bool ui_svc_t3m_select(uint8_t n);
+ void ui_svc_t3m_stop(void);
+ int ui_svc_t3m_running(void);
+ void ui_svc_t3m_monitor(ui_t3m_mon_t *m);
++void ui_svc_t3m_diag(ui_t3m_diag_t *d);
+ #endif
+ 
+ #endif
+diff --git a/core/ui/ui_svc_t3m.c b/core/ui/ui_svc_t3m.c
+index e17d6111..88c755c1 100644
+--- a/core/ui/ui_svc_t3m.c
++++ b/core/ui/ui_svc_t3m.c
+@@ -31,6 +31,7 @@ static uint8_t rec[T3P_SYS_MAX];	// reads on the UI task: static, not on its sho
+ static uint8_t ent[T3P_ENTRY_HDR + 32u];
+ static t3p_t slot_p;
+ static volatile int8_t running = -1;	// the profile the radio was asked to listen to, -1 none
++static ui_t3m_diag_t diag = { .last = -1 };
+ 
+ static void failed(tr_id_t why)
+ {
+@@ -200,9 +201,11 @@ static void select_job(void *ctx)
+ 	radio_t3_setup_t *s = radio_t3_staged();
+ 	if (!radio_t3_load(jb.n, s)) {
+ 		running = -1;	// a draft too: it is stored without a control channel
++		diag.unusable++;
+ 		failed(TRN(T3M_ERR_UNUSABLE, "System not usable: no control channel"));
+ 		return;
+ 	}
++	diag.loaded++;
+ 	// radio_t3_load makes a record without the transmit flag listen only; the lab image has no transmit path at all
+ 	s->cfg.opts |= T3_OPT_LISTEN_ONLY;
+ 	radio_req_t3(RADIO_T3_START);
+@@ -236,10 +239,16 @@ bool ui_svc_t3m_delete(uint8_t n)
+ 
+ bool ui_svc_t3m_select(uint8_t n)
+ {
++	diag.listens++;
++	diag.last = n < T3P_SYSTEMS ? (int8_t)n : -1;
++	// Set before the job is posted: the job runs on another task and may fail (running = -1) before post returns
++	int8_t was = running;
++	running = (int8_t)n;
+ 	if (!post(select_job, n)) {
++		running = was;
++		diag.busy++;
+ 		return false;
+ 	}
+-	running = (int8_t)n;
+ 	return true;
+ }
+ 
+@@ -279,6 +288,8 @@ static void mon_copy(const radio_t3_view_t *x, void *ctx)
+ 	m->sent = x->sent;
+ 	m->ra_tries = x->ra_tries;
+ 	m->other = x->other;
++	m->stop_why = x->mgr.stop_why;
++	m->last_fail = x->mgr.last_fail;
+ }
+ 
+ void ui_svc_t3m_monitor(ui_t3m_mon_t *m)
+@@ -289,4 +300,9 @@ void ui_svc_t3m_monitor(ui_t3m_mon_t *m)
+ 	m->tx_built = CONFIG_DMR_TRUNK_TX != 0;
+ 	m->listen_only = !m->tx_built || m->sys >= 0;	// no transmit path, or started here (always listen only)
+ }
++
++void ui_svc_t3m_diag(ui_t3m_diag_t *d)
++{
++	*d = diag;
++}
+ #endif
+diff --git a/core/ui/ui_t3mgr.c b/core/ui/ui_t3mgr.c
+index 6954f722..9f7772dc 100644
+--- a/core/ui/ui_t3mgr.c
++++ b/core/ui/ui_t3mgr.c
+@@ -1299,6 +1299,26 @@ static const char *state_text(uint8_t s)
+ 	}
+ }
+ 
++// Off, and why: the last start found nothing to hunt on, or what took a running engine down (a scan or dual watch
++// stepping to its next channel, a channel or VFO change). A user's stop is plain Off
++static void off_text(sbuf_t *b)
++{
++	static const tr_id_t why[RADIO_T3_WHY_COUNT] = {
++		TR_NONE, TR_NONE, TRN(T3M_OFF_CHANNEL, "Off: new channel"), TRN(T3M_OFF_SCAN, "Off: scan"),
++		TRN(T3M_OFF_DUAL, "Off: dual watch"), TRN(T3M_OFF_VFO, "Off: VFO"), TRN(T3M_OFF_RELOAD, "Off: reloaded"),
++		TR_NONE,
++	};
++	tr_id_t t = TR_NONE;
++	if (mon.last_fail == RADIO_T3_FAIL_NO_CTRL) {
++		t = TRN(T3M_OFF_NO_CTRL, "Off: no control ch");
++	} else if (mon.last_fail == RADIO_T3_FAIL_NO_ID) {
++		t = TRN(T3M_OFF_NO_ID, "Off: no radio ID");
++	} else if (mon.stop_why < RADIO_T3_WHY_COUNT) {
++		t = why[mon.stop_why];
++	}
++	sb_str(b, t != TR_NONE ? tr(t) : TR(T3M_STATE_OFF, "Off"));
++}
++
+ static void pair(sbuf_t *b, uint32_t x, uint32_t y)
+ {
+ 	sb_u32(b, x, 1);
+@@ -1320,7 +1340,16 @@ static void mon_item(uint16_t i, ui_item_t *it)
+ 	sbuf_t b;
+ 	sb_init(&b, it->value, sizeof it->value);
+ 	switch (i) {
+-	case M_STATE: sb_str(&b, mon.on ? state_text(mon.state) : TR(T3M_STATE_OFF, "Off")); break;
++	case M_STATE:
++		if (mon.on) {
++			sb_str(&b, state_text(mon.state));
++		} else {
++			off_text(&b);
++			if (mon.last_fail != RADIO_T3_FAIL_NONE || mon.stop_why > RADIO_T3_WHY_USER) {
++				it->flags |= UI_ITEM_WARN;
++			}
++		}
++		break;
+ 	case M_SYSTEM:
+ 		if (mon.sys >= 0) {
+ 			ui_t3m_slot_t s;
+diff --git a/docs/spec/debuglink.md b/docs/spec/debuglink.md
+index 8b8b5fc9..ac940d60 100644
+--- a/docs/spec/debuglink.md
++++ b/docs/spec/debuglink.md
+@@ -382,7 +382,8 @@ short. View 5: the `cps.*` and `cpsf.*` keys moved from `storage` to `cps` (27),
+ | 37 | `p25_trunk` | the P25 trunking follower on a trunked channel ([p25-trunking.md](p25-trunking.md) 7): `p25t.built` (0 without `CONFIG_P25_TRUNK`, and nothing else) `p25t.on` (a trunked channel runs), the follower's view `p25t.state` (`P25_FOLLOW_*`: 0 off, 1 hunting, 2 on a control channel, 3 on a voice channel) `cc cc_hz voice_hz nac wacn sysid rfss site` (the control channel tried or held and the system heard; `wacn` 4294967295, `sysid` 65535, `rfss`/`site` 255 until heard), the call followed now or last `tg src dst unit_call enc`, `idens learned refused refused_tg fallback`, counters `blocks crc_fail crc_taken mfr mbt mbt_op pdu_other grants follows enc_skip tdma no_iden wrong_sys hunts cc_lost voice_lost wrong_call` (from the channel's start; `crc_taken` the blocks taken with a failed CRC, the channel's Accept invalid CRC), `p25t.unverified` (1 while the last block taken failed it: the transmit side waits), and the radio core's `retunes untuned skips` (RESET_COUNTERS zeroes these three). The transmit side ([p25-trunking.md](p25-trunking.md) 5): `p25t.tx` (1: on), `reg` (`P25_REG_*`: 0 off, 1 idle, 2 waiting, 3 affiliating, 4 registered and affiliated, 5 denied, 6 retrying, 7 no inbound frequency), `req` (`P25_REQ_*`: 0 idle, 1 waiting, 2 queued, 3 talking on the grant, 4 denied, 5 no answer, 6 unusable channel), `aff_tg` (the group affiliated), `talk_hz` (where it last transmitted on a grant), `deny_svc deny_reason` (the last deny's request opcode and reason), counters `reg_tx reg_ok aff_tx aff_ok req_tx req_grant denials queued timeouts send_fail inb_busy` (8 bits, from the channel's start) and the radio core's `bursts burst_refused` (inbound bursts keyed, and refused by the transmit checks) |
+ | 38 | `nxdn` | NXDN conventional on the channel ([nxdn.md](nxdn.md) 6): `nxdn.built` (0 without `CONFIG_NXDN`, and nothing else) `nxdn.on` (the engine runs on this channel), the call heard now or last `nxdn.rx played enc unit late ran src dst emergency` (`src` 0: not known yet; `dst` a group, or a unit when `unit` is 1), `nxdn.tx` (`air_tx_state_t`: 0 idle, then priming, on, ending, done), `nxdn.deny` (`tx_deny_t` of the last refusal), the provider's fit (`AIR_FIT_*`, 3.28) at the rate in use and at each rate `nxdn.fit fit4800 fit9600`, the settings `nxdn.rate rx_ran tx_ran rx_gid unit_id unit_call tx_dst tx_emergency` (as op 40), while the engine runs the parameters it runs on `nxdn.run.rate rx_ran tx_ran rx_gid unit_id unit_call tx_dst` (a stored NXDN channel's own, [nxdn-codeplug.md](nxdn-codeplug.md), else the settings), counters `nxdn.begins begin_fails rx_calls tx_calls tx_filler frames lich_fail sacch_fail facch_fail voice voice_held fec_bits ran_rejects rx_chunks tx_underruns tx_syms`. The voice path is the DMR side's (`ambe.*` in `dmr_stats`). RESET_COUNTERS zeroes the counters |
+ | 39 | `power` | the transmit power's keys, empty on a radio without them: `tx_drive` (radios with `hal_radio_t.tx_drive_level`) the PA drive of each power level at the channel's transmit frequency, lowest first, `/` between (0: the level doesn't transmit there); `pa_keyup` (radios with the DMR PA key-up, [pa-keyup.md](pa-keyup.md)) its constants (RADIO op 37), `pa_keyup.limits` the board's limits and `pa_keyup.last` the last key-up (op 37 below). In section 0 until view version 6, where they made it outgrow a reply |
+-| 40 | `dmrip` | the debug link over the air (7), only in builds with `CONFIG_DEBUGLINK_DMRIP` (other builds answer the section number with BAD_ARG, out of range): `dmrip.built` (1) `dmrip.id` (the DMR ID the radio answers to) `dmrip.port dmrip.key` (`uid`, `set` or `none`) `dmrip.session dmrip.counter`, counters `dmrip.rx busy bad_auth not_ours old repeats gone refused answered chunks dropped hello`, and the detour runner `detour.phase` (0 idle, 1 arming, 2 clear, 3 running, 4 returning) `detour.left_ms detour.items detour.failed detour.result detour.runs` |
++| 40 | `t3_mgr` | the Tier III System Manager's Listen (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3m.built=0` and nothing else): `t3m.built` (1), the service's counts `t3m.listens busy loaded unusable` (Listen asked for; refused as busy; jobs that staged a usable system; jobs that found none) `t3m.last` (the profile last asked for, -1 none) `t3m.running` (the profile listened to now, -1 none), the system staged `t3m.staged_sys staged_ctrl staged_chans staged_sites staged_listen_only`, the engine `t3m.on state unavail`, the radio core's starts `t3m.starts started refused` and `t3m.last_fail` (`none`, `no_control`, `no_id`: why the last start found nothing to hunt on), `t3m.stops stop_why` (why the engine last stopped: `none`, `user`, `channel`, `scan`, `dual`, `vfo`, `reload`, `restart`), `t3m.scan_ended` (scans and dual watches a start ended), `t3m.reloads` (engines a codeplug reload stopped and started again), `t3m.hunts sent`. Counts only: no IDs, no frequencies |
++| 41 | `dmrip` | the debug link over the air (7), only in builds with `CONFIG_DEBUGLINK_DMRIP` (other builds answer the section number with BAD_ARG, out of range): `dmrip.built` (1) `dmrip.id` (the DMR ID the radio answers to) `dmrip.port dmrip.key` (`uid`, `set` or `none`) `dmrip.session dmrip.counter`, counters `dmrip.rx busy bad_auth not_ours old repeats gone refused answered chunks dropped hello`, and the detour runner `detour.phase` (0 idle, 1 arming, 2 clear, 3 running, 4 returning) `detour.left_ms detour.items detour.failed detour.result detour.runs` |
+ 
+ With `CONFIG_KEY_ASSIGN` and at least one assignable key, `link` also reports `key.first.bit` (the first
+ `board.side_keys` entry, for KEY kind 1) and `key.first.press` (its saved `keyfn_t`, [ui.md](ui.md#31-key-assignment)).
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index cf3e5ad8..f0f04f3f 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -340,6 +340,15 @@ radioCoreTest: $(RCORE) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/cal
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
+ 		-DCONFIG_SATELLITE_TLE=1 -o $@ $(RCORE) -lm
+ 
++# DM32-Trunking overlay: the radio core with the System Manager (CONFIG_T3_MGR: its site filter in the loader, the
++# listen-only records it writes), with the manager's real services (ui_svc_t3m.c) and profile codec: Listen end to end
++TESTS   += radioCoreTestT3m
++radioCoreTestT3m: $(RCORE) $(CORE)/ui/ui_svc_t3m.c $(CORE)/radio/t3_profile.c $(CORE)/radio/t3_profile.h \
++                  $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/dmr/dmrDataService.h $(CORE)/ui/ui_svc.h
++	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
++		-DCONFIG_SATELLITE_TLE=1 -DCONFIG_T3_MGR=1 -o $@ $(RCORE) \
++		$(CORE)/ui/ui_svc_t3m.c $(CORE)/radio/t3_profile.c -lm
++
+ # The same with the DMR VFO off (CONFIG_VFO_DMR=0): the VFO stays analog and nothing about it changes
+ TESTS   += radioCoreTestNoVfoDmr
+ radioCoreTestNoVfoDmr: $(RCORE) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/dmr/dmrDataService.h \
+@@ -523,10 +532,11 @@ boardBandTest: boardBandTest.c $(ROOT)/hal/board.h
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -o $@ boardBandTest.c
+ 
+ run: run-core
+-run-core: radioCoreTest radioCoreTestNoVfoDmr radioCoreTestNoAm radioCoreTestP25 radioCoreTestP25T radioCoreTestNxdn radioCoreTestP25Nxdn radioCoreTestAprs radioCoreTestAprsDmr radioFeaturesTest radioFeaturesTestNoDual roamTest radioListenBandsTest inputTest switchFollowTest aprsRadioTest quadratureTest serialmicTest miclevelTest resampleTest \
++run-core: radioCoreTest radioCoreTestT3m radioCoreTestNoVfoDmr radioCoreTestNoAm radioCoreTestP25 radioCoreTestP25T radioCoreTestNxdn radioCoreTestP25Nxdn radioCoreTestAprs radioCoreTestAprsDmr radioFeaturesTest radioFeaturesTestNoDual roamTest radioListenBandsTest inputTest switchFollowTest aprsRadioTest quadratureTest serialmicTest miclevelTest resampleTest \
+           rx2LinkTest keyassignTest volumePotTest powerSwitchTest powerKeyTest boardBandTest batteryTest
+ 	./aprsRadioTest
+ 	./radioCoreTest
++	./radioCoreTestT3m
+ 	./radioCoreTestNoVfoDmr
+ 	./radioCoreTestNoAm
+ 	./radioCoreTestP25
+@@ -872,9 +882,17 @@ t3ViewTest: t3ViewTest.c $(CORE)/debuglink/debuglink_t3.c $(CORE)/debuglink/dl_f
+ 	    $(CORE)/radio/radio.h $(CORE)/radio/radio_trunk.h
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -o $@ t3ViewTest.c $(CORE)/debuglink/debuglink_t3.c $(CORE)/debuglink/dl_fmt.c
+ 
++# DM32-Trunking overlay: the same with the System Manager's section (t3_mgr)
++TESTS   += t3ViewTestMgr
++t3ViewTestMgr: t3ViewTest.c $(CORE)/debuglink/debuglink_t3.c $(CORE)/debuglink/dl_fmt.c $(wildcard $(CORE)/debuglink/*.h) \
++	    $(CORE)/radio/radio.h $(CORE)/radio/radio_trunk.h $(CORE)/ui/ui_svc.h
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_T3_MGR=1 -o $@ t3ViewTest.c $(CORE)/debuglink/debuglink_t3.c \
++		$(CORE)/debuglink/dl_fmt.c
++
+ run: run-t3view
+-run-t3view: t3ViewTest
++run-t3view: t3ViewTest t3ViewTestMgr
+ 	./t3ViewTest
++	./t3ViewTestMgr
+ .PHONY: run-t3view
+ 
+ # The debug link's hardware options command (core/debuglink/debuglink_hwopt.c), with options and without
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 6889b267..79909f2d 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -575,7 +575,11 @@ static uint32_t kv_ars;
+ static int16_t kv_tone[CODEPLUG_KEY_TX_DENY_TONE - CODEPLUG_KEY_CALL_END_TONE + 1] = { -1, -1, -1, -1 };
+ static bool kv_held;	// a CPS session holds the flash, or another firmware's codeplug: no key can be written
+ // Record keys (0x0100 up: systems, system entries, secrets, channel tags, Tier III's own), kept in key order
++#if CONFIG_T3_MGR
++#define KV_T3_MAX	64	// the System Manager tests keep several systems of 6 channels and 3 sites
++#else
+ #define KV_T3_MAX	24
++#endif
+ static struct {
+ 	uint16_t key;
+ 	uint8_t len;
+@@ -660,6 +664,34 @@ static bool kv_set(uint16_t key, const uint8_t *v, uint16_t len)
+ 		kv_serial++;
+ 		return true;
+ 	}
++#if CONFIG_T3_MGR
++	// The record keys the System Manager's jobs write (ui_svc_t3m.c): systems, their entries, secrets. A head write
++	// keeps the stored octets past it (CODEPLUG_KV_HEAD), a removal drops the key
++	if (key >= CODEPLUG_KEY_SYSTEM && key < CODEPLUG_KEY_SYS_KEY + 0x100u) {
++		if (len == CODEPLUG_KV_REMOVE) {
++			for (uint8_t i = 0; i < kv_t3_n; i++) {
++				if (kv_t3[i].key == key) {
++					memmove(&kv_t3[i], &kv_t3[i + 1], (kv_t3_n - i - 1u) * sizeof(kv_t3[0]));
++					kv_t3_n--;
++					break;
++				}
++			}
++			kv_serial++;
++			return true;
++		}
++		bool head = (len & CODEPLUG_KV_HEAD) != 0;
++		len &= (uint16_t)~CODEPLUG_KV_HEAD;
++		uint8_t buf[sizeof(kv_t3[0].v)];
++		int old = head ? codeplug_kv_get(key, buf, sizeof buf) : -1;
++		if (len > sizeof buf) {
++			return false;
++		}
++		memcpy(buf, v, len);
++		uint16_t l = old > (int)len ? (uint16_t)old : len;
++		kv_t3_set(key, buf, (uint8_t)l);
++		return true;
++	}
++#endif
+ 	if (kv_is_tone(key) && len == 1) {
+ 		kv_tone[key - CODEPLUG_KEY_CALL_END_TONE] = v[0];
+ 	} else if (key == CODEPLUG_KEY_ARS_SERVER && len == 4) {
+@@ -9897,7 +9929,7 @@ static void test_t3_one_carrier(void)
+ 	t3_csbk_rx(&g, 1);
+ 	unsigned v0 = ts2_voice();
+ 	// The payload slot: Late_Entry grants and P_PROTECT(ILLEGALLY_PARKED) naming the call
+-	for (int i = 0; i < 50; i++) {
++	for (unsigned i = 0; i < 50u; i++) {
+ 		t3_csbk_t p;
+ 		if (i % 2) {
+ 			p = g;
+@@ -12024,6 +12056,385 @@ static void test_detour(void)
+ }
+ #endif
+ 
++#if CONFIG_T3_MGR
++// ======== DM32-Trunking overlay (research/29d): the System Manager's Listen, end to end ========
++// The real services (ui_svc_t3m.c): its save job writes the records into this codeplug, its select job stages the
++// system with the loader (radio_trunk_cp.c) and asks for RADIO_T3_START; the radio core starts the engine. Nothing
++// stands in for the start-up path (t3mgrTest's sim/t3m_sim.c starts its stand-in engine camped, so it never saw this
++// path). No RF source: a usable profile must reach HUNT with nothing on the air
++#include "radio/t3_profile.h"
++static uint8_t t3m_q[8], t3m_nq;
++static unsigned t3m_qdrop;
++// radio_task.c's request queue: what the UI posts, the radio task takes in order (t3m_pump)
++void radio_req_t3(uint8_t cmd)
++{
++	if (t3m_nq < sizeof t3m_q) {
++		t3m_q[t3m_nq++] = cmd;
++	} else {
++		t3m_qdrop++;
++	}
++}
++// The UI task's copy of the radio's view (radio_task.c publish: the brief, then the view)
++const radio_view_t *ui_view(void)
++{
++	radio_sm_t3_brief(&sm);
++	return &sm.view;
++}
++void radio_with_t3_view(void (*fn)(const radio_t3_view_t *x, void *ctx), void *ctx) { fn(&radio_t3v, ctx); }
++
++// The housekeeping task's job, then the radio task's requests, then ms of the radio running
++static void t3m_pump(uint32_t ms)
++{
++	storage_job_poll();
++	for (uint8_t i = 0; i < t3m_nq; i++) {
++		req(RREQ_T3, t3m_q[i]);
++	}
++	t3m_nq = 0;
++	run(ms);
++}
++
++// A ready profile: large model, explicit table, no plan, listen only (the owner's kind), with no channels yet
++static void t3m_base(t3p_t *p, const char *name)
++{
++	t3p_default(p, 0);
++	memset(p->name, 0, sizeof p->name);
++	strncpy(p->name, name, T3P_NAME_LEN);
++	p->model = 2;
++	p->net = 3;
++	p->par = 1;
++	p->cc = 1;
++	p->opts = T3P_OPT_MONITOR;
++	p->base_hz = 0;
++	p->nchan = 0;
++}
++static void t3m_chan(t3p_t *p, uint16_t lcn, uint32_t rx, uint32_t tx, bool ctrl, uint8_t group)
++{
++	p->chan[p->nchan++] = (t3p_chan_t){ .lcn = lcn, .rx_hz = rx, .tx_hz = tx, .cc = T3P_CC_SYSTEM, .group = group,
++					     .ctrl = ctrl, .at = T3P_AT_NEW };
++}
++static void t3m_site(t3p_t *p, const char *name, uint16_t id, uint8_t group, bool off)
++{
++	t3p_site_t *s = &p->site[p->nsite++];
++	memset(s, 0, sizeof *s);
++	strncpy(s->name, name, T3P_SITE_NAME);
++	s->id = id;
++	s->group = group;
++	s->off = off;
++	s->at = T3P_AT_NEW;
++}
++
++static ui_event_t t3m_failed;
++static void t3m_reset(void)
++{
++	t3m_nq = 0;
++	t3m_qdrop = 0;
++	ui_svc_t3m_stop();
++	t3m_pump(100);
++	kv_t3_clear();
++	memset(&t3m_failed, 0, sizeof t3m_failed);
++	n_ev = 0;
++}
++
++// Save profile p as system n through the real save job: true when it was stored
++static bool t3m_save(uint8_t n, const t3p_t *p)
++{
++	int before = n_ev;
++	if (!ui_svc_t3m_save(n, p)) {
++		return false;
++	}
++	t3m_pump(100);
++	if (n_ev != before && last_ev.kind == UI_EV_SAVE_FAILED) {
++		t3m_failed = last_ev;
++		return false;
++	}
++	return true;
++}
++
++// What the System Manager's Listen does (ui_t3mgr.c act_select): only a usable, listen-only slot is started
++typedef enum { T3M_STARTED, T3M_REFUSED_DRAFT, T3M_REFUSED_TX, T3M_BUSY, T3M_JOB_FAILED } t3m_listen_t;
++static t3m_listen_t t3m_listen(uint8_t n, uint32_t ms)
++{
++	ui_t3m_slot_t s;
++	ui_svc_t3m_slot(n, &s);
++	if (s.tx) {
++		return T3M_REFUSED_TX;
++	}
++	if (!s.usable) {
++		return T3M_REFUSED_DRAFT;
++	}
++	int before = n_ev;
++	if (!ui_svc_t3m_select(n)) {
++		return T3M_BUSY;
++	}
++	t3m_pump(ms);
++	if (n_ev != before && last_ev.kind == UI_EV_SAVE_FAILED) {
++		t3m_failed = last_ev;
++		return T3M_JOB_FAILED;
++	}
++	return T3M_STARTED;
++}
++
++// The monitor screen's copy (ui_t3mgr.c mon_count): on, hunting (or camped), this profile, listen only, no TX
++static bool t3m_hunting(uint8_t n)
++{
++	ui_t3m_mon_t m;
++	ui_svc_t3m_monitor(&m);
++	return m.on && (m.state == T3_HUNT || m.state == T3_CAMPED) && m.sys == (int8_t)n && m.listen_only && m.sent == 0 &&
++	       m.ra_tries == 0 && radio_t3v.on && (radio_t3_staged()->cfg.opts & T3_OPT_LISTEN_ONLY) != 0;
++}
++static bool t3m_off(void)
++{
++	ui_t3m_mon_t m;
++	ui_svc_t3m_monitor(&m);
++	return !m.on && m.sys == -1 && !radio_t3v.on;
++}
++
++#define T3M_RX(i)	(450012500u + (i) * 25000u)
++#define T3M_TX(i)	(455012500u + (i) * 25000u)
++
++// The matrix of research/29d: each ready profile starts listen only and reaches HUNT with no RF source; a draft or
++// an invalid one is refused with its reason, and nothing starts
++static void test_t3m_listen_matrix(void)
++{
++	start();
++	setup_codeplug();
++	req(RREQ_ZONE, 0);
++	run(100);
++	static t3p_t p;
++	unsigned sent = sim.air_count;
++
++	// A: the calculated plan, one control channel (t3p_default's own)
++	t3m_reset();
++	t3p_default(&p, 0);
++	CHECK(t3p_check(&p, NULL) == T3P_OK && t3m_save(0, &p));
++	CHECK(t3m_listen(0, 600) == T3M_STARTED && t3m_hunting(0));
++	// B: an explicit table, one control channel
++	t3m_reset();
++	t3m_base(&p, "TABLE ONE");
++	t3m_chan(&p, 1, T3M_RX(0), T3M_TX(0), true, T3P_GROUP_SYSTEM);
++	CHECK(t3p_check(&p, NULL) == T3P_OK && t3m_save(1, &p));
++	CHECK(t3m_listen(1, 600) == T3M_STARTED && t3m_hunting(1));
++	// C: control and traffic
++	t3m_reset();
++	t3m_base(&p, "CTRL TRAFFIC");
++	t3m_chan(&p, 1, T3M_RX(0), T3M_TX(0), true, T3P_GROUP_SYSTEM);
++	t3m_chan(&p, 2, T3M_RX(1), T3M_TX(1), false, T3P_GROUP_SYSTEM);
++	t3m_chan(&p, 3, T3M_RX(2), T3M_TX(2), false, T3P_GROUP_SYSTEM);
++	CHECK(t3m_save(2, &p) && t3m_listen(2, 600) == T3M_STARTED && t3m_hunting(2));
++	// D: two enabled sites
++	t3m_reset();
++	t3m_base(&p, "TWO SITES");
++	t3m_site(&p, "NORTH", 1, 0, false);
++	t3m_site(&p, "SOUTH", 2, 1, false);
++	t3m_chan(&p, 1, T3M_RX(0), T3M_TX(0), true, 0);
++	t3m_chan(&p, 2, T3M_RX(1), T3M_TX(1), false, 0);
++	t3m_chan(&p, 3, T3M_RX(2), T3M_TX(2), true, 1);
++	t3m_chan(&p, 4, T3M_RX(3), T3M_TX(3), false, 1);
++	CHECK(t3p_check(&p, NULL) == T3P_OK);
++	CHECK(t3m_save(3, &p) && t3m_listen(3, 600) == T3M_STARTED && t3m_hunting(3));
++	// E: the owner's shape: three enabled sites, six channels, three control channels, large model, TX unknown
++	t3m_reset();
++	t3m_base(&p, "THREE SITES");
++	for (uint8_t g = 0; g < 3; g++) {
++		char nm[8] = "SITE A";
++		nm[5] = (char)('A' + g);
++		t3m_site(&p, nm, (uint16_t)(g + 1u), g, false);
++		t3m_chan(&p, (uint16_t)(2u * g + 1u), T3M_RX(2u * g), 0, true, g);
++		t3m_chan(&p, (uint16_t)(2u * g + 2u), T3M_RX(2u * g + 1u), 0, false, g);
++	}
++	CHECK(t3p_check(&p, NULL) == T3P_OK && t3p_ctrl_count(&p) == 3);
++	CHECK(t3m_save(4, &p) && t3m_listen(4, 600) == T3M_STARTED && t3m_hunting(4));
++	{ const radio_t3_setup_t *st = radio_t3_staged(); CHECK(st->cfg.nctrl == 3 && st->nchans == 6 && st->cfg.auth.nsites == 3 && st->cfg.auth.model == 2); }
++	// F: unknown transmit frequencies only
++	t3m_reset();
++	t3m_base(&p, "TX UNKNOWN");
++	t3m_chan(&p, 1, T3M_RX(0), 0, true, T3P_GROUP_SYSTEM);
++	t3m_chan(&p, 2, T3M_RX(1), 0, false, T3P_GROUP_SYSTEM);
++	CHECK(t3m_save(5, &p) && t3m_listen(5, 600) == T3M_STARTED && t3m_hunting(5));
++	// G: the large model with site IDs to its limit (8 site bits)
++	t3m_reset();
++	t3m_base(&p, "LARGE");
++	t3m_site(&p, "EDGE", 255, 0, false);
++	t3m_chan(&p, 4094, T3M_RX(0), T3M_TX(0), true, 0);
++	CHECK(t3p_check(&p, NULL) == T3P_OK && t3m_save(6, &p) && t3m_listen(6, 600) == T3M_STARTED && t3m_hunting(6));
++	// H: a disabled site: its control channel is never hunted, the enabled one's is
++	t3m_reset();
++	t3m_base(&p, "ONE OFF");
++	t3m_site(&p, "ON", 1, 0, false);
++	t3m_site(&p, "OFF", 2, 1, true);
++	t3m_chan(&p, 1, T3M_RX(0), 0, true, 0);
++	t3m_chan(&p, 1, T3M_RX(1), 0, true, 1);
++	CHECK(t3m_save(7, &p) && t3m_listen(7, 600) == T3M_STARTED && t3m_hunting(7));
++	CHECK(radio_t3_staged()->cfg.nctrl == 1 && radio_t3_staged()->cfg.ctrl[0].rx_hz == T3M_RX(0));
++	// I: a draft (no control channel, model unknown): stored, refused with its reason, nothing starts
++	t3m_reset();
++	t3m_base(&p, "DRAFT");
++	p.unknown = T3P_UNK_MODEL;
++	t3m_chan(&p, 1, T3M_RX(0), 0, false, T3P_GROUP_SYSTEM);
++	CHECK(t3p_check(&p, NULL) != T3P_OK && t3p_check_store(&p, NULL) == T3P_OK && t3m_save(0, &p));
++	CHECK(t3m_listen(0, 600) == T3M_REFUSED_DRAFT && t3m_off());
++	// ... and the select job's own refusal, should the UI's check be passed over (a stale row)
++	CHECK(ui_svc_t3m_select(0));
++	t3m_pump(600);
++	CHECK(last_ev.kind == UI_EV_SAVE_FAILED && t3m_off());
++	// D2/E2: the same sites numbering their channels from LCN 1 each (one LCN at two frequencies): the radio keeps one
++	// LCN table for the system (t3_plan), so t3p_check refuses it (T3P_ERR_LCN_CONFLICT) and it is stored as a draft:
++	// Listen is refused with the draft's reason, nothing starts. Not a start-up fault: the profile never was ready
++	t3m_reset();
++	t3m_base(&p, "LCN PER SITE");
++	for (uint8_t g = 0; g < 3; g++) {
++		char nm[8] = "SITE A";
++		nm[5] = (char)('A' + g);
++		t3m_site(&p, nm, (uint16_t)(g + 1u), g, false);
++		t3m_chan(&p, 1, T3M_RX(2u * g), 0, true, g);
++		t3m_chan(&p, 2, T3M_RX(2u * g + 1u), 0, false, g);
++	}
++	CHECK(t3p_check_store(&p, NULL) == T3P_OK && t3p_check(&p, NULL) == T3P_ERR_LCN_CONFLICT && t3m_save(2, &p));
++	CHECK(t3m_listen(2, 600) == T3M_REFUSED_DRAFT && t3m_off());
++	// J: an invalid profile (a receive frequency outside the bands): not stored at all
++	t3m_reset();
++	t3m_base(&p, "INVALID");
++	t3m_chan(&p, 1, 50000000u, 0, true, T3P_GROUP_SYSTEM);
++	CHECK(t3p_check_store(&p, NULL) == T3P_ERR_BAND && !t3m_save(1, &p));
++	ui_t3m_slot_t sl;
++	ui_svc_t3m_slot(1, &sl);
++	CHECK(!sl.used && t3m_listen(1, 600) == T3M_REFUSED_DRAFT && t3m_off());
++
++	// Nothing of the above sent anything
++	CHECK(sim.air_count == sent && radio_t3v.sent == 0 && radio_t3v.ra_tries == 0);
++	t3m_reset();
++	t3_cp_done();
++}
++
++// K-P: the sequences around Listen
++static void test_t3m_listen_sequences(void)
++{
++	start();
++	setup_codeplug();
++	req(RREQ_ZONE, 0);
++	run(100);
++	static t3p_t p;
++	unsigned sent = sim.air_count;
++	t3m_reset();
++	ui_t3m_diag_t d_start;
++	ui_svc_t3m_diag(&d_start);
++	for (uint8_t n = 0; n < 3; n++) {
++		char nm[8] = "SYS 0";
++		nm[4] = (char)('0' + n);
++		t3m_base(&p, nm);
++		t3m_site(&p, "A", 1, 0, false);
++		t3m_site(&p, "B", 2, 1, false);
++		t3m_site(&p, "C", 3, 2, false);
++		for (uint8_t g = 0; g < 3; g++) {
++			t3m_chan(&p, (uint16_t)(2u * g + 1u), T3M_RX(2u * g + 8u * n), 0, true, g);
++			t3m_chan(&p, (uint16_t)(2u * g + 2u), T3M_RX(2u * g + 1u + 8u * n), 0, false, g);
++		}
++		CHECK(t3m_save(n, &p));
++	}
++	// K: save, the codeplug read again (a reload), then Listen
++	cp_serial++;
++	run(500);
++	CHECK(t3m_listen(0, 600) == T3M_STARTED && t3m_hunting(0));
++	// ... and a reload while listening (a setting changed, a CPS write, a zone edit): the reload reselects the channel,
++	// which took the untagged engine down for good (research/29d, cause 3). It starts again on the same system, hunting
++	radio_t3_mgr_t was = radio_t3v.mgr;
++	cp_serial++;
++	run(500);
++	CHECK(t3m_hunting(0) && radio_t3_staged()->sys == 0);
++	CHECK(radio_t3v.mgr.reloads == was.reloads + 1u && radio_t3v.mgr.stop_why == RADIO_T3_WHY_RELOAD);
++	// L: Listen right after boot
++	boot();
++	run(20);
++	CHECK(t3m_listen(1, 600) == T3M_STARTED && t3m_hunting(1));
++	// M: Listen, Stop, Listen
++	ui_svc_t3m_stop();
++	t3m_pump(300);
++	CHECK(t3m_off() && radio_t3v.mgr.stop_why == RADIO_T3_WHY_USER);
++	CHECK(t3m_listen(1, 600) == T3M_STARTED && t3m_hunting(1));
++	// N: the monitor opened after Listen, read again and again (once a frame): it changes nothing
++	for (unsigned i = 0; i < 50u; i++) {
++		ui_t3m_mon_t m;
++		ui_svc_t3m_monitor(&m);
++		run(20);
++	}
++	CHECK(t3m_hunting(1));
++	// O: switching profiles: each Listen takes the one asked for
++	for (int i = 0; i < 9; i++) {
++		uint8_t n = (uint8_t)(i % 3);
++		CHECK(t3m_listen(n, 300) == T3M_STARTED && t3m_hunting(n) && radio_t3_staged()->sys == n);
++	}
++	// P: start and stop again and again
++	for (int i = 0; i < 20; i++) {
++		CHECK(t3m_listen(2, 200) == T3M_STARTED && t3m_hunting(2));
++		ui_svc_t3m_stop();
++		t3m_pump(100);
++		CHECK(t3m_off());
++	}
++	// Q: Listen while the radio scans its zone (research/29d, cause 1). The engine started, and the scan's next step
++	// (150 ms on) tuned a conventional channel, which took the untagged engine down: Off, hunts 1. Listening ends the
++	// scan, back on the channel it started from, and the engine stays up
++	req(RREQ_ZONE, 0);
++	run(100);
++	req(RREQ_SCAN, RSCAN_ZONE);
++	run(500);
++	CHECK(sm.view.scan != SCAN_OFF);
++	was = radio_t3v.mgr;
++	CHECK(t3m_listen(0, 2000) == T3M_STARTED && t3m_hunting(0));
++	CHECK(sm.view.scan == SCAN_OFF && radio_t3v.mgr.scan_ended == was.scan_ended + 1u &&
++	      radio_t3v.mgr.stops == was.stops);
++	// R: Listen while dual watch runs between two conventional channels (cause 2): dual watch stops, as the user's own
++	// stop (the UI doesn't start it again), and the engine stays up
++	ui_svc_t3m_stop();
++	t3m_pump(100);
++	const radio_dual_ref_t dw[2] = { { false, 0, 0 }, { false, 0, 1 } };
++	radio_req_dual(dw, 0);
++	run(500);
++	CHECK(sm.view.scan != SCAN_OFF);
++	uint16_t dual_stops = sm.view.dual_stops;
++	was = radio_t3v.mgr;
++	CHECK(t3m_listen(0, 2000) == T3M_STARTED && t3m_hunting(0));
++	CHECK(sm.view.scan == SCAN_OFF && sm.view.dual_stops == dual_stops + 1u &&
++	      radio_t3v.mgr.scan_ended == was.scan_ended + 1u && radio_t3v.mgr.stops == was.stops);
++	// S: a channel stepped while listening: the user left for a conventional channel, the engine stops, and the monitor
++	// and the debug link say why
++	req(RREQ_CH_STEP, 1);
++	run(200);
++	ui_t3m_mon_t m;
++	ui_svc_t3m_monitor(&m);
++	CHECK(!m.on && m.sys == -1 && m.stop_why == RADIO_T3_WHY_CHANNEL && m.last_fail == RADIO_T3_FAIL_NONE);
++	CHECK(radio_t3v.mgr.stops == was.stops + 1u);
++	// ... and a scan started while listening: Off, the scan its reason
++	CHECK(t3m_listen(0, 600) == T3M_STARTED && t3m_hunting(0));
++	req(RREQ_SCAN, RSCAN_ZONE);
++	run(1000);
++	ui_svc_t3m_monitor(&m);
++	CHECK(!m.on && m.stop_why == RADIO_T3_WHY_SCAN);
++	req(RREQ_SCAN, RSCAN_STOP);
++	run(100);
++	// T: a start with nothing to hunt on (the debug link's empty staging; the UI never asks for one): Off, and why
++	radio_t3_reset(radio_t3_staged());
++	req(RREQ_T3, RADIO_T3_START);
++	run(100);
++	ui_svc_t3m_monitor(&m);
++	CHECK(!m.on && m.last_fail == RADIO_T3_FAIL_NO_CTRL && radio_t3v.unavail && radio_t3v.mgr.refused >= 1u);
++	// The service's counts: every Listen asked for, those refused as busy, those that staged a system
++	ui_t3m_diag_t d0, d1;
++	ui_svc_t3m_diag(&d0);
++	CHECK(d0.listens == d_start.listens + 35u && d0.loaded == d0.listens - d_start.listens + d_start.loaded &&
++	      d0.unusable == d_start.unusable && d0.busy == d_start.busy && d0.last == 0);
++	// Listen asked while a save job still runs: refused as busy, nothing half started
++	t3m_base(&p, "BUSY");
++	t3m_chan(&p, 1, T3M_RX(30), 0, true, T3P_GROUP_SYSTEM);
++	CHECK(ui_svc_t3m_save(5, &p) && storage_job_busy() && !ui_svc_t3m_select(0));
++	t3m_pump(100);
++	ui_svc_t3m_diag(&d1);
++	CHECK(t3m_off() && t3m_qdrop == 0 && d1.busy == d0.busy + 1u && d1.listens == d0.listens + 1u);
++	CHECK(sim.air_count == sent && radio_t3v.sent == 0);
++	t3m_reset();
++	t3_cp_done();
++}
++#endif
++
+ int main(void)
+ {
+ 	test_tx_limit_op();
+@@ -12166,6 +12577,10 @@ int main(void)
+ #endif
+ 	test_volume_step_of();
+ 	CHECK(rekeys == 0);	// every keying in every test above was ended before the next
++#if CONFIG_T3_MGR
++	test_t3m_listen_matrix();
++	test_t3m_listen_sequences();
++#endif
+ 	printf("# radioCoreTest: %d checks, %s\n", checks, failures ? "FAILED" : "PASSED");
+ 	return failures != 0;
+ }
+diff --git a/tests/host/sim/t3m_sim.c b/tests/host/sim/t3m_sim.c
+index d5c3f603..15803fe9 100644
+--- a/tests/host/sim/t3m_sim.c
++++ b/tests/host/sim/t3m_sim.c
+@@ -301,4 +301,6 @@ void ui_svc_t3m_monitor(ui_t3m_mon_t *m)
+ 	m->foreign = t3m_sim.foreign;
+ 	m->tx_built = CONFIG_DMR_TRUNK_TX != 0;
+ 	m->listen_only = !m->tx_built || m->sys >= 0;
++	m->stop_why = t3m_sim.stop_why;
++	m->last_fail = t3m_sim.last_fail;
+ }
+diff --git a/tests/host/sim/t3m_sim.h b/tests/host/sim/t3m_sim.h
+index c462d0e8..f10b21fe 100644
+--- a/tests/host/sim/t3m_sim.h
++++ b/tests/host/sim/t3m_sim.h
+@@ -19,6 +19,7 @@ typedef struct {
+ 	bool call_private;
+ 	int16_t level_dbm;
+ 	uint32_t csbk, crc_bad, grants, followed, returns, hunts, unmapped, foreign;
++	uint8_t stop_why, last_fail;	// off: why (RADIO_T3_WHY_*, RADIO_T3_FAIL_*), as the radio core keeps them
+ 	unsigned saves, deletes, selects, stops;
+ 	unsigned writes;		// entry sets and removes the saves made
+ } t3m_sim_t;
+diff --git a/tests/host/t3ViewTest.c b/tests/host/t3ViewTest.c
+index 1a8fe9f9..1352fa7c 100644
+--- a/tests/host/t3ViewTest.c
++++ b/tests/host/t3ViewTest.c
+@@ -31,6 +31,22 @@ void t3_bcd_text(const uint8_t *bcd, uint8_t n, char *out)
+ 	out[n] = '\0';
+ }
+ 
++#if CONFIG_T3_MGR
++// The System Manager's service (ui_svc_t3m.c), every count at its widest
++#include "ui/ui_svc.h"
++void ui_svc_t3m_diag(ui_t3m_diag_t *d)
++{
++	memset(d, 0xFF, sizeof *d);
++	d->last = -1;
++}
++int ui_svc_t3m_running(void) { return -1; }
++static void mgr_section(const radio_view_t *v, dl_text_t *t)
++{
++	(void)v;
++	debuglink_view_t3_mgr(t);
++}
++#endif
++
+ // One section as cmd_get_view formats it: the room after status, uptime and next, less the truncation mark's
+ static size_t section(void (*fn)(const radio_view_t *v, dl_text_t *t), char *buf, bool *full)
+ {
+@@ -85,6 +101,15 @@ int main(void)
+ #if CONFIG_DMR_TRUNK_SUPL
+ 	CHECK(has(text, "t3.supl_age_ms="));
+ #endif
++#if CONFIG_T3_MGR
++	// DM32-Trunking overlay: the System Manager's Listen (t3_mgr), its widest reason names
++	memset(&staged, 0xFF, sizeof staged);
++	wide.mgr.last_fail = RADIO_T3_FAIL_NO_CTRL;
++	wide.mgr.stop_why = RADIO_T3_WHY_RESTART;
++	section(mgr_section, text, &full);
++	CHECK(!full && has(text, "t3m.built=1") && has(text, "t3m.listens=") && has(text, "t3m.staged_ctrl=") &&
++	      has(text, "t3m.last_fail=no_control") && has(text, "t3m.stop_why=restart") && has(text, "t3m.sent="));
++#endif
+ 
+ 	printf("t3ViewTest: %d failures\n", failures);
+ 	return failures ? 1 : 0;
+diff --git a/tests/host/t3mgrTest.c b/tests/host/t3mgrTest.c
+index fe00bb7d..f05b54ec 100644
+--- a/tests/host/t3mgrTest.c
++++ b/tests/host/t3mgrTest.c
+@@ -95,6 +95,15 @@ static void two(void)
+ 	t3p_t p = lab(2, "LAB C");
+ 	t3m_sim_put(2, &p, false);
+ }
++// The engine went: a scan took the radio to its next channel, or the last start found no control channel
++static void off_scan(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_SCAN; }
++static void off_no_ctrl(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_SCAN; t3m_sim.last_fail = RADIO_T3_FAIL_NO_CTRL; }
++static void off_channel(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_CHANNEL; }
++static void off_dual(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_DUAL; }
++static void off_vfo(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_VFO; }
++static void off_reload(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_RELOAD; }
++static void off_no_id(void) { one(); t3m_sim.last_fail = RADIO_T3_FAIL_NO_ID; }
++static void off_user(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_USER; }
+ static void tx_record(void) { t3p_t p = lab(1, "OTHER TOOL"); t3m_sim_put(1, &p, true); }
+ static void busy(void) { one(); t3m_sim.busy = true; }
+ // A draft: the model and color code not known yet
+@@ -682,6 +691,19 @@ static const flow_t flows[] = {
+ 	  "screen=t3-monitor shows=Private_call hides=2345678", NULL, NULL },
+ 	{ "Monitor: transmit is not built", listening, SYSTEMS "up ok up", "shows=0_/_0_no_TX", NULL, NULL },
+ 	{ "Monitor: off", none, SYSTEMS "up ok", "screen=t3-monitor shows=Off count=14", NULL, "monitor-off" },
++	{ "Monitor: off after a scan says why", off_scan, SYSTEMS "up ok", "screen=t3-monitor shows=Off:_scan count=14",
++	  NULL, "monitor-off-scan" },
++	{ "Monitor: a start with no control channel says why", off_no_ctrl, SYSTEMS "up ok",
++	  "screen=t3-monitor shows=Off:_no_control_ch", NULL, "monitor-off-no-ctrl" },
++	{ "Monitor: a channel change says why", off_channel, SYSTEMS "up ok", "screen=t3-monitor shows=Off:_new_channel",
++	  NULL, NULL },
++	{ "Monitor: dual watch says why", off_dual, SYSTEMS "up ok", "screen=t3-monitor shows=Off:_dual_watch", NULL, NULL },
++	{ "Monitor: the VFO says why", off_vfo, SYSTEMS "up ok", "screen=t3-monitor shows=Off:_VFO", NULL, NULL },
++	{ "Monitor: a reload says why", off_reload, SYSTEMS "up ok", "screen=t3-monitor shows=Off:_reloaded", NULL, NULL },
++	{ "Monitor: no radio ID says why", off_no_id, SYSTEMS "up ok", "screen=t3-monitor shows=Off:_no_radio_ID", NULL,
++	  NULL },
++	{ "Monitor: the user's stop is plain Off", off_user, SYSTEMS "up ok", "screen=t3-monitor shows=Off hides=Off:",
++	  NULL, NULL },
+ 	{ "Monitor: Stop listening", listening, SYSTEMS "up ok up ok", "screen=t3-monitor toast=Stopped", stopped, NULL },
+ 	{ "Actions: Stop listening", listening, SYSTEMS "ok", "screen=t3-system focus=Stop_listening", NULL, NULL },
+ 	{ "Monitor redraws at the fast rate", listening, SYSTEMS "up ok wait:300", "screen=t3-monitor", NULL, NULL },
+diff --git a/tools/rfoundry_debug.py b/tools/rfoundry_debug.py
+index e33b55c9..6c1fdcb9 100644
+--- a/tools/rfoundry_debug.py
++++ b/tools/rfoundry_debug.py
+@@ -215,7 +215,7 @@ VIEW_SECTIONS = ["core", "channel", "dmr", "dmr_call", "dmr_stats", "hotspot", "
+                  "storage", "dmr_ext", "dmr_data_stats", "roam", "aprs", "aprs_set", "dmr_ip", "net", "snmp", "usrp",
+                  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc", "net_link", "cps", "board", "audio", "t3",
+                  "t3_svc", "t3_roam", "voice_cap", "t3_msg", "t3_ra", "p25", "p25_trunk", "nxdn", "power",
+-                 "dmrip"]
++                 "t3_mgr", "dmrip"]
+ 
+ OP_CHANNEL_STEP, OP_ZONE_POS, OP_ZONE, OP_VFO, OP_VFO_SET, OP_VFO_STEP, OP_POWER, OP_SQUELCH, OP_BANDWIDTH, \
+     OP_TONE, OP_MONITOR, OP_CLEAR_TEMP, OP_REPLY_CANCEL, OP_HOTSPOT_EXIT, OP_DMR_TARGET, OP_DMR_CONTACT, \
+-- 
+2.43.0
+
