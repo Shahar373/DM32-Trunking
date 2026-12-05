@@ -286,7 +286,7 @@ Run in this container on 2026-12-05 against overlay `2278f977` (0001–0012).
 | `test_dm32_lab.py` (20, one new: `freq_diag` keys kept, none in Hz) | PASS |
 | `fw-variants --repro` (A, B, C, twice) | PASS: `.bin` and stripped ELF identical |
 | Cross-board builds (RT10, DB25D; RT10 with `CONFIG_FREQ_DIAG=y`) | PASS, 0 warnings |
-| GitHub CI | the first run on `c375168` failed: the host runner has no numpy, so the model's test module did not import. Fixed: numpy is optional, the verdict rules always run, the numeric tests skip without it (as the 4FSK analyzer's do). Result of the re-run in the commit after it |
+| GitHub CI | the first run on `c375168` failed: the host runner has no numpy, so the model's test module did not import. Fixed: numpy is optional, the verdict rules always run, the numeric tests skip without it (as the 4FSK analyzer's do). Re-run on `a087584` (run 47562198295): host PASS, windows-ps PASS |
 
 Not run: ARM boards (no ARM toolchain), PowerShell locally (Windows CI only), anything on the radio, anything on
 air.
