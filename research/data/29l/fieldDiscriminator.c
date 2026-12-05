@@ -15,6 +15,9 @@
  *   distort a systematic distortion of every burst (fixed bit positions inverted, e.g. a sync or deinterleave slip)
  *   keyedmix as keyed, but one burst in five a message sent once (grants, changing broadcasts): it joins no set
  *   wrongtype every burst sent with the MBC header mask (0xAAAA) and checked as a CSBK: a data type read wrong
+ *   dcD     4FSK symbol model (research/29h): each info dibit a symbol (01 +3, 00 +1, 10 -1, 11 -3), shifted by D level
+ *           steps (a carrier or AF bias error with no offset compensation), noise sigma/60 levels, sliced at 0 and +-2.
+ *           Soft values from the distance to the thresholds. The errors depend on the payload and repeat exactly
  * Limitation: the chip is modeled by hard decision; the real one decodes with soft values of its own and does better.
  *
  *   cc -O2 -I<overlay>/core -o fd fieldDiscriminator.c <overlay>/core/dmr/fec/dmrSoftComb.c <overlay>/core/dmr/fec/dmrFec.c -lm
@@ -85,7 +88,25 @@ static res_t run(const char *hyp, double sigma, int n, unsigned seed)
 		memset(burst, 0, sizeof(burst));
 		dmrFecBptcEncode(sent, burst);
 		memset(hard, 0, sizeof(hard));
-		for (int i = 0; i < DMR_SOFT_BITS; i++) {
+		if (strncmp(hyp, "dc", 2) == 0) {
+			double dc = atof(hyp + 2);
+			for (int i = 0; i < DMR_SOFT_BITS; i += 2) {	// info bits pair into dibits (0-97, 166-263: even starts)
+				int b0 = bitOf(i), b1 = bitOf(i + 1);
+				int hi = (burst[b0 / 8] >> (7 - b0 % 8)) & 1, l = (burst[b1 / 8] >> (7 - b1 % 8)) & 1;
+				double lev = hi ? (l ? -3.0 : -1.0) : (l ? 3.0 : 1.0);
+				double x = lev + dc + sigma / 60.0 * gauss();
+				double sm = -x * 12.0, sl = (fabs(x) - 2.0) * 24.0;	// + means a 1: MSB 1 below 0, LSB 1 outside +-2
+				v[i] = (int8_t)(sm > 31 ? 31 : sm < -32 ? -32 : sm);
+				v[i + 1] = (int8_t)(sl > 31 ? 31 : sl < -32 ? -32 : sl);
+				if (v[i] > 0) {
+					hard[b0 / 8] |= (uint8_t)(0x80u >> (b0 % 8));
+				}
+				if (v[i + 1] > 0) {
+					hard[b1 / 8] |= (uint8_t)(0x80u >> (b1 % 8));
+				}
+			}
+		}
+		for (int i = 0; strncmp(hyp, "dc", 2) != 0 && i < DMR_SOFT_BITS; i++) {
 			int b = bitOf(i), bit = (burst[b / 8] >> (7 - b % 8)) & 1;
 			if (strcmp(hyp, "distort") == 0 && i % 7 == 3) {
 				bit ^= 1;	// fixed positions inverted: 28 of 196 bits
@@ -122,7 +143,7 @@ int main(int argc, char **argv)
 {
 	int n = argc > 1 ? atoi(argv[1]) : 1250;
 	int seeds = argc > 2 ? atoi(argv[2]) : 20;
-	static const char *hyps[] = { "std", "keyed", "distort", "keyedmix", "wrongtype" };
+	static const char *hyps[] = { "std", "keyed", "distort", "keyedmix", "wrongtype", "dc0.6", "dc0.9", "dc1.2", "dc1.5" };
 	static const double sigmas[] = { 0, 4, 8, 12, 16, 20, 24, 28, 32, 40 };
 	printf("hyp\tsigma\tchip_ok\ttaken\tcombined/taken\tchanged/taken\tvalid\tvalid_wrong\tstale\n");
 	for (unsigned h = 0; h < sizeof hyps / sizeof hyps[0]; h++) {
