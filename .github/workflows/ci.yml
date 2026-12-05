@@ -69,6 +69,7 @@ jobs:
       - run: tests/rxonly/run.sh   # the overlay needs the nested submodules fetched above
       - run: tests/simcore/run.sh  # the Tier III receive path through the radio core (research/12)
       - run: tests/sysmgr/run.sh   # the on-radio System Manager overlay (research/27)
+      - run: tests/rxpath/run.sh   # the receive corpus through the radio core and Tier III engine (research/29k)
       - run: python3 -m unittest -v tests.tools.test_codec_check   # with the real lab image: a codec merge leaves it intact (research/20)
       - run: tools/make-install-package.sh   # the lab image must equal hardware/install-kit/MANIFEST.txt
       - run: cat build/install-package/*/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"

@@ -62,6 +62,10 @@ debug tool does not know the name, as upstream's `rfoundry_debug.py` does not), 
 | `dmrrx.err_*` | a check the modem itself reports failed, per burst | the core's CRC (that is `t3rx.crc_*`) |
 | `dmrrx.analog_init` | the analog control word written at modem set-up | a register read (there is no documented safe read) |
 | `t3rx.chip_ok_crc_bad` | the modem passed it, the core's ETSI check failed it | — (the core never accepts it) |
+| `diag` `crc` (modem line 3) | bursts of **every** kind with the modem's verdict failed: CSBK, MBC, data and PI headers, but also idle (Golay), voice LC (RS/Golay), voice B–F (QR) and data blocks (research/29k §4) | failed control bursts only; `crc` − `D` is not a lower bound on control failures |
+| `diag` `C` | CSBK, MBC header **and continuation**, counted after the driver queue | CSBKs alone (`t3.csbk` counts good CSBKs and good MBC headers) |
+| `t3.crc_bad` | the engine's software check failed: a CSBK, MBC header or single continuation once per burst; a data header only when its own CRC fails (patch 0013; before it, a good non-UDT header counted too); a UDT once per message; also an MBC whose channel definition does not parse | the modem's verdict; bursts inside the 60 ms settle window or of another CC |
+| `t3.ticks`, `t3rx.ticks` | the same value: slot ticks since the call layer started, cumulative | ticks since the engine started (not reset by a start; compare differences) |
 
 Measured on hardware so far (research/29h, 29i): with the generator on, `rssi_dbm` about −54 dBm; off, about
 −101 dBm; HUNT entered; zero DMR bursts, zero timing ticks, zero CSBK. Everything else in this table is from the

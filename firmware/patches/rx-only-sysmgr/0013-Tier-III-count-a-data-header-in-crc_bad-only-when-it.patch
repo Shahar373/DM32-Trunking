@@ -1,0 +1,115 @@
+From c831a500c23481b9f891eaea820082ab0dd17fef Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Sat, 5 Dec 2026 19:00:00 +0000
+Subject: [PATCH] Tier III: count a data header in crc_bad only when its CRC
+ fails
+
+The engine's crc_bad counter is documented as CRC failures dropped,
+but udt_rx counted every data header that t3_udt_parse refused, and
+t3_udt_parse refuses a header with a good CRC that is not a UDT's
+(a packet data header, any DPF other than 0, or an opcode other than
+UDTHD, UDTHU and DGNAHD). On a channel carrying packet data each good
+header therefore raised t3.crc_bad, while t3_rx_diag (t3rx.crc_ok)
+counted the same burst as good.
+
+Found by replaying an independent receive corpus through the radio
+core (DM32-Trunking Phase 10.12): 20 good unconfirmed data headers
+(DPF 2, mask 0xCCCC) gave t3.crc_bad=18 and t3rx.crc_ok=20.
+
+Now such a header is ignored, as before, but counted only when its
+own CRC check (mask 0xCCCC) fails. Nothing is accepted that was not
+before: the header still opens no UDT, and the check itself is
+unchanged. t3MsTest: test_data_header_crc.
+---
+ core/dmr/trunk/t3_ms.c    |  4 +++-
+ core/dmr/trunk/t3_ms.h    |  2 +-
+ docs/spec/dmr-trunking.md |  4 +++-
+ tests/host/t3MsTest.c     | 22 ++++++++++++++++++++++
+ 4 files changed, 29 insertions(+), 3 deletions(-)
+
+diff --git a/core/dmr/trunk/t3_ms.c b/core/dmr/trunk/t3_ms.c
+index 89ceba1f..b055d3dc 100644
+--- a/core/dmr/trunk/t3_ms.c
++++ b/core/dmr/trunk/t3_ms.c
+@@ -2382,7 +2382,9 @@ static void udt_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, const ui
+ 	if (dt == T3_DT_DATA_HDR) {
+ 		ms->udt_rx.open = t3_udt_parse(d, &ms->udt_rx.h);
+ 		if (!ms->udt_rx.open) {
+-			ms->st.crc_bad++;
++			// Only a failed check is a CRC failure: a good header of another kind (packet data, 361-3) is just not
++			// this engine's
++			ms->st.crc_bad += !t3_crc_ok(d, T3_CRC_MASK_DATA_HDR);
+ 			return;
+ 		}
+ 		ms->udt_rx.slot = slot;
+diff --git a/core/dmr/trunk/t3_ms.h b/core/dmr/trunk/t3_ms.h
+index df9584ff..e07104c9 100644
+--- a/core/dmr/trunk/t3_ms.h
++++ b/core/dmr/trunk/t3_ms.h
+@@ -248,7 +248,7 @@ typedef struct {
+ #define T3_RA_NONE	0xFFu
+ typedef struct {
+ 	uint32_t csbk;		// CSBKs with a good CRC
+-	uint32_t crc_bad;	// CSBKs / MBC headers with a bad CRC, dropped
++	uint32_t crc_bad;	// CSBKs / MBC and data headers with a bad CRC (and UDTs whose blocks' CRC failed), dropped
+ 	uint32_t crc_taken;	// ... taken anyway, seen before (T3_OPT_ACCEPT_BAD_CRC)
+ 	uint32_t grants;	// grants heard while camped
+ 	uint32_t followed;
+diff --git a/docs/spec/dmr-trunking.md b/docs/spec/dmr-trunking.md
+index bb0163ce..2da2e72c 100644
+--- a/docs/spec/dmr-trunking.md
++++ b/docs/spec/dmr-trunking.md
+@@ -245,7 +245,9 @@ channels (and the last such LPCN), returns, hunts, foreign Alohas and broadcasts
+ CSBKs sent and random access tries.
+ 
+ `crc_bad` counts per burst once it passed the engine's filters (not while settling after a tune, not another color
+-code); an MBC counts once, at the block that failed. It says a CSBK failed, not where. The DM32-Trunking overlay's
++code); an MBC counts once, at the block that failed; a data header only when its own CRC fails (a good header that is
++not a UDT's, such as a packet data header, is ignored, not counted); a UDT once, when its blocks' CRC fails. It says a
++CSBK failed, not where. The DM32-Trunking overlay's
+ debug link section `t3_rx_diag` counts at the tap, before those filters: the modem's CRC flag against the standard
+ check, and what a failure's residual looks like (missing mask, not inverted, swapped, another mask, scattered: the class
+ only, never the value). The view's `t3.last_rx_op` is the opcode octet of the last control burst heard, whether its CRC
+diff --git a/tests/host/t3MsTest.c b/tests/host/t3MsTest.c
+index 9855624f..1330e687 100644
+--- a/tests/host/t3MsTest.c
++++ b/tests/host/t3MsTest.c
+@@ -542,6 +542,27 @@ static void test_other_fid(void)
+ 	CHECK(ms.state == T3_CAMPED && !t3_ms_other_fid(&ms, T, &fid), "camped: not shown");
+ }
+ 
++// A data header counts in crc_bad only when its CRC fails: a good one that isn't a UDT's (here an unconfirmed packet
++// data header, DPF 2, 361-1 9.3.6) is another service's, ignored
++static void test_data_header_crc(void)
++{
++	setup();
++	t3_ms_t ms;
++	t3_ms_start(&ms, &cfg, T);
++	poll_all(&ms);
++	adv(&ms, 100);
++	uint8_t d[T3_CSBK_BYTES] = { 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x02, 0x81, 0x00 };
++	t3_crc_append(d, T3_CRC_MASK_DATA_HDR);
++	rx(&ms, 1, T3_DT_DATA_HDR, CC, d);
++	CHECK(ms.st.crc_bad == 0 && ms.st.csbk == 0 && ms.state == T3_HUNT, "a good packet data header: not a CRC failure");
++	d[3] ^= 0x10;
++	rx(&ms, 1, T3_DT_DATA_HDR, CC, d);
++	CHECK(ms.st.crc_bad == 1 && ms.st.crc_taken == 0, "a failed one is (%u)", (unsigned)ms.st.crc_bad);
++	t3_crc_append(d, T3_CRC_MASK_CSBK);
++	rx(&ms, 1, T3_DT_DATA_HDR, CC, d);
++	CHECK(ms.st.crc_bad == 2, "a CSBK's mask on a data header fails");
++}
++
+ static void test_slc(void)
+ {
+ 	setup();
+@@ -1004,6 +1025,7 @@ int main(void)
+ 	test_slc();
+ 	test_other();
+ 	test_other_fid();
++	test_data_header_crc();
+ 	test_learn();
+ 	test_monitor_emergency();
+ 	test_adjacent();
+-- 
+2.43.0
+

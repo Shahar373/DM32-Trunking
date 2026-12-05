@@ -5,7 +5,7 @@ UP := upstream/RadioFoundry
 # A receive-only Tier III build: upstream's switch for a listen-only trunking receiver
 RX_ONLY := CONFIG_DMR_TRUNK_TX=n
 
-.PHONY: help bootstrap env check test test-all test-tier2 test-rxonly test-simcore test-sysmgr test-tools install-package sysmgr-package sim sim-soak upstream-config upstream-fw-check upstream-fw-repro fw-variants fw-variants-repro fw-sweep toolchain docker-build docker-test docker-shell
+.PHONY: help bootstrap env check test test-all test-tier2 test-rxonly test-rxpath test-simcore test-sysmgr test-tools install-package sysmgr-package sim sim-soak upstream-config upstream-fw-check upstream-fw-repro fw-variants fw-variants-repro fw-sweep toolchain docker-build docker-test docker-shell
 
 help:
 	@echo "make bootstrap         fetch the pinned RadioFoundry submodule"
@@ -15,6 +15,7 @@ help:
 	@echo "make test-all          upstream's whole host test suite (minutes)"
 	@echo "make test-tier2        the DMR Tier II regression set, one test at a time (research/10)"
 	@echo "make test-rxonly       the lab RX-only image's transmit-attempt tests, patched tree (research/09)"
+	@echo "make test-rxpath       the Phase 10.12 receive corpus replayed through the radio core and Tier III engine (research/29k)"
 	@echo "make test-tools         unit tests of the offline tools: backup verifier, flash probe, cal decoder, install prep, stubtool front end, Tier III lab, watcher and records, codec check and install prep, PowerShell kit static checks, codec run-time and RF verdicts, baseline lock, offline System Manager, interop traceability, replay converter, on-radio System Manager records"
 	@echo "make install-package    zip the reproducible lab RX-only image for the Windows install kit (after fw-variants-repro)"
 	@echo "make sysmgr-package     zip the Phase 10 System Manager update image (SYSMGR_UPDATE_MANIFEST.txt), layout check (after fw-variants-repro)"
@@ -45,6 +46,8 @@ test-tier2:
 	tools/tier2-regression.sh
 test-rxonly:
 	tests/rxonly/run.sh
+test-rxpath:
+	tests/rxpath/run.sh
 test-simcore:
 	tests/simcore/run.sh
 test-sysmgr:
