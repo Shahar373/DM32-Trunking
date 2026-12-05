@@ -1,0 +1,723 @@
+From aaaf1d3b5b0496eba973c15321258b74a2a7d3ad Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Sat, 5 Dec 2026 13:00:00 +0000
+Subject: [PATCH] Tier III: t3_rx_diag counts the modem's CRC flag against the
+ standard check
+
+The radio hunts with every CSBK failing its CRC. The engine's counters
+read the same whether the fault lies between the modem and the engine or
+the burst was already bad on the air. The tap now counts, per control
+burst, the modem's flag and the standard check made again, and sorts
+the failures by residual (missing mask, not inverted, swapped, another
+mask, scattered), repeats and the level while hunting. Diagnostics
+only: what the engine takes is unchanged.
+---
+ core/debuglink/debuglink.h      |   2 +
+ core/debuglink/debuglink_t3.c   |  44 +++++
+ core/debuglink/debuglink_view.c |   5 +-
+ core/radio/radio.h              |  28 ++++
+ core/radio/radio_sm.c           | 120 +++++++++++++
+ core/radio/radio_sm.h           |   3 +
+ docs/spec/debuglink.md          |   3 +-
+ docs/spec/dmr-trunking.md       |   7 +
+ tests/host/radioCoreTest.c      | 289 ++++++++++++++++++++++++++++++++
+ tests/host/t3ViewTest.c         |  15 ++
+ tools/rfoundry_debug.py         |   2 +-
+ 11 files changed, 515 insertions(+), 3 deletions(-)
+
+diff --git a/core/debuglink/debuglink.h b/core/debuglink/debuglink.h
+index 0ce892b9..c6383886 100644
+--- a/core/debuglink/debuglink.h
++++ b/core/debuglink/debuglink.h
+@@ -60,6 +60,7 @@ enum {
+ 	DL_VIEW_NXDN,		// NXDN on the channel: the call, settings, the provider's fit, engine counters (debuglink_view_nxdn.c)
+ 	DL_VIEW_POWER,		// the power levels' drives and the DMR PA key-up (were in DL_VIEW_CORE until view version 6)
+ 	DL_VIEW_T3_MGR,		// the System Manager's Listen: requests, the system staged, starts, why it stopped (overlay)
++	DL_VIEW_T3_RX_DIAG,	// Tier III control bursts: the modem's CRC flag against the standard check, levels (overlay)
+ 	// New sections go above: dmrip, only in builds with the switch, stays last so no other section's number moves
+ #if CONFIG_DEBUGLINK_DMRIP
+ 	DL_VIEW_DMRIP,		// the debug link over the air: its counters and the detour (debuglink_dmrip.c)
+@@ -236,6 +237,7 @@ void debuglink_view_t3(const radio_view_t *v, dl_text_t *t);
+ void debuglink_view_t3_svc(const radio_view_t *v, dl_text_t *t);
+ void debuglink_view_t3_roam(const radio_view_t *v, dl_text_t *t);
+ void debuglink_view_t3_mgr(dl_text_t *t);
++void debuglink_view_t3_rx_diag(dl_text_t *t);
+ void debuglink_view_t3_msg(const radio_view_t *v, dl_text_t *t);
+ void debuglink_view_t3_ra(const radio_view_t *v, dl_text_t *t);
+ 
+diff --git a/core/debuglink/debuglink_t3.c b/core/debuglink/debuglink_t3.c
+index 573e2147..a4efce9d 100644
+--- a/core/debuglink/debuglink_t3.c
++++ b/core/debuglink/debuglink_t3.c
+@@ -437,6 +437,50 @@ void debuglink_view_t3_mgr(dl_text_t *t)
+ #endif
+ }
+ 
++// The receive chain's control bursts (DM32-Trunking overlay, radio_t3_rxdiag_t): the modem's CRC flag against the
++// standard check, what the failures look like, the level while hunting or camped. Counts, a residual and dBm only: no
++// address, no content, no frequency
++#if CONFIG_T3_MGR && CONFIG_DMR_TRUNK
++static const char *const t3rx_res[RADIO_T3_RES_COUNT] = { "no_mask", "not_inverted", "swapped", "other_mask",
++							   "other" };
++
++static void t3_rx_diag(const radio_t3_view_t *x, void *ctx)
++{
++	dl_text_t *t = ctx;
++	const radio_t3_rxdiag_t *d = &x->rxd;
++	uint32_t now = hal_millis();
++	dl_text(t, "t3rx.on=%u\nt3rx.state=%s\nt3rx.ticks=%u\nt3rx.bursts=%u\nt3rx.slot1=%u\nt3rx.slot2=%u\n", x->on,
++		word(x->state, t3_states, 4), (unsigned)x->ticks, (unsigned)d->bursts, (unsigned)d->slot[0],
++		(unsigned)d->slot[1]);
++	dl_text(t, "t3rx.csbk=%u\nt3rx.mbc_hdr=%u\nt3rx.mbc_cont=%u\nt3rx.data_hdr=%u\nt3rx.blocks=%u\nt3rx.short=%u\n",
++		(unsigned)d->csbk, (unsigned)d->mbc_hdr, (unsigned)d->mbc_cont, (unsigned)d->data_hdr,
++		(unsigned)d->blocks, (unsigned)d->short_len);
++	dl_text(t, "t3rx.chip_ok=%u\nt3rx.chip_bad=%u\nt3rx.crc_ok=%u\nt3rx.crc_bad=%u\nt3rx.chip_ok_crc_bad=%u\n"
++		"t3rx.chip_bad_crc_ok=%u\n", (unsigned)d->chip_ok, (unsigned)d->chip_bad, (unsigned)d->crc_ok,
++		(unsigned)d->crc_bad, (unsigned)d->chip_ok_crc_bad, (unsigned)d->chip_bad_crc_ok);
++	for (uint8_t i = 0; i < RADIO_T3_RES_COUNT; i++) {
++		dl_text(t, "t3rx.res_%s=%u\n", t3rx_res[i], (unsigned)d->res[i]);
++	}
++	dl_text(t, "t3rx.res_same=%u\nt3rx.rep_bad=%u\nt3rx.last_res=0x%04x\n", (unsigned)d->res_same,
++		(unsigned)d->rep_bad, d->last_res);
++	dl_text(t, "t3rx.good_op=0x%02x\nt3rx.good_age_ms=%d\nt3rx.bad_age_ms=%d\n", d->good_op,
++		d->good_ms != 0 ? (int)(now - d->good_ms) : -1, d->bad_ms != 0 ? (int)(now - d->bad_ms) : -1);
++	dl_text(t, "t3rx.rssi_n=%u\nt3rx.rssi_min=%d\nt3rx.rssi_max=%d\nt3rx.rssi_avg=%d\nt3rx.rssi_last=%d\n"
++		"t3rx.level_dbm=%d\n", (unsigned)d->rssi_n, d->rssi_min, d->rssi_max,
++		d->rssi_n != 0 ? (int)(d->rssi_sum / (int32_t)d->rssi_n) : 0, d->rssi_last, x->level_dbm);
++}
++#endif
++
++void debuglink_view_t3_rx_diag(dl_text_t *t)
++{
++#if CONFIG_T3_MGR && CONFIG_DMR_TRUNK
++	dl_text(t, "t3rx.built=1\n");
++	radio_with_t3_view(t3_rx_diag, t);
++#else
++	dl_text(t, "t3rx.built=0\n");
++#endif
++}
++
+ // Its own section: with these keys the t3 section outgrew a reply (truncated=1 before t3.sd_*)
+ #if CONFIG_DMR_TRUNK
+ // len octets (at most 46) as lowercase hex
+diff --git a/core/debuglink/debuglink_view.c b/core/debuglink/debuglink_view.c
+index c3bbd899..4d274f5c 100644
+--- a/core/debuglink/debuglink_view.c
++++ b/core/debuglink/debuglink_view.c
+@@ -607,7 +607,7 @@ static const char *const section_names[DL_VIEW_COUNT] = { "core", "channel", "dm
+ 						  "dmr_data_stats", "roam", "aprs", "aprs_set", "dmr_ip", "net", "snmp", "usrp",
+ 						  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc",
+ 						  "net_link", "cps", "board", "audio", "t3", "t3_svc", "t3_roam", "voice_cap", "t3_msg",
+-						  "t3_ra", "p25", "p25_trunk", "nxdn", "power", "t3_mgr",
++						  "t3_ra", "p25", "p25_trunk", "nxdn", "power", "t3_mgr", "t3_rx_diag",
+ #if CONFIG_DEBUGLINK_DMRIP
+ 						  "dmrip",
+ #endif
+@@ -734,6 +734,9 @@ void debuglink_view_section(uint8_t section, const radio_view_t *v, dl_text_t *t
+ 	case DL_VIEW_T3_MGR:
+ 		debuglink_view_t3_mgr(t);
+ 		break;
++	case DL_VIEW_T3_RX_DIAG:
++		debuglink_view_t3_rx_diag(t);
++		break;
+ 	case DL_VIEW_VOICE_CAP:
+ 		voice_cap_section(t);
+ 		break;
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 8f070d9d..09c08a7b 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -320,11 +320,39 @@ typedef struct {
+ 	uint8_t last_fail;	// RADIO_T3_FAIL_*: the last start's (NONE: it ran)
+ 	uint8_t stop_why;	// RADIO_T3_WHY_*: why the engine last stopped
+ } radio_t3_mgr_t;
++// What a failed control burst's received CRC differs from the standard's by (radio_t3_rxdiag_t.res): a constant one
++// over many bursts is a convention or a stuck bit, a scattered one is noise
++enum { RADIO_T3_RES_NO_MASK, RADIO_T3_RES_NOT_INVERTED, RADIO_T3_RES_SWAPPED, RADIO_T3_RES_OTHER_MASK,
++       RADIO_T3_RES_OTHER, RADIO_T3_RES_COUNT };
++// The control bursts the engine's tap is given (DM32-Trunking overlay, debug link t3_rx_diag): the modem's CRC flag
++// against the standard check made again here, and the shape of the failures. Counts and levels only: no address, no
++// content. Start over when a start runs the engine; diagnostics only, nothing here decides what the engine takes
++typedef struct {
++	uint32_t bursts;	// CSBK, MBC header and continuation, data header, rate 1/2 block, while an engine runs
++	uint32_t slot[2];	// ... on slot 1, 2 (unknown: the channel's)
++	uint32_t csbk, mbc_hdr, mbc_cont, data_hdr, blocks;
++	uint32_t short_len;	// too short to hold a CRC (not given to the engine either)
++	uint32_t chip_ok, chip_bad;	// CSBK, MBC header, data header: the modem's CRC flag
++	uint32_t crc_ok, crc_bad;	// ... the standard check (TS 102 361-1 B.3.12), the data type's mask
++	uint32_t chip_ok_crc_bad;	// the modem passed it, the check failed it: a fault between the two
++	uint32_t chip_bad_crc_ok;	// the reverse (the soft combining may have repaired the payload)
++	uint32_t res[RADIO_T3_RES_COUNT];	// the failures by residual (RADIO_T3_RES_*)
++	uint32_t res_same;	// a failure with the same residual as the failure before it
++	uint32_t rep_bad;	// a failure identical, all 12 octets, to the slot's failure before it
++	uint16_t last_res;	// the last failure's residual (received CRC XOR expected); 0 none
++	uint8_t good_op;	// the opcode of the last CSBK or MBC header that passed, 0xFF none
++	uint32_t good_ms;	// ... when (0 none)
++	uint32_t bad_ms;	// the last failure (0 none)
++	int16_t rssi_min, rssi_max, rssi_last;	// dBm, once a frame while hunting or camped (the view's, peak held)
++	int32_t rssi_sum;
++	uint32_t rssi_n;
++} radio_t3_rxdiag_t;
+ #endif
+ typedef struct {
+ 	bool on;		// a trunked system is running
+ #if CONFIG_T3_MGR
+ 	radio_t3_mgr_t mgr;
++	radio_t3_rxdiag_t rxd;
+ #endif
+ 	uint8_t sys;		// the channel's codeplug system, n + 1 (0: a conventional channel, or the debug link's system)
+ 	bool unavail;		// the channel is trunked and its system isn't set up (dmr-trunking.md 12.4)
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 192983e8..3152539a 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -3580,6 +3580,118 @@ static void t3_send(radio_sm_t *sm, const t3_act_t *a, uint32_t now_ms)
+ 	radio_t3v.last_tx_ms = now_ms != 0 ? now_ms : 1;
+ }
+ 
++#if CONFIG_T3_MGR
++// The standard CRC-CCITT of a CSBK, MBC header or data header (TS 102 361-1 B.3.12): inverted, then the mask
++static uint16_t t3_rxd_crc(const uint8_t *d, uint16_t mask)
++{
++	return (uint16_t)(dmr_crc_ccitt(d, 10) ^ mask);
++}
++
++// What the received CRC differs from the expected one by (RADIO_T3_RES_*): it only describes the failure
++static uint8_t t3_rxd_class(const uint8_t *d, uint16_t mask, uint16_t got, uint16_t want)
++{
++	static const uint16_t masks[] = { T3_CRC_MASK_CSBK, T3_CRC_MASK_MBC_HDR, T3_CRC_MASK_DATA_HDR, 0x6969u };
++	uint16_t res = (uint16_t)(got ^ want);
++	if (res == mask) {
++		return RADIO_T3_RES_NO_MASK;
++	}
++	if (res == 0xFFFFu || res == (uint16_t)(0xFFFFu ^ mask)) {
++		return RADIO_T3_RES_NOT_INVERTED;
++	}
++	if ((uint16_t)((got << 8) | (got >> 8)) == want) {
++		return RADIO_T3_RES_SWAPPED;
++	}
++	for (uint8_t i = 0; i < sizeof masks / sizeof masks[0]; i++) {
++		if (masks[i] != mask && got == t3_rxd_crc(d, masks[i])) {
++			return RADIO_T3_RES_OTHER_MASK;
++		}
++	}
++	return RADIO_T3_RES_OTHER;
++}
++
++// Every control burst the tap takes, before the engine's own filters (it drops some while settling after a tune):
++// the modem's flag and the standard check side by side. Counting only: the engine decides as before
++static void t3_rx_diag(radio_sm_t *sm, const dmr_burst_t *b, uint8_t slot, uint32_t now_ms)
++{
++	radio_t3_rxdiag_t *x = &radio_t3v.rxd;
++	x->bursts++;
++	if (slot == 1 || slot == 2) {
++		x->slot[slot - 1u]++;
++	}
++	uint16_t mask;
++	switch (b->kind) {
++	case DMR_BURST_CSBK:
++		x->csbk++;
++		mask = T3_CRC_MASK_CSBK;
++		break;
++	case DMR_BURST_MBC_HEADER:
++		x->mbc_hdr++;
++		mask = T3_CRC_MASK_MBC_HDR;
++		break;
++	case DMR_BURST_DATA_HEADER:
++		x->data_hdr++;
++		mask = T3_CRC_MASK_DATA_HDR;
++		break;
++	case DMR_BURST_MBC_CONT:
++		x->mbc_cont++;	// the MBC's CRC is in its last block, over all of it: the engine checks it
++		return;
++	default:
++		x->blocks++;
++		return;
++	}
++	if (b->len < T3_CSBK_BYTES) {
++		x->short_len++;
++		return;
++	}
++	const uint8_t *d = b->payload;
++	uint16_t got = (uint16_t)((d[10] << 8) | d[11]);
++	uint16_t want = t3_rxd_crc(d, mask);
++	bool ok = got == want;
++	if (b->crc_ok) {
++		x->chip_ok++;
++	} else {
++		x->chip_bad++;
++	}
++	if (ok) {
++		x->crc_ok++;
++		x->chip_bad_crc_ok += !b->crc_ok;
++		if (b->kind != DMR_BURST_DATA_HEADER) {
++			x->good_op = d[0] & 0x3Fu;
++			x->good_ms = now_ms != 0 ? now_ms : 1;
++		}
++		return;
++	}
++	x->crc_bad++;
++	x->chip_ok_crc_bad += b->crc_ok;
++	uint16_t res = (uint16_t)(got ^ want);
++	x->res[t3_rxd_class(d, mask, got, want)]++;
++	x->res_same += x->bad_ms != 0 && res == x->last_res;
++	x->last_res = res;
++	x->bad_ms = now_ms != 0 ? now_ms : 1;
++	uint8_t si = slot == 2 ? 1u : 0u;
++	x->rep_bad += memcmp(sm->t3_bad_last[si], d, T3_CSBK_BYTES) == 0;
++	memcpy(sm->t3_bad_last[si], d, T3_CSBK_BYTES);
++}
++
++// The level once a frame while the engine hunts or is camped (what t3_ms_level averages)
++static void t3_rx_diag_level(int16_t dbm)
++{
++	radio_t3_rxdiag_t *x = &radio_t3v.rxd;
++	if (dbm == 0) {
++		return;
++	}
++	if (x->rssi_n == 0 || dbm < x->rssi_min) {
++		x->rssi_min = dbm;
++	}
++	if (x->rssi_n == 0 || dbm > x->rssi_max) {
++		x->rssi_max = dbm;
++	}
++	x->rssi_last = dbm;
++	x->rssi_sum += dbm;
++	x->rssi_n++;
++}
++#endif
++
+ // The RX tap: control bursts to the engine, activity on the followed slot. Voice and the rest go on to the stack
+ static bool t3_tap(const dmr_burst_t *b, uint32_t now_ms, void *ctx)
+ {
+@@ -3618,6 +3730,9 @@ static bool t3_tap(const dmr_burst_t *b, uint32_t now_ms, void *ctx)
+ 	if (slot == 0) {
+ 		slot = sm->view.ch.timeslot;	// not known: the slot we listen to
+ 	}
++#if CONFIG_T3_MGR
++	t3_rx_diag(sm, b, slot, now_ms);
++#endif
+ 	if (b->len >= T3_CSBK_BYTES) {
+ 		// Whether the data service can take packet data to the radio now (6.6.3.2.6)
+ #if CONFIG_DMR_DATA_CORE
+@@ -4003,6 +4118,8 @@ static void t3_begin(radio_sm_t *sm, uint32_t now_ms)
+ 	memset(&radio_t3v, 0, sizeof(radio_t3v));
+ #if CONFIG_T3_MGR
+ 	radio_t3v.mgr = mgr;
++	radio_t3v.rxd.good_op = 0xFF;
++	memset(sm->t3_bad_last, 0, sizeof sm->t3_bad_last);
+ #endif
+ 	radio_t3v.polls = polls;
+ 	radio_t3v.poll_fails = poll_fails;
+@@ -4577,6 +4694,9 @@ static void t3_tick(radio_sm_t *sm, uint32_t now_ms)
+ 
+ 	if (n != 0 && t3m.state != T3_FOLLOW) {
+ 		t3_ms_level(&t3m, now_ms, sm->view.rssi_dbm);	// once a frame: the TSCC's or the one hunted or sampled
++#if CONFIG_T3_MGR
++		t3_rx_diag_level(sm->view.rssi_dbm);
++#endif
+ 	}
+ 
+ 	if (sm->t3_tune_held && (!sm->t3_sending || now_ms - sm->t3_tune_ms >= RADIO_T3_TUNE_HOLD_MS)) {
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index e683c4f4..493c5371 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -571,6 +571,9 @@ typedef struct {
+ 	uint32_t t3_tx_end_ms;	// when our last transmission on the system ended, 0 = a burst was heard since
+ 	uint8_t t3_sent_report;	// the stack's word on our last burst list: 1 sent, 2 dropped, 0 none pending
+ 	uint8_t t3_slot;		// the slot of the last tick handed to it
++#if CONFIG_T3_MGR
++	uint8_t t3_bad_last[2][T3_CSBK_BYTES];	// each slot's last failed control burst (t3_rx_diag rep_bad), never shown
++#endif
+ 	uint8_t t3_at[2];		// the last tick flags (DMR_TICK_AT_*) of the CACH naming slot 1, 2
+ 	uint8_t t3_cc;			// the color code of the channel being listened to
+ 	uint8_t t3_send_left;		// the bursts the data source still has to give
+diff --git a/docs/spec/debuglink.md b/docs/spec/debuglink.md
+index bce04bb0..034b48f7 100644
+--- a/docs/spec/debuglink.md
++++ b/docs/spec/debuglink.md
+@@ -383,7 +383,8 @@ short. View 5: the `cps.*` and `cpsf.*` keys moved from `storage` to `cps` (27),
+ | 38 | `nxdn` | NXDN conventional on the channel ([nxdn.md](nxdn.md) 6): `nxdn.built` (0 without `CONFIG_NXDN`, and nothing else) `nxdn.on` (the engine runs on this channel), the call heard now or last `nxdn.rx played enc unit late ran src dst emergency` (`src` 0: not known yet; `dst` a group, or a unit when `unit` is 1), `nxdn.tx` (`air_tx_state_t`: 0 idle, then priming, on, ending, done), `nxdn.deny` (`tx_deny_t` of the last refusal), the provider's fit (`AIR_FIT_*`, 3.28) at the rate in use and at each rate `nxdn.fit fit4800 fit9600`, the settings `nxdn.rate rx_ran tx_ran rx_gid unit_id unit_call tx_dst tx_emergency` (as op 40), while the engine runs the parameters it runs on `nxdn.run.rate rx_ran tx_ran rx_gid unit_id unit_call tx_dst` (a stored NXDN channel's own, [nxdn-codeplug.md](nxdn-codeplug.md), else the settings), counters `nxdn.begins begin_fails rx_calls tx_calls tx_filler frames lich_fail sacch_fail facch_fail voice voice_held fec_bits ran_rejects rx_chunks tx_underruns tx_syms`. The voice path is the DMR side's (`ambe.*` in `dmr_stats`). RESET_COUNTERS zeroes the counters |
+ | 39 | `power` | the transmit power's keys, empty on a radio without them: `tx_drive` (radios with `hal_radio_t.tx_drive_level`) the PA drive of each power level at the channel's transmit frequency, lowest first, `/` between (0: the level doesn't transmit there); `pa_keyup` (radios with the DMR PA key-up, [pa-keyup.md](pa-keyup.md)) its constants (RADIO op 37), `pa_keyup.limits` the board's limits and `pa_keyup.last` the last key-up (op 37 below). In section 0 until view version 6, where they made it outgrow a reply |
+ | 40 | `t3_mgr` | the Tier III System Manager's Listen (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3m.built=0` and nothing else): `t3m.built` (1), the service's counts `t3m.listens busy loaded unusable no_id` (Listen asked for; refused as busy; jobs that staged a usable system; jobs that found none; Listen refused in the menu for want of an ID) `t3m.radio_id_set` (1: the radio has a DMR ID; a builtin codeplug has none) `t3m.last` (the profile last asked for, -1 none) `t3m.running` (the profile listened to now, -1 none), the system staged `t3m.staged_sys staged_ctrl staged_chans staged_sites staged_listen_only staged_own_id_set` (1: its record names an Own ID; 0: it takes the radio's), the engine `t3m.on state unavail`, the radio core's starts `t3m.starts started refused` and `t3m.last_fail` (`none`, `no_control`, `no_id`: why the last start found nothing to hunt on), `t3m.stops stop_why` (why the engine last stopped: `none`, `user`, `channel`, `scan`, `dual`, `vfo`, `reload`, `restart`), `t3m.scan_ended` (scans and dual watches a start ended), `t3m.reloads` (engines a codeplug reload stopped and started again), `t3m.hunts sent`. Counts only: no IDs, no frequencies |
+-| 41 | `dmrip` | the debug link over the air (7), only in builds with `CONFIG_DEBUGLINK_DMRIP` (other builds answer the section number with BAD_ARG, out of range): `dmrip.built` (1) `dmrip.id` (the DMR ID the radio answers to) `dmrip.port dmrip.key` (`uid`, `set` or `none`) `dmrip.session dmrip.counter`, counters `dmrip.rx busy bad_auth not_ours old repeats gone refused answered chunks dropped hello`, and the detour runner `detour.phase` (0 idle, 1 arming, 2 clear, 3 running, 4 returning) `detour.left_ms detour.items detour.failed detour.result detour.runs` |
++| 41 | `t3_rx_diag` | the Tier III control bursts the engine's tap is given (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3rx.built=0` and nothing else), counted before the engine's own filters (it drops bursts while settling after a tune, so its `t3.crc_bad` is lower), cleared when a start runs the engine: `t3rx.built` (1) `t3rx.on state ticks`, `t3rx.bursts` (CSBK, MBC header and continuation, data header, rate 1/2 block) `t3rx.slot1 slot2`, by kind `t3rx.csbk mbc_hdr mbc_cont data_hdr blocks short`; for CSBKs, MBC and data headers the modem's CRC flag `t3rx.chip_ok chip_bad` against the standard check made again in the radio core (TS 102 361-1 B.3.12, the data type's mask) `t3rx.crc_ok crc_bad`, `t3rx.chip_ok_crc_bad` (the modem passed it, the check failed it: a fault between the two) `t3rx.chip_bad_crc_ok`; the failures by residual (received CRC XOR expected) `t3rx.res_no_mask res_not_inverted res_swapped res_other_mask res_other`, `t3rx.res_same` (the same residual as the failure before: a convention or a stuck bit, not noise) `t3rx.rep_bad` (all 12 octets the same as the slot's failure before) `t3rx.last_res`; `t3rx.good_op good_age_ms` (the last CSBK or MBC header that passed; 0xff, -1 none) `t3rx.bad_age_ms`; the level once a frame while hunting or camped, as the view has it (peak held `RADIO_RSSI_HOLD_MS`) `t3rx.rssi_n rssi_min rssi_max rssi_avg rssi_last` and the engine's average `t3rx.level_dbm`. Counts, a residual and dBm only: no address, no content, no frequency. Diagnostics only: the engine takes what it took before |
++| 42 | `dmrip` | the debug link over the air (7), only in builds with `CONFIG_DEBUGLINK_DMRIP` (other builds answer the section number with BAD_ARG, out of range): `dmrip.built` (1) `dmrip.id` (the DMR ID the radio answers to) `dmrip.port dmrip.key` (`uid`, `set` or `none`) `dmrip.session dmrip.counter`, counters `dmrip.rx busy bad_auth not_ours old repeats gone refused answered chunks dropped hello`, and the detour runner `detour.phase` (0 idle, 1 arming, 2 clear, 3 running, 4 returning) `detour.left_ms detour.items detour.failed detour.result detour.runs` |
+ 
+ With `CONFIG_KEY_ASSIGN` and at least one assignable key, `link` also reports `key.first.bit` (the first
+ `board.side_keys` entry, for KEY kind 1) and `key.first.press` (its saved `keyfn_t`, [ui.md](ui.md#31-key-assignment)).
+diff --git a/docs/spec/dmr-trunking.md b/docs/spec/dmr-trunking.md
+index bcdbe324..6e41fa4a 100644
+--- a/docs/spec/dmr-trunking.md
++++ b/docs/spec/dmr-trunking.md
+@@ -244,6 +244,13 @@ answer with valid PDUs.
+ channels (and the last such LPCN), returns, hunts, foreign Alohas and broadcasts, foreign short LCs, learned channels,
+ CSBKs sent and random access tries.
+ 
++`crc_bad` counts per burst once it passed the engine's filters (not while settling after a tune, not another color
++code); an MBC counts once, at the block that failed. It says a CSBK failed, not where. The DM32-Trunking overlay's
++debug link section `t3_rx_diag` counts at the tap, before those filters: the modem's CRC flag against the standard
++check, and what a failure's residual looks like (missing mask, not inverted, swapped, another mask, scattered). The
++view's `t3.last_rx_op` is the opcode octet of the last control burst heard, whether its CRC passed or not; `t3rx.good_op`
++is the last one that passed.
++
+ ## 7. Access
+ 
+ Built with `CONFIG_DMR_TRUNK_TX`. A system in listen-only mode never transmits, whatever the build. The engine builds
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 66e636fc..1b2a9c9d 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -12547,6 +12547,292 @@ static void test_t3m_builtin_no_id(void)
+ }
+ #endif
+ 
++#if CONFIG_T3_MGR && CONFIG_DMR_TRUNK_TX
++// ---- Phase 10.5: the control channel's receive chain (t3_rx_diag). The radio hunts with every CSBK failing its CRC
++// (t3.csbk=0, t3.crc_bad climbing). The engine's counters can't tell where the CRC went wrong: a fault between the
++// modem and the engine, or the burst already bad on the air, give the same ones. The tap's diagnostics can ----
++
++typedef enum {
++	RXF_GOOD,	// as sent: the standard CRC with the CSBK mask
++	RXF_NO_MASK,	// the CRC without its mask (a modem that strips it, or a sender that never applied it)
++	RXF_NOT_INV,	// the CRC not inverted
++	RXF_SWAPPED,	// its two octets the other way round
++	RXF_FLIP,	// one information bit always wrong (a stuck bit or a slip)
++	RXF_NOISE,	// all twelve octets random
++	RXF_COUNT
++} rxf_t;
++static const char *const rxf_names[RXF_COUNT] = { "good", "no_mask", "not_inverted", "swapped", "flip", "noise" };
++
++static uint32_t rxf_seed = 1;
++static uint8_t rxf_rand(void)
++{
++	rxf_seed = rxf_seed * 1103515245u + 12345u;
++	return (uint8_t)(rxf_seed >> 16);
++}
++
++static uint16_t rxf_syscode = 0;	// the Aloha's system code (0: t3_code())
++static uint8_t rxf_cc = 2;
++static uint8_t rxf_op = T3_OP_C_ALOHA;
++
++// One control burst as the modem hands it up: an Aloha (or rxf_op) built by the engine's own encoder, then the fault
++static void rxf_burst(rxf_t f, bool chip_ok, int8_t ts)
++{
++	t3_quiet();
++	t3_csbk_t a = { .lb = true, .op = T3_OP_C_ALOHA };
++	a.u.aloha.syscode = rxf_syscode != 0 ? rxf_syscode : t3_code();
++	a.u.aloha.nrand_wait = 6;
++	a.u.aloha.backoff = 1;
++	a.u.aloha.version = 2;
++	dmr_burst_t b;
++	memset(&b, 0, sizeof(b));
++	b.kind = DMR_BURST_CSBK;
++	b.sync = DMR_SYNC_BS;
++	b.ts = ts;
++	b.cc = rxf_cc;
++	b.crc_ok = chip_ok;
++	b.in_step = true;
++	b.len = T3_CSBK_BYTES;
++	CHECK(t3_csbk_build(&a, T3_CRC_MASK_CSBK, b.payload));
++	if (rxf_op != T3_OP_C_ALOHA) {
++		b.payload[0] = (uint8_t)((b.payload[0] & 0xC0u) | rxf_op);
++		dmr_crc16_append(b.payload, T3_CRC_MASK_CSBK);
++	}
++	uint16_t c = (uint16_t)((b.payload[10] << 8) | b.payload[11]);
++	switch (f) {
++	case RXF_NO_MASK:
++		c ^= T3_CRC_MASK_CSBK;
++		break;
++	case RXF_NOT_INV:
++		c ^= 0xFFFFu;
++		break;
++	case RXF_SWAPPED:
++		c = (uint16_t)((c << 8) | (c >> 8));
++		break;
++	case RXF_FLIP:
++		b.payload[3] ^= 0x10u;
++		break;
++	case RXF_NOISE:
++		for (int i = 0; i < T3_CSBK_BYTES; i++) {
++			b.payload[i] = rxf_rand();
++		}
++		break;
++	default:
++		break;
++	}
++	if (f != RXF_FLIP && f != RXF_NOISE) {
++		b.payload[10] = (uint8_t)(c >> 8);
++		b.payload[11] = (uint8_t)c;
++	}
++	sim_rx(&b);
++}
++
++// The TSCC for ms: one burst on TS1 every frame (60 ms)
++static void rxf_site(rxf_t f, bool chip_ok, uint32_t ms)
++{
++	for (uint32_t t = 0; t < ms; t += 60) {
++		rxf_burst(f, chip_ok, 1);
++		run(60);
++	}
++}
++
++// A listen only system, RX only, with n control channels (the radio's ID given: Phase 10.4 is behind us)
++static void rxf_stage(uint8_t n)
++{
++	radio_t3_setup_t *s = radio_t3_staged();
++	radio_t3_reset(s);
++	s->cfg.own_id = T3_OWN;
++	s->cfg.auth.model = T3_MODEL_SMALL;
++	s->cfg.auth.net = 5;
++	s->cfg.auth.category = T3_PAR_A;
++	s->cfg.opts = T3_OPT_LISTEN_ONLY;
++	s->cc = 2;
++	for (uint8_t i = 0; i < n; i++) {
++		s->cfg.ctrl[i] = (t3_chan_t){ .lcn = (uint16_t)(i + 1u), .rx_hz = T3_RX_HZ + i * 25000u, .tx_hz = 0, .cc = 2 };
++		s->chans[i] = s->cfg.ctrl[i];
++	}
++	s->cfg.nctrl = n;
++	s->nchans = n;
++	radio_t3_fix(s);
++	req(RREQ_T3, RADIO_T3_START);
++	run(60);
++}
++
++static void rxf_print(const char *test, const char *what)
++{
++	const radio_t3_rxdiag_t *x = &radio_t3v.rxd;
++	printf("# t3rx %s %s: state=%u t3.csbk=%u t3.crc_bad=%u | bursts=%u chip_ok=%u chip_bad=%u crc_ok=%u crc_bad=%u "
++	       "chip_ok_crc_bad=%u res=%u/%u/%u/%u/%u same=%u rep=%u good_op=0x%02x rssi=%d/%d/%d\n", test, what,
++	       radio_t3v.state, (unsigned)radio_t3v.csbk, (unsigned)radio_t3v.crc_bad, (unsigned)x->bursts,
++	       (unsigned)x->chip_ok, (unsigned)x->chip_bad, (unsigned)x->crc_ok, (unsigned)x->crc_bad,
++	       (unsigned)x->chip_ok_crc_bad, (unsigned)x->res[0], (unsigned)x->res[1], (unsigned)x->res[2],
++	       (unsigned)x->res[3], (unsigned)x->res[4], (unsigned)x->res_same, (unsigned)x->rep_bad, x->good_op,
++	       x->rssi_min, x->rssi_max, x->rssi_n != 0 ? (int)(x->rssi_sum / (int32_t)x->rssi_n) : 0);
++}
++
++static void rxf_stop(void)
++{
++	req(RREQ_T3, RADIO_T3_STOP);
++	run(60);
++	rxf_syscode = 0;
++	rxf_cc = 2;
++	rxf_op = T3_OP_C_ALOHA;
++}
++
++static void test_t3_rx_diag(void)
++{
++	dmr_start(false);
++	unsigned sent0 = sim.air_count;
++	int16_t rssi0 = hw.st.rssi_dbm;
++	hw.st.rssi_dbm = -85;
++	const radio_t3_rxdiag_t *x = &radio_t3v.rxd;
++
++	// P: the CRC the firmware computes, against a published check value (CRC-16/GSM of "123456789": 0xCE3C, the DMR
++	// CRC-CCITT unmasked) and the vectors of an independent reference (tools/dmr-crc-ref.py, polynomial long division)
++	CHECK(dmr_crc_ccitt((const uint8_t *)"123456789", 9) == 0xCE3Cu);
++	static const struct { const char *hex; bool ok; } vec[] = {
++		{ "990048123456789abcde4863", true }, { "990048123456789abcdeedc6", false },
++		{ "990048123456789abcdeb79c", false }, { "990048123456789abcde6348", false },
++		{ "980048123456789abcde4863", false }, { "a8000011223344556677a0e9", true },
++		{ "b800000000000012d6872a53", true }, { "000000000000000000005a5a", true },
++		{ "00000000000000000000ffff", false },
++	};
++	for (size_t i = 0; i < sizeof vec / sizeof vec[0]; i++) {
++		uint8_t d[T3_CSBK_BYTES];
++		for (int k = 0; k < T3_CSBK_BYTES; k++) {
++			unsigned v;
++			sscanf(&vec[i].hex[2 * k], "%2x", &v);
++			d[k] = (uint8_t)v;
++		}
++		CHECK(t3_crc_ok(d, T3_CRC_MASK_CSBK) == vec[i].ok);
++	}
++
++	// A, E, K: valid CSBKs, one control channel: camped; every burst passed both checks
++	rxf_stage(1);
++	rxf_site(RXF_GOOD, true, 3000);
++	rxf_print("A", "valid");
++	CHECK(radio_t3v.state == T3_CAMPED && radio_t3v.csbk > 0 && radio_t3v.crc_bad == 0);
++	CHECK(x->bursts > 40 && x->crc_ok == x->bursts && x->chip_ok == x->bursts && x->crc_bad == 0 &&
++	      x->good_op == T3_OP_C_ALOHA && x->rssi_n > 0 && x->rssi_min == -85 && x->rssi_max == -85);
++	rxf_stop();
++
++	// The fault between the modem and the engine: the modem passed every burst, the CRC arrives without its mask. The
++	// engine's counters are the radio's signature (hunting, t3.csbk 0, t3.crc_bad climbing); t3_rx_diag names it
++	static const rxf_t iface[] = { RXF_NO_MASK, RXF_NOT_INV, RXF_SWAPPED };
++	static const uint8_t iface_res[] = { RADIO_T3_RES_NO_MASK, RADIO_T3_RES_NOT_INVERTED, RADIO_T3_RES_SWAPPED };
++	for (size_t i = 0; i < 3; i++) {
++		rxf_stage(1);
++		rxf_site(iface[i], true, 3000);
++		rxf_print("B", rxf_names[iface[i]]);
++		CHECK(radio_t3v.state == T3_HUNT && radio_t3v.csbk == 0 && radio_t3v.crc_bad > 0 && radio_t3v.crc_taken == 0);
++		CHECK(x->crc_bad == x->bursts && x->chip_ok_crc_bad == x->crc_bad && x->res[iface_res[i]] == x->crc_bad &&
++		      x->res_same == x->crc_bad - 1u && x->rep_bad == x->crc_bad - 1u && x->good_op == 0xFF);
++		// The engine takes fewer than the tap counts (it drops bursts while settling after each tune), never more
++		CHECK(radio_t3v.crc_bad <= x->crc_bad);
++		rxf_stop();
++	}
++
++	// B, C: the burst bad on the air: the modem flagged it too. One wrong bit every time (a constant residual, the same
++	// burst again) and noise (scattered, never the same) are told apart
++	rxf_stage(1);
++	rxf_site(RXF_FLIP, false, 3000);
++	rxf_print("B", "flip");
++	CHECK(radio_t3v.state == T3_HUNT && radio_t3v.csbk == 0 && x->chip_bad == x->bursts && x->chip_ok_crc_bad == 0 &&
++	      x->res[RADIO_T3_RES_OTHER] == x->crc_bad && x->res_same == x->crc_bad - 1u && x->rep_bad == x->crc_bad - 1u);
++	rxf_stop();
++	rxf_stage(1);
++	rxf_site(RXF_NOISE, false, 3000);
++	rxf_print("C", "noise");
++	CHECK(radio_t3v.state == T3_HUNT && radio_t3v.csbk == 0 && x->chip_ok_crc_bad == 0 && x->rep_bad == 0 &&
++	      x->res_same < x->crc_bad / 4u);
++	rxf_stop();
++
++	// D: a CSBK the standard doesn't define for the control channel (opcode 29, valid CRC): taken as valid, no camp
++	rxf_stage(1);
++	rxf_op = 29;
++	rxf_site(RXF_GOOD, true, 3000);
++	rxf_print("D", "opcode 29");
++	CHECK(radio_t3v.state == T3_HUNT && radio_t3v.csbk > 0 && radio_t3v.crc_bad == 0 && x->crc_ok == x->bursts &&
++	      x->good_op == 29);
++	rxf_stop();
++
++	// F, G, J: one burst in three heard, each heard twice, at uneven times: still camps, nothing fails
++	rxf_stage(1);
++	for (int i = 0; i < 60; i++) {
++		if (i % 3 == 0) {
++			rxf_burst(RXF_GOOD, true, 1);
++			rxf_burst(RXF_GOOD, true, 1);
++		}
++		run(i % 2 ? 45 : 75);
++	}
++	rxf_print("FGJ", "sparse, doubled, jittered");
++	CHECK(radio_t3v.state == T3_CAMPED && x->crc_bad == 0 && x->crc_ok == x->bursts);
++	rxf_stop();
++
++	// H, I: no bursts at all (noise floor); then a level that alternates burst / gap every slot: the view holds the
++	// peak (RADIO_RSSI_HOLD_MS), so the screen shows the burst's level, never the gap's
++	hw.st.rssi_dbm = -125;
++	run(200);		// the peak hold (RADIO_RSSI_HOLD_MS) lets the last burst's level go first
++	rxf_stage(1);
++	run(2000);
++	rxf_print("H", "noise only");
++	CHECK(radio_t3v.state == T3_HUNT && x->bursts == 0 && x->rssi_max == -125);
++	rxf_stop();
++	rxf_stage(1);
++	rssi_alt = true;
++	run(2000);
++	rssi_alt = false;
++	rxf_print("I", "alternating -70/-125");
++	CHECK(x->rssi_max == -70 && x->rssi_n > 20 && x->rssi_sum / (int32_t)x->rssi_n > -80);
++	rxf_stop();
++	hw.st.rssi_dbm = -85;
++
++	// L: three control channels, every burst failing: the engine moves between them; the diagnostics run on
++	rxf_stage(3);
++	rxf_site(RXF_NO_MASK, true, 6000);
++	rxf_print("L", "three control channels, no mask");
++	CHECK(radio_t3v.state == T3_HUNT && radio_t3v.csbk == 0 && x->chip_ok_crc_bad == x->bursts);
++	rxf_stop();
++
++	// N: ten minutes of the radio's case (the same Aloha, the modem passing it, the CRC without its mask), as long as
++	// the radio ran: still hunting, nothing sent, the counters as the radio's
++	rxf_stage(3);
++	rxf_site(RXF_NO_MASK, true, 600000);
++	rxf_print("N", "10 min, no mask");
++	CHECK(radio_t3v.state == T3_HUNT && radio_t3v.csbk == 0 && radio_t3v.crc_bad > 5000 && radio_t3v.ticks > 15000 &&
++	      x->crc_bad > 9000 && x->res[RADIO_T3_RES_NO_MASK] == x->crc_bad);
++	rxf_stop();
++
++	// M: the owner's shape through the System Manager (Large, 3 sites, 6 channels, 3 control, an explicit table, no
++	// plan, listen only, a lab Own ID): valid Alohas of its system camp it; the same without the mask hunt
++	static t3p_t p;
++	t3m_reset();
++	t3m_builtin_profile(&p, 1234567u);
++	CHECK(t3p_check(&p, NULL) == T3P_OK && t3m_save(5, &p));
++	t3_syscode_t sc = { T3_MODEL_LARGE, 3, 1, T3_PAR_A };
++	rxf_syscode = t3_syscode_join(&sc);
++	rxf_cc = 1;
++	CHECK(t3m_listen(5, 600) == T3M_STARTED && t3m_hunting(5));
++	rxf_site(RXF_GOOD, true, 3000);
++	rxf_print("M", "table profile, valid");
++	CHECK(radio_t3v.state == T3_CAMPED && radio_t3v.csbk > 0 && x->crc_bad == 0);
++	ui_svc_t3m_stop();
++	t3m_pump(100);
++	CHECK(t3m_listen(5, 600) == T3M_STARTED);
++	rxf_site(RXF_NO_MASK, true, 3000);
++	rxf_print("M", "table profile, no mask");
++	CHECK(radio_t3v.state == T3_HUNT && radio_t3v.csbk == 0 && x->chip_ok_crc_bad == x->bursts && x->bursts > 0);
++	ui_svc_t3m_stop();
++	t3m_pump(100);
++	t3m_reset();
++	rxf_syscode = 0;
++	rxf_cc = 2;
++
++	// O: none of it sent anything
++	CHECK(sim.air_count == sent0 && radio_t3v.sent == 0);
++	hw.st.rssi_dbm = rssi0;
++}
++#endif
++
+ int main(void)
+ {
+ 	test_tx_limit_op();
+@@ -12617,6 +12903,9 @@ int main(void)
+ 	test_t3_power_save();
+ 	test_t3_channels();
+ 	test_t3_never_keys();
++#if CONFIG_T3_MGR
++	test_t3_rx_diag();
++#endif
+ 	test_t3_boot();
+ 	test_t3_no_id();
+ 	test_t3_system_late();
+diff --git a/tests/host/t3ViewTest.c b/tests/host/t3ViewTest.c
+index 55dec209..583e3fa6 100644
+--- a/tests/host/t3ViewTest.c
++++ b/tests/host/t3ViewTest.c
+@@ -45,6 +45,10 @@ static void mgr_section(const radio_view_t *v, dl_text_t *t)
+ {
+ 	(void)v;
+ 	debuglink_view_t3_mgr(t);
++}static void rxd_section(const radio_view_t *v, dl_text_t *t)
++{
++	(void)v;
++	debuglink_view_t3_rx_diag(t);
+ }
+ #endif
+ 
+@@ -111,6 +115,17 @@ int main(void)
+ 	CHECK(!full && has(text, "t3m.built=1") && has(text, "t3m.listens=") && has(text, "t3m.staged_ctrl=") &&
+ 	      has(text, "t3m.last_fail=no_control") && has(text, "t3m.stop_why=restart") && has(text, "t3m.sent=") &&
+ 	      has(text, "t3m.no_id=") && has(text, "t3m.radio_id_set=0") && has(text, "t3m.staged_own_id_set=1"));
++	// ... and the receive chain's (t3_rx_diag), every count at its widest and the levels at their longest
++	memset(&wide.rxd, 0xFF, sizeof wide.rxd);
++	wide.rxd.rssi_min = wide.rxd.rssi_max = wide.rxd.rssi_last = -32768;
++	wide.rxd.rssi_n = 1;
++	wide.rxd.rssi_sum = -2147483647 - 1;
++	wide.level_dbm = -32768;
++	size_t n = section(rxd_section, text, &full);
++	printf("# t3_rx_diag widest: %u bytes\n", (unsigned)n);
++	CHECK(!full && has(text, "t3rx.built=1") && has(text, "t3rx.chip_ok_crc_bad=") && has(text, "t3rx.res_no_mask=") &&
++	      has(text, "t3rx.res_other=") && has(text, "t3rx.rep_bad=") && has(text, "t3rx.good_age_ms=") &&
++	      has(text, "t3rx.rssi_avg=") && has(text, "t3rx.level_dbm="));
+ #endif
+ 
+ 	printf("t3ViewTest: %d failures\n", failures);
+diff --git a/tools/rfoundry_debug.py b/tools/rfoundry_debug.py
+index 6c1fdcb9..94437a9f 100644
+--- a/tools/rfoundry_debug.py
++++ b/tools/rfoundry_debug.py
+@@ -215,7 +215,7 @@ VIEW_SECTIONS = ["core", "channel", "dmr", "dmr_call", "dmr_stats", "hotspot", "
+                  "storage", "dmr_ext", "dmr_data_stats", "roam", "aprs", "aprs_set", "dmr_ip", "net", "snmp", "usrp",
+                  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc", "net_link", "cps", "board", "audio", "t3",
+                  "t3_svc", "t3_roam", "voice_cap", "t3_msg", "t3_ra", "p25", "p25_trunk", "nxdn", "power",
+-                 "t3_mgr", "dmrip"]
++                 "t3_mgr", "t3_rx_diag", "dmrip"]
+ 
+ OP_CHANNEL_STEP, OP_ZONE_POS, OP_ZONE, OP_VFO, OP_VFO_SET, OP_VFO_STEP, OP_POWER, OP_SQUELCH, OP_BANDWIDTH, \
+     OP_TONE, OP_MONITOR, OP_CLEAR_TEMP, OP_REPLY_CANCEL, OP_HOTSPOT_EXIT, OP_DMR_TARGET, OP_DMR_CONTACT, \
+-- 
+2.43.0
+

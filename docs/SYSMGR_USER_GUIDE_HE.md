@@ -207,6 +207,24 @@ Tier III מול מערכת אמיתית, Capacity Max ו-Capacity Plus **לא א
 
 פירוט: [research/29d](../research/29d_PHASE10_4_STARTUP_INVESTIGATION.md), סעיף 12.
 
+### 6ג. ‏HUNT בלי CSBK תקין (Phase 10.5)
+
+אם המוניטור נשאר ב-HUNT, ‏`t3.csbk=0` ו-`t3.crc_bad` עולה, אז כל הודעות הבקרה נכשלות בבדיקת ה-CRC. במצב כזה
+המכשיר עובר כל 0.7 שניות בין ערוצי הבקרה. לכן ה-RSSI במסך קופץ בין הרמות שלהם, וגם הוא לא מכויל ב-DM-32UV.
+
+בדיקה לקריאה בלבד, אחרי דקה של האזנה. מריצים פעמיים, בהפרש של 60 שניות:
+
+```
+py tools\rfoundry_debug.py diag
+py tools\rfoundry_debug.py view --section t3
+```
+
+משווים כמה עלה `crc` בשורה 3 של `diag` (ספירת השבב) לעומת כמה עלה `t3.crc_bad`:
+- **עלו בערך באותה מידה:** גם השבב רואה CRC שגוי. הסיבה ב-RF או באות.
+- **‏`crc` כמעט לא זז:** השבב מקבל את ההודעות, והתוכנה דוחה אותן. זו תקלה בין השבב לתוכנה.
+
+פירוט: [research/29e](../research/29e_PHASE10_5_CONTROL_CHANNEL_INVESTIGATION.md), סעיף 13.1.
+
 ## 7. פרופילים במחשב (Windows / Python)
 
 הכלי `tools\dm32-t3-profile.py` עובד **במחשב בלבד**. הוא לא פותח יציאה טורית ולא כותב למכשיר.
