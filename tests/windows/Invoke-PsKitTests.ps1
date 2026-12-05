@@ -26,6 +26,8 @@ function T([bool]$ok, [string]$what) {
 	if ($ok) { Write-Host "[PASS] $what" } else { Write-Host "[FAIL] $what" -ForegroundColor Red; $script:fails++ }
 }
 function Run-Script([string]$file, [string[]]$arguments) {
+	# a refusal may come on the child's stderr (a parameter that fails validation): collect it, judge the exit code
+	$ErrorActionPreference = 'Continue'
 	$out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file @arguments 2>&1 | ForEach-Object { "$_" }
 	return [pscustomobject]@{ Code = $LASTEXITCODE; Out = $out; Text = ($out -join "`n") }
 }
@@ -256,7 +258,7 @@ T ($r.Code -eq 0 -and (Test-Path (Join-Path $runs 'lab-report.csv'))) "lab: repo
 $r = Run-Script $lab @('-Action', 'collect', '-Label', 'x', '-Root', $tmp)
 T ($r.Code -eq 2) "lab: collect without -Port refused (exit $($r.Code))"
 $r = Run-Script $lab @('-Action', 'collect', '-Port', 'COM9;x', '-Label', 'x', '-Root', $tmp)
-T ($r.Code -ne 0) "lab: a malformed -Port refused (exit $($r.Code))"
+T ($r.Code -ne 0 -and $r.Text -match "Port") "lab: a malformed -Port refused (exit $($r.Code))"
 $ap = Join-Path $tmp 'approval.json'
 '{}' | Set-Content -Encoding ascii $ap
 $r = Run-Script $lab @('-Action', 'bench-plan', '-Case', 'P1', '-Approval', $ap, '-Root', $tmp)
