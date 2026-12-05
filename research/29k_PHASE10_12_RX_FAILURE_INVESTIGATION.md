@@ -386,7 +386,21 @@ in 503) and this phase's corpus and FEC conformance (no software layer fails sta
 
 ## 9. Regression
 
-Run in progress at this commit (`build/p1012b-reg-*.log`); the results follow in the next commit.
+Run on overlay 9f02e67b (Patch 0013), logs `build/p1012b-reg-*.log`. Every target exited 0.
+
+| Target | Result |
+|---|---|
+| fw-variants A/B/C (`--repro`) | exit 0; `.bin` and stripped ELF identical across the two builds of each profile |
+| make check | repo: ok |
+| test (upstream host suite) | passed |
+| test-tier2 | 24 tests, 0 failed |
+| test-rxonly | upstream suite on the overlay: PASSED |
+| test-rxpath | 32 scenarios, 0 failed; 34 checks, 0 failures |
+| test-simcore | every scenario PASS (late entry: recall 1.000, 0 false) |
+| test-sysmgr | all passed |
+| test-tools | OK (1 skipped: needs a Windows host) |
+| sim | all scenarios passed |
+| overlay host suite | passed |
 
 ## 10. Diagnostic schema
 
