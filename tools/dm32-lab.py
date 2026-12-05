@@ -283,10 +283,10 @@ def cmd_verify(a):
 
 # ---- collect (read-only) ----
 
-SECTIONS = ("core", "t3", "t3_mgr", "t3_rx_diag", "dmr_rx", "tasks", "dmr_call")
+SECTIONS = ("core", "t3", "t3_mgr", "t3_rx_diag", "dmr_rx", "freq_diag", "tasks", "dmr_call")
 # How a section's keys are recognized in a full walk (an image or a debug tool without the section's name)
 SECTION_KEYS = {"core": "state", "t3": "t3.", "t3_mgr": "t3m.", "t3_rx_diag": "t3rx.", "dmr_rx": "dmrrx.",
-                "tasks": "tasks.", "dmr_call": "call."}
+                "freq_diag": "freqdiag.", "tasks": "tasks.", "dmr_call": "call."}
 # What the image says about its own diagnostics (research/29i 5): view version, the overlay's t3m.diag (5 from
 # patch 0011; absent before), the receive-only build flag, whether the modem counters are built in
 DIAG_KEYS = ("view", "t3m.diag", "lab_no_rf", "can_tx", "t3rx.built", "dmrrx.built", "dmrrx.have")
@@ -300,6 +300,8 @@ ALLOW = [re.compile(p) for p in (
     r"^t3m\.[a-z_]+$",
     r"^t3rx\.(?!last_res$)[a-z0-9_]+$",
     r"^dmrrx\.[a-z0-9_]+$",
+    # freq_diag (patch 0012, research/29j): raw register words, counts and verdicts; no key is a frequency
+    r"^freqdiag\.[a-z_]+$",
     r"^tasks\.[A-Za-z0-9_.]+$",
     r"^call\.[a-z_]*overflows$",
     r"^truncated$",
@@ -312,6 +314,7 @@ MONOTONIC = re.compile(
     r"chip_ok_crc_bad|chip_bad_crc_ok|res_[a-z_]+|rep_bad|rssi_n)|"
     r"dmrrx\.(ticks|bursts|acquired|lost|stale|restarts|late_entry|abnormal|voice|lc_header|terminator|csbk|data|"
     r"idle|unusable|crc_bad|err_[a-z0-9]+|overflow)|"
+    r"freqdiag\.(samples|invalid_samples|rate_limited)|"
     r"t3m\.(listens|busy|loaded|unusable|no_id|starts|started|refused|stops|hunts|sent|scan_ended|reloads))$")
 DMRRX_ERRS = ("err_crc8", "err_golay", "err_qr", "err_cs", "err_crc16", "err_rs", "err_block")
 

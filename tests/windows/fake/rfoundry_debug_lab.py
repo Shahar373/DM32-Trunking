@@ -6,7 +6,7 @@
 the full walk "view --json" with invented counters, scaled by DM32_FAKE_LAB_N, and on purpose also serves keys the
 collector must drop (an invented system code, own ID, call target, frequency, the last CSBK hex and a residual
 value). DM32_FAKE_LAB_TX=1 adds a transmit indicator. DM32_FAKE_LAB_FW: "p103" an image with neither t3_mgr,
-t3_rx_diag nor dmr_rx (the installed Phase 10.3), "p1010" one without dmr_rx and t3m.diag, "noguard" a lab_no_rf=0
+t3_rx_diag nor dmr_rx (the installed Phase 10.3), "p1010" one without dmr_rx and t3m.diag, "p1011" profile C (t3m.diag=6 and freq_diag), "noguard" a lab_no_rf=0
 image. DM32_FAKE_LAB_TOOL=upstream: a debug tool that names none of the overlay's sections (argparse's refusal);
 the walk still works. DM32_FAKE_LAB_RESET=1 serves the modem counters cleared. Each call's arguments go to
 DM32_FAKE_LAB_LOG when set. No serial port is opened."""
@@ -46,6 +46,16 @@ def firmware(n, tx):
     if fw == "p103":
         data.pop("t3_mgr")
         data.pop("t3_rx_diag")
+    if fw == "p1011":
+        data["t3_mgr"]["t3m.diag"] = "6"
+        data["freq_diag"] = {"freqdiag.built": "1", "freqdiag.ver": "1", "freqdiag.have": "1", "freqdiag.state": "rx",
+                             "freqdiag.raw_flags": "15", "freqdiag.phase_raw": "0x04c000df",
+                             "freqdiag.phase_reread_raw": "0x04c000df", "freqdiag.phase_max": "1216",
+                             "freqdiag.phase_min": "223", "freqdiag.phase_center": "720", "freqdiag.phase_clip": "max",
+                             "freqdiag.valid": "0", "freqdiag.reason": "clipped", "freqdiag.afc_reg": "0x4682",
+                             "freqdiag.afc_status_raw": "0x0202", "freqdiag.samples": str(4 * n),
+                             "freqdiag.invalid_samples": str(4 * n), "freqdiag.rate_limited": "0",
+                             "freqdiag.user_trim_ppb": "0"}
     if fw == "noguard":
         data["core"]["lab_no_rf"] = "0"
     if os.environ.get("DM32_FAKE_LAB_RESET") == "1" and "dmr_rx" in data:
@@ -68,7 +78,7 @@ def main(argv):
     if len(argv) != 6 or argv[0] != "--port" or argv[2:4] != ["view", "--section"] or argv[5] != "--json":
         print("rfoundry_debug (lab test shim): only --port COMx view [--section S] --json", file=sys.stderr)
         return 2
-    if os.environ.get("DM32_FAKE_LAB_TOOL") == "upstream" and argv[4] in ("t3_mgr", "t3_rx_diag", "dmr_rx"):
+    if os.environ.get("DM32_FAKE_LAB_TOOL") == "upstream" and argv[4] in ("t3_mgr", "t3_rx_diag", "dmr_rx", "freq_diag"):
         print("rfoundry_debug.py view: error: argument --section: invalid choice: '%s'" % argv[4], file=sys.stderr)
         return 2
     if argv[4] not in data:

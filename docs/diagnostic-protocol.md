@@ -5,7 +5,7 @@
 
 What a DM32-Trunking image reports over upstream's debug link, how a tool finds out which keys an image has, and
 what each counter means. The authoritative key list is the overlay's `docs/spec/debuglink.md` (sections 0, 40, 41,
-42); this page adds versioning, reset epochs and interpretation for lab work (research/29i).
+42, 43); this page adds versioning, reset epochs and interpretation for lab work (research/29i, 29j).
 
 Everything here is **read-only**: `view` only. The lab tools (`tools/dm32-lab.py`, `hardware/lab-kit`) refuse any
 other debug-link command, and `tools/check-repo.sh` checks that they call the debug tool in one place.
@@ -19,25 +19,30 @@ other debug-link command, and `tools/check-repo.sh` checks that they call the de
 | 40 | `t3_mgr` | `CONFIG_T3_MGR` | `t3m.built=0` | System Manager Listen: starts, stops, why, `t3m.diag` |
 | 41 | `t3_rx_diag` | `CONFIG_T3_MGR` | `t3rx.built=0` | control bursts given to the engine, CRC re-checked in the core |
 | 42 | `dmr_rx` | `CONFIG_DMR_RX_STATS` (profile B) | `dmrrx.built=0` | the modem driver's own receive counters |
-| 43 | `dmrip` | `CONFIG_DEBUGLINK_DMRIP` (off) | — | not in either profile |
+| 43 | `freq_diag` | `CONFIG_FREQ_DIAG` (profile C) | `freqdiag.built=0` | read-only AF phase range (HR_C7000 PHASE_OUT), FD6818 status and AFC words, a validity verdict; counts only, no Hz (research/29j) |
+| 44 | `dmrip` | `CONFIG_DEBUGLINK_DMRIP` (off) | — | in no profile (43 before patch 0012) |
 
 ## 2. Versions
 
 | Key | Where | Meaning |
 |---|---|---|
 | `view` | `core` | upstream's view layout version (6). Not changed by the overlay. |
-| `t3m.diag` | `t3_mgr` | the overlay's diagnostic key version. **5** = this phase: `lab_no_rf` in `core`, section 42 exists (it may still say `built=0`). |
+| `t3m.diag` | `t3_mgr` | the overlay's diagnostic key version. **5** (patch 0011): `lab_no_rf` in `core`, section 42 exists (it may still say `built=0`). **6** (patch 0012): section 43 `freq_diag` exists (it may say `built=0`). |
+| `freqdiag.built`, `freqdiag.have` | `freq_diag` | built with `CONFIG_FREQ_DIAG=y`; the board gives a sample (DM32: yes). |
 | `dmrrx.built` | `dmr_rx` | 1 only in a build with `CONFIG_DMR_RX_STATS=y`. |
 | `dmrrx.have` | `dmr_rx` | 1 when the board's modem driver keeps the counters (HR_C7000: yes). |
 
 Images in the field and what they answer:
 
-| Image | `t3m.diag` | Section 40 | Section 41 | Section 42 | `lab_no_rf` |
-|---|---|---|---|---|---|
-| Phase 10.3 (installed, `31278dd3`) | absent | absent | absent | absent | absent |
-| patch 0010 (`3d5acbda`) | absent | yes | yes | absent | absent |
-| Phase 10.9 profile A (`b8e4341c`) | 5 | yes | yes | `built=0` | 1 |
-| Phase 10.9 profile B (`b8e4341c`) | 5 | yes | yes | yes | 1 |
+| Image | `t3m.diag` | Section 40 | Section 41 | Section 42 | Section 43 | `lab_no_rf` |
+|---|---|---|---|---|---|---|
+| Phase 10.3 (installed, `31278dd3`) | absent | absent | absent | absent | absent | absent |
+| patch 0010 (`3d5acbda`) | absent | yes | yes | absent | absent | absent |
+| Phase 10.9 profile A (`b8e4341c`) | 5 | yes | yes | `built=0` | absent (43 = `dmrip`, not built) | 1 |
+| Phase 10.9 profile B (`b8e4341c`) | 5 | yes | yes | yes | absent | 1 |
+| Phase 10.11 profile A (`2278f977`) | 6 | yes | yes | `built=0` | `built=0` | 1 |
+| Phase 10.11 profile B (`2278f977`) | 6 | yes | yes | yes | `built=0` | 1 |
+| Phase 10.11 profile C `rx-only-freqdiag` (`2278f977`) | 6 | yes | yes | yes | yes | 1 |
 
 A tool must not infer "the receiver saw nothing" from a missing section. `dm32-lab.py collect` records each
 section's availability as `section` (read by name), `walk` (taken from one full `view --json` walk because the
@@ -62,13 +67,26 @@ Measured on hardware so far (research/29h, 29i): with the generator on, `rssi_db
 −101 dBm; HUNT entered; zero DMR bursts, zero timing ticks, zero CSBK. Everything else in this table is from the
 source and host tests, not from the radio.
 
+`freq_diag` (profile C, research/29j) is read differently from the counters:
+
+| Key | Means | Does not mean |
+|---|---|---|
+| `freqdiag.phase_center` | the midpoint of the modem's AF phase range, in counts | a frequency offset in Hz: the scale is not calibrated on the DM32 |
+| `freqdiag.phase_clip` | which extreme sits at the inferred limit; `max` makes the center a lower bound | that the limit rule is verified on this radio |
+| `freqdiag.valid`, `reason` | the sample passed every rule (state, race, settling, ordering, PLL, clipping, flat range, age) | that the receiver is on frequency |
+| `freqdiag.afc_reg` | the RF chip's register 0x73, raw | that it controls or reports an AFC |
+| `freqdiag.samples` | samples taken (monotonic until boot) | DMR traffic |
+
+Sampling happens only when the section is viewed, at most every 250 ms, and only in digital receive. Nothing is
+written.
+
 ## 4. Reset epochs
 
 | Counters | Cleared by |
 |---|---|
 | `dmrrx.*` | boot, the driver's RESET_COUNTERS (each DMR start) |
 | `t3.*`, `t3rx.*` | each engine start (Listen) |
-| `t3m.*` | boot only |
+| `t3m.*`, `freqdiag.samples invalid_samples rate_limited` | boot only |
 | `core.*` | live values, not counters |
 
 `dm32-lab.py evaluate` compares two snapshots by difference. If any counter went down, or `t3m.starts` changed,

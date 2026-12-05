@@ -1,12 +1,13 @@
 #!/bin/sh
 # Builds this project's DM-32UV firmware variants side by side, with the same report for each. Build check only:
 # nothing here talks to a radio, and no image is ever flashed.
-#   tools/fw-variants.sh [--out DIR] [--repro] [VARIANT...]      default: full minimal rx-only-lab rx-only-sysmgr rx-only-diag
+#   tools/fw-variants.sh [--out DIR] [--repro] [VARIANT...]      default: full minimal rx-only-lab rx-only-sysmgr rx-only-diag rx-only-freqdiag
 #     full          upstream's default dm32 image, unmodified tree
 #     minimal       unmodified tree, firmware/configs/dmr-minimal.cfg on the make command line
 #     rx-only-lab   firmware/patches/rx-only applied to a copy of the tree (tools/overlay.sh), rx-only-lab.cfg
 #     rx-only-sysmgr  firmware/patches/rx-only-sysmgr (the same no-RF patch, then the System Manager), rx-only-sysmgr.cfg
 #     rx-only-diag  the same tree, rx-only-diag.cfg: profile B, the modem's receive counters (research/29i)
+#     rx-only-freqdiag  the same tree, rx-only-freqdiag.cfg: profile C, B + the read-only frequency diagnostics (research/29j)
 #   --repro         build every variant a second time from a fresh copy at another path and compare SHA-256
 # Per variant in DIR/<variant>/: config, build log, warnings, memory regions, sections, largest symbols, stack check,
 # SHA-256, and for rx-only-lab the no-RF checks on the linked image (tools/check-no-rf.sh).
@@ -21,11 +22,11 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	--out) OUT=$2; shift 2 ;;
 	--repro) REPRO=1; shift ;;
-	full|minimal|rx-only-lab|rx-only-sysmgr|rx-only-diag) VARIANTS="$VARIANTS $1"; shift ;;
-	*) echo "usage: $0 [--out DIR] [--repro] [full|minimal|rx-only-lab|rx-only-sysmgr|rx-only-diag ...]" >&2; exit 2 ;;
+	full|minimal|rx-only-lab|rx-only-sysmgr|rx-only-diag|rx-only-freqdiag) VARIANTS="$VARIANTS $1"; shift ;;
+	*) echo "usage: $0 [--out DIR] [--repro] [full|minimal|rx-only-lab|rx-only-sysmgr|rx-only-diag|rx-only-freqdiag ...]" >&2; exit 2 ;;
 	esac
 done
-VARIANTS=${VARIANTS:-full minimal rx-only-lab rx-only-sysmgr rx-only-diag}
+VARIANTS=${VARIANTS:-full minimal rx-only-lab rx-only-sysmgr rx-only-diag rx-only-freqdiag}
 SRC="BUILD_SOURCE=fork BUILD_SOURCE_REPO=Shahar373/DM32-Trunking"
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)}
 command -v csky-elf-gcc > /dev/null || { echo "fw-variants: csky-elf-gcc not on PATH (tools/fetch-csky-toolchain.sh)" >&2; exit 3; }
@@ -49,7 +50,7 @@ tree_for() {	# tree_for VARIANT COPY: the source tree to build in; COPY=1 makes 
 	rx-only-lab)
 		if [ "$2" = 1 ]; then "$ROOT/tools/overlay.sh" rx-only "$TMP/rx-only"
 		else "$ROOT/tools/overlay.sh" rx-only; fi ;;
-	rx-only-sysmgr|rx-only-diag)
+	rx-only-sysmgr|rx-only-diag|rx-only-freqdiag)
 		if [ "$2" = 1 ]; then "$ROOT/tools/overlay.sh" rx-only-sysmgr "$TMP/rx-only-sysmgr"
 		else "$ROOT/tools/overlay.sh" rx-only-sysmgr; fi ;;
 	*)
@@ -73,6 +74,7 @@ args_for() {
 	rx-only-lab) cfg_args "$ROOT/firmware/configs/rx-only-lab.cfg" ;;
 	rx-only-sysmgr) cfg_args "$ROOT/firmware/configs/rx-only-sysmgr.cfg" ;;
 	rx-only-diag) cfg_args "$ROOT/firmware/configs/rx-only-diag.cfg" ;;
+	rx-only-freqdiag) cfg_args "$ROOT/firmware/configs/rx-only-freqdiag.cfg" ;;
 	esac
 }
 
@@ -101,7 +103,7 @@ build() {	# build VARIANT NAME TREE: the build directory is named after VARIANT,
 	csky-elf-strip -g -o "$d/stripped.elf" "$img.elf"
 	(cd "$d" && sha256sum rfoundry_dm32.bin rfoundry_dm32.elf rfoundry_dm32.map stripped.elf > sha256.txt)
 	rm -f "$d/stripped.elf"
-	if [ "$v" = rx-only-lab ] || [ "$v" = rx-only-sysmgr ] || [ "$v" = rx-only-diag ]; then
+	if [ "$v" = rx-only-lab ] || [ "$v" = rx-only-sysmgr ] || [ "$v" = rx-only-diag ] || [ "$v" = rx-only-freqdiag ]; then
 		"$ROOT/tools/check-no-rf.sh" "$img.elf" > "$d/no-rf-check.txt" 2>&1 || { cat "$d/no-rf-check.txt" >&2; return 1; }
 	fi
 	rm -rf "${tree:?}/$bdir"

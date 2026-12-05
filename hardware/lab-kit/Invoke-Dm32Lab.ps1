@@ -91,7 +91,7 @@ switch ($Action) {
 		if ($Count -lt 1 -or $EverySeconds -lt 0) { Fail-Usage '-Count is at least 1, -EverySeconds at least 0' }
 		# the same guard as every kit command, on the only commands the collector runs (once per section, and the
 		# full walk for a section the debug tool cannot name)
-		foreach ($s in @('core', 't3', 't3_mgr', 't3_rx_diag', 'dmr_rx', 'tasks', 'dmr_call')) {
+		foreach ($s in @('core', 't3', 't3_mgr', 't3_rx_diag', 'dmr_rx', 'freq_diag', 'tasks', 'dmr_call')) {
 			Assert-Dm32ReadOnly @($p.DebugTool, '--port', $Port, 'view', '--section', $s, '--json')
 		}
 		Assert-Dm32ReadOnly @($p.DebugTool, '--port', $Port, 'view', '--json')

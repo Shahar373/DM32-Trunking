@@ -1,0 +1,92 @@
+{
+ "datasets": {
+  "ac_coupling": {
+   "rows": 396
+  },
+  "cfo_dc": {
+   "center_cfo_242hz_vs_dc_150": [
+    88,
+    88
+   ],
+   "rows": 183
+  },
+  "cfo_gain": {
+   "amplitude_at_3900_gain_0x26": 498,
+   "center_at_3900_gain_0x26": 718,
+   "ok_range_hz_gain_0x26": [
+    0,
+    300
+   ],
+   "ok_range_hz_gain_0x4C": [
+    0,
+    300
+   ],
+   "rows": 183,
+   "verdict_at_3911_gain_0x26": "clipped"
+  },
+  "cw_vs_4fsk": {
+   "ok_range_hz_4fsk": [
+    0,
+    300
+   ],
+   "ok_range_hz_cw": [
+    -3150,
+    3150
+   ],
+   "rows": 122
+  },
+  "deviation": {
+   "rows": 9
+  },
+  "scale_k": {
+   "rows": 122
+  },
+  "snr": {
+   "center_mean_data_only_minus_true": 6.95,
+   "center_std_at_10db": 78.96,
+   "center_std_at_30db": 48.9,
+   "center_std_data_only": 50.1,
+   "rows": 360
+  }
+ },
+ "identify": {
+  "conclusion": "one (center, amplitude) reading has rank 2 against 5 unknowns: a carrier offset and a DC bias move the center the same way, and k, the AF gain and the deviation scale the amplitude together. A center alone cannot give Hz.",
+  "jacobian": [
+   [
+    0.36,
+    1.0,
+    1.75,
+    -60.0,
+    133.33333
+   ],
+   [
+    0.0,
+    0.0,
+    29.5,
+    1120.0,
+    3116.66667
+   ]
+  ],
+  "observations": [
+   "center",
+   "amplitude"
+  ],
+  "parameters": [
+   "cfo_hz",
+   "dc_counts",
+   "af_gain",
+   "dev_scale",
+   "k"
+  ],
+  "rank": 2,
+  "singular_values": [
+   3313.60201,
+   101.51366
+  ],
+  "source": "synthetic",
+  "unknowns": 5
+ },
+ "k_counts_per_hz": 0.36,
+ "note": "SIMULATED: k is illustrative (other boards), not a DM32 calibration",
+ "source": "synthetic"
+}

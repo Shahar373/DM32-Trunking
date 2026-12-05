@@ -112,7 +112,7 @@ class Lab(unittest.TestCase):
         self.assertEqual(keys["t3.last_tx_zero"], "1")
         self.assertIn("t3rx.crc_ok", keys)
         self.assertGreaterEqual(doc["dropped_keys"], 7)
-        self.assertEqual(doc["missing_sections"], ["dmr_call"])
+        self.assertEqual(doc["missing_sections"], ["freq_diag", "dmr_call"])
         text = json.dumps(doc)
         for secret in ("8c05", "9990001", "451000000", "0x1234"):
             self.assertNotIn(secret, text)
@@ -210,10 +210,24 @@ class Lab(unittest.TestCase):
         # The installed Phase 10.3 image: no t3_mgr, t3_rx_diag or dmr_rx, said so, nothing invented
         os.environ["DM32_FAKE_LAB_FW"] = "p103"
         doc = self.collect("old", 1)
-        self.assertEqual(sorted(doc["missing_sections"]), ["dmr_call", "dmr_rx", "t3_mgr", "t3_rx_diag"])
+        self.assertEqual(sorted(doc["missing_sections"]), ["dmr_call", "dmr_rx", "freq_diag", "t3_mgr", "t3_rx_diag"])
         self.assertIsNone(doc["diag"]["t3m.diag"])
         self.assertIsNone(doc["diag"]["lab_no_rf"])
         self.assertFalse(any(k.startswith(("t3rx.", "t3m.", "dmrrx.")) for k in doc["samples"][-1]["keys"]))
+
+    def test_frequency_diagnostics_are_kept(self):
+        # Profile C (patch 0012, research/29j): the freq_diag section's raw words, counts and verdict are kept
+        os.environ["DM32_FAKE_LAB_FW"] = "p1011"
+        doc = self.collect("fd", 2)
+        self.assertEqual(doc["diag"]["t3m.diag"], "6")
+        self.assertEqual(doc["availability"]["freq_diag"], "section")
+        keys = doc["samples"][-1]["keys"]
+        for k in ("freqdiag.phase_raw", "freqdiag.phase_reread_raw", "freqdiag.phase_center", "freqdiag.reason",
+                  "freqdiag.afc_reg", "freqdiag.afc_status_raw", "freqdiag.user_trim_ppb"):
+            self.assertIn(k, keys)
+        self.assertEqual(keys["freqdiag.phase_clip"], "max")
+        self.assertTrue(lab.MONOTONIC.match("freqdiag.samples"))
+        self.assertFalse(any("hz" in k for k in keys if k.startswith("freqdiag.")))
 
     def test_upstream_debug_tool_falls_back_to_the_walk(self):
         # A debug tool without the overlay's section names (the pinned upstream one): the keys come from one full

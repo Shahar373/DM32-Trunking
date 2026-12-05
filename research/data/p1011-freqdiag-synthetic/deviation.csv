@@ -1,0 +1,10 @@
+source,cfo_hz,dc_counts,af_gain,dev_scale,snr_db,hp_hz,after_tune_ms,window_ms,k,saturate,phase_max,phase_min,phase_center,phase_amplitude,phase_limit,phase_clip,verdict
+synthetic,500,0.0,38,0.8,30.0,0.0,1000.0,30.0,0.36,False,1043,-769,137,906,0,none,ok
+synthetic,500,0.0,38,0.8500000000000001,30.0,0.0,1000.0,30.0,0.36,False,1095,-828,134,961,0,none,ok
+synthetic,500,0.0,38,0.9,30.0,0.0,1000.0,30.0,0.36,False,1147,-887,130,1017,0,none,ok
+synthetic,500,0.0,38,0.9500000000000001,30.0,0.0,1000.0,30.0,0.36,False,1199,-946,127,1072,0,none,ok
+synthetic,500,0.0,38,1.0,30.0,0.0,1000.0,30.0,0.36,False,1250,-1005,123,1127,0,none,ok
+synthetic,500,0.0,38,1.05,30.0,0.0,1000.0,30.0,0.36,False,1302,-1064,119,1183,0,none,ok
+synthetic,500,0.0,38,1.1,30.0,0.0,1000.0,30.0,0.36,False,1354,-1123,116,1238,0,none,ok
+synthetic,500,0.0,38,1.1500000000000001,30.0,0.0,1000.0,30.0,0.36,False,1408,-1183,113,1295,0,none,ok
+synthetic,500,0.0,38,1.2000000000000002,30.0,0.0,1000.0,30.0,0.36,False,1461,-1242,110,1351,0,none,ok
