@@ -419,6 +419,11 @@ systematic, not random.
 No root cause is claimed. H1 and H2a are excluded by measurement. H2b, H3 and H4 remain. Only a controlled signal
 separates them: the bench of §18.
 
+**Superseded in part by [29h](29h_PHASE10_8_HRC7000_DEEP_INVESTIGATION.md) §14 (Phase 10.8).** H2a is reopened: the
+-41 dBm is uncalibrated and failed soft combining does not prove a strong, clean signal. H2c (receive center error with
+no offset compensation in AF mode), H2d (AF level or clipping) and H2e (DC filtering of a CSBK's DC content) are new.
+H4 is no longer the most consistent: a standard sender through a center-shifted slicer gives the same counters.
+
 ## 16. Historical SDRTrunk evidence (aggregate, owner's report)
 
 ### 16.1 The numbers

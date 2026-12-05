@@ -39,7 +39,7 @@ jobs:
       - shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\Invoke-PsKitTests.ps1
       - shell: powershell
-        run: py -3 -m unittest -v tests.tools.test_codec_runtime tests.tools.test_rf_verdict tests.tools.test_ps_kit tests.tools.test_t3_profile tests.tools.test_t3_export
+        run: py -3 -m unittest -v tests.tools.test_codec_runtime tests.tools.test_rf_verdict tests.tools.test_ps_kit tests.tools.test_t3_profile tests.tools.test_t3_export tests.tools.test_tscc_synth tests.tools.test_4fsk_analyze tests.tools.test_dm32_lab
       # The Phase 10 update kit end to end against upstream's emulated radio (FakeRadio), synthetic files only: the
       # update, its interruption, the 110-sector limit, the approval helper, the profile check, the rollback
       - shell: powershell

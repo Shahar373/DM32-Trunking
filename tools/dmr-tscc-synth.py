@@ -9,6 +9,8 @@ decoders, so a disagreement shows which side is wrong. The system, IDs and frequ
 
   dmr-tscc-synth.py bursts [--frames N] [--cc 1] [--model large --net 3 --site 1] [--fault F]   JSON lines, one per slot
   dmr-tscc-synth.py iq OUT.cs16 [--rate 960000] [--seconds 2.4] [...]                          4FSK baseband, a loop
+      [--format cs16|cf32] [--offset-hz F] [--dev-scale K] [--ppm P] [--cn-db C] [--invert]   controlled impairments
+  dmr-tscc-synth.py tap OUT.s16 [--rate 8000] [--dc-hz F] [--hpf-hz F] [--clip-hz F] [...]     a discriminator output
   dmr-tscc-synth.py corpus                                                                     named single bursts
   dmr-tscc-synth.py check                                                                      self-check, demodulates
   dmr-tscc-synth.py plan                                                                       the bench's frequencies
@@ -213,7 +215,7 @@ def burst(cc, dt, payload12, rbits=0):
     return info[:98] + st[:10] + SYNC_BS_DATA + st[10:] + info[98:]
 
 
-def tscc_slots(frames, cc, sysc, fault="none", seed=1):
+def tscc_slots(frames, cc, sysc, fault="none", seed=1, ms_addr=0):
     """2 x frames slots of a continuous BS outbound: CACH + a C_ALOHA burst on both timeslots, the CACH carrying a
     Null short LC (SLCO 0) in four parts. Yields dicts with the bits and what they hold."""
     rng = random.Random(seed)
@@ -223,7 +225,7 @@ def tscc_slots(frames, cc, sysc, fault="none", seed=1):
         tc = n & 1
         part = n % 4
         c = cach(0, tc, lcss_seq[part], slc[part])
-        body = c_aloha(sysc, ms_addr=0)
+        body = c_aloha(sysc, ms_addr=ms_addr)
         pdu = csbk_with_crc(body, fault, rng)
         yield {"slot": n, "tc": tc, "cach": c, "pdu": pdu, "burst": burst(cc, DT_CSBK, pdu)}
 
@@ -334,9 +336,10 @@ def _cyclic_filter(x, taps):
         return out
 
 
-def modulate(sym, rate):
+def modulate(sym, rate, dev_scale=1.0, offset_hz=0.0, ppm=0.0):
     """Complex baseband, a cyclic loop: the symbols wrap so the file repeats without a seam. Returns the IQ samples
-    and the instantaneous frequency in Hz."""
+    and the instantaneous frequency in Hz. The lab's controlled impairments: dev_scale (the deviation against the
+    standard's), offset_hz (a carrier offset), ppm (the symbol clock against the sample clock)."""
     sps = rate // SYMBOL_RATE
     if sps * SYMBOL_RATE != rate:
         raise ValueError("rate must be a multiple of 4800")
@@ -344,7 +347,13 @@ def modulate(sym, rate):
     up = [0.0] * (len(sym) * sps)
     for i, s in enumerate(sym):
         up[i * sps] = float(s)
-    freq = [v * DEV_PER_LEVEL for v in _cyclic_filter(up, taps)]   # taps sum to sps: a constant run of s gives s
+    freq = [v * DEV_PER_LEVEL * dev_scale + offset_hz for v in _cyclic_filter(up, taps)]
+    if ppm:                                     # the symbols run (1 + ppm) fast: resample the loop, linearly
+        n = len(freq)
+        m = int(round(n / (1 + ppm * 1e-6)))
+        k = n / m
+        freq = [freq[int(j * k) % n] * (1 - (j * k - int(j * k))) + freq[(int(j * k) + 1) % n] * (j * k - int(j * k))
+                for j in range(m)]
     # The loop's total phase must be a whole number of turns, or the seam is a phase jump that breaks a symbol each
     # time the generator wraps: a constant offset well under 1 Hz (rate / 2n at most) closes it.
     turns = sum(freq) / rate
@@ -382,36 +391,109 @@ def fm_discriminate(iq, rate):
     return out
 
 
+def add_noise(iq, rate, cn_db, seed=3):
+    """Complex white noise for a carrier-to-noise ratio cn_db in 12.5 kHz (the signal has unit amplitude)."""
+    rng = random.Random(seed)
+    sigma = math.sqrt(10 ** (-cn_db / 10.0) * rate / 12500.0 / 2)
+    return [(i + rng.gauss(0, sigma), q + rng.gauss(0, sigma)) for i, q in iq]
+
+
+def af_tap(freq, rate, out_rate=8000, hpf_hz=0.0, dc_hz=0.0, clip_hz=0.0):
+    """What a receiver's discriminator path hands on: the frequency in Hz, band-limited and resampled to out_rate
+    (a windowed sinc), with an optional DC offset (a carrier or AF-bias error), a first-order high-pass (AC
+    coupling) and a symmetric clip (an AF stage or ADC at its limit)."""
+    ratio = out_rate / rate
+    cut = min(1.0, ratio) * 0.9
+    half = int(math.ceil(8 / cut))
+    n = len(freq)
+    m = int(round(n * ratio))
+    out = []
+    for j in range(m):
+        t = j / ratio
+        c = int(math.floor(t))
+        acc = wsum = 0.0
+        for i in range(c - half + 1, c + half + 1):
+            u = (t - i) * cut
+            sv = 1.0 if abs(u) < 1e-12 else math.sin(math.pi * u) / (math.pi * u)
+            w = sv * (0.5 + 0.5 * math.cos(math.pi * (t - i) / half))
+            acc += freq[i % n] * w
+            wsum += w
+        out.append(acc / wsum + dc_hz)
+    if hpf_hz > 0:
+        a = 1.0 / (1.0 + 2 * math.pi * hpf_hz / out_rate)
+        y, prev_x, prev_y = [], out[0], 0.0
+        for _ in range(2):                        # twice round the loop: the filter settles, the file is seamless
+            y = []
+            for x in out:
+                prev_y = a * (prev_y + x - prev_x)
+                prev_x = x
+                y.append(prev_y)
+        out = y
+    if clip_hz > 0:
+        out = [max(-clip_hz, min(clip_hz, v)) for v in out]
+    return out
+
+
 # ---- Commands ----
 
 
-def stream_bits(frames, cc, sysc, fault):
+def stream_bits(frames, cc, sysc, fault, ms_addr=0):
     out = []
-    for s in tscc_slots(frames, cc, sysc, fault):
+    for s in tscc_slots(frames, cc, sysc, fault, ms_addr=ms_addr):
         out += s["cach"] + s["burst"]
     return out
 
 
 def cmd_bursts(a):
     sysc = syscode(a.model, a.net, a.site, a.par)
-    for s in tscc_slots(a.frames, a.cc, sysc, a.fault):
+    for s in tscc_slots(a.frames, a.cc, sysc, a.fault, ms_addr=a.ms_addr):
         print(json.dumps({"slot": s["slot"], "tc": s["tc"], "cc": a.cc, "dt": DT_CSBK,
                           "cach": "%06x" % int_from_bits(s["cach"]), "pdu": s["pdu"].hex(),
                           "burst": bytes_from_bits(s["burst"]).hex(), "syscode": sysc}))
     return 0
 
 
+def _frames(seconds):
+    frames = max(2, int(round(seconds / 0.060)))
+    return frames + frames % 2                   # an even count: the short LC's four parts end on a whole loop
+
+
 def cmd_iq(a):
     sysc = syscode(a.model, a.net, a.site, a.par)
-    frames = max(2, int(round(a.seconds / 0.060)))
-    frames += frames % 2                         # an even count: the short LC's four parts end on a whole loop
-    iq, _ = modulate(symbols(stream_bits(frames, a.cc, sysc, a.fault)), a.rate)
-    scale = 10 ** (a.level_db / 20.0) * 2047     # Pluto's 12-bit DAC range in a 16-bit word
+    frames = _frames(a.seconds)
+    iq, _ = modulate(symbols(stream_bits(frames, a.cc, sysc, a.fault, a.ms_addr)), a.rate, a.dev_scale, a.offset_hz,
+                     a.ppm)
+    if a.invert:
+        iq = [(i, -q) for i, q in iq]           # conjugate: every frequency negated, the symbols inverted
+    if a.cn_db is not None:
+        iq = add_noise(iq, a.rate, a.cn_db)
+    amp = 10 ** (a.level_db / 20.0)
+    full = 2047 if a.format == "cs16" else 1.0   # cs16: Pluto's 12-bit DAC range in a 16-bit word
     with open(a.out, "wb") as f:
         for i, q in iq:
-            f.write(struct.pack("<hh", int(round(i * scale)), int(round(q * scale))))
-    print(f"# {a.out}: {len(iq)} samples at {a.rate} S/s ({len(iq) / a.rate:.3f} s, {frames} frames), cs16, "
-          f"loop, syscode 0x{sysc:04x}, CC {a.cc}, fault {a.fault}, {a.level_db} dBFS")
+            i, q = max(-1.0, min(1.0, i * amp)), max(-1.0, min(1.0, q * amp))   # clipped at full scale
+            if a.format == "cs16":
+                f.write(struct.pack("<hh", int(round(i * full)), int(round(q * full))))
+            else:
+                f.write(struct.pack("<ff", i, q))
+    print(f"# {a.out}: {len(iq)} samples at {a.rate} S/s ({len(iq) / a.rate:.3f} s, {frames} frames), {a.format}, "
+          f"loop, syscode 0x{sysc:04x}, CC {a.cc}, fault {a.fault}, {a.level_db} dBFS, offset {a.offset_hz} Hz, "
+          f"deviation x{a.dev_scale}, clock {a.ppm} ppm, C/N {a.cn_db}, inverted {a.invert}")
+    return 0
+
+
+def cmd_tap(a):
+    """A discriminator output as a receiver's audio path would give it: 16-bit real samples, a.hz_full_scale Hz at
+    full scale, for the analyzer and for comparison with the radio's own 8 kHz receive tap."""
+    sysc = syscode(a.model, a.net, a.site, a.par)
+    frames = _frames(a.seconds)
+    _, freq = modulate(symbols(stream_bits(frames, a.cc, sysc, a.fault, a.ms_addr)), 48000, a.dev_scale, 0.0, a.ppm)
+    v = af_tap(freq, 48000, a.rate, a.hpf_hz, a.dc_hz, a.clip_hz)
+    with open(a.out, "wb") as f:
+        for x in v:
+            f.write(struct.pack("<h", max(-32768, min(32767, int(round(x / a.hz_full_scale * 32767))))))
+    print(f"# {a.out}: {len(v)} samples at {a.rate} S/s, s16 real, {a.hz_full_scale} Hz full scale, "
+          f"DC {a.dc_hz} Hz, high-pass {a.hpf_hz} Hz, clip {a.clip_hz} Hz, deviation x{a.dev_scale}")
     return 0
 
 
@@ -482,6 +564,8 @@ def main(argv):
         p.add_argument("--site", type=int, default=1)
         p.add_argument("--par", type=int, default=1)
         p.add_argument("--fault", choices=("none", "no_mask", "flip", "noise"), default="none")
+        p.add_argument("--ms-addr", type=lambda v: int(v, 0), default=0,
+                       help="C_ALOHA's MS address field (invented; changes the burst's DC content)")
 
     p = sub.add_parser("bursts")
     common(p)
@@ -492,11 +576,29 @@ def main(argv):
     p.add_argument("--rate", type=int, default=960000)
     p.add_argument("--seconds", type=float, default=2.4)
     p.add_argument("--level-db", type=float, default=-6.0)
+    p.add_argument("--format", choices=("cs16", "cf32"), default="cs16")
+    p.add_argument("--offset-hz", type=float, default=0.0)
+    p.add_argument("--dev-scale", type=float, default=1.0)
+    p.add_argument("--ppm", type=float, default=0.0)
+    p.add_argument("--cn-db", type=float)
+    p.add_argument("--invert", action="store_true")
+    p = sub.add_parser("tap")
+    common(p)
+    p.add_argument("out")
+    p.add_argument("--rate", type=int, default=8000)
+    p.add_argument("--seconds", type=float, default=0.96)
+    p.add_argument("--hz-full-scale", type=float, default=4000.0)
+    p.add_argument("--dc-hz", type=float, default=0.0)
+    p.add_argument("--hpf-hz", type=float, default=0.0)
+    p.add_argument("--clip-hz", type=float, default=0.0)
+    p.add_argument("--dev-scale", type=float, default=1.0)
+    p.add_argument("--ppm", type=float, default=0.0)
     sub.add_parser("corpus")
     sub.add_parser("check")
     sub.add_parser("plan")
     a = ap.parse_args(argv)
-    return {"bursts": cmd_bursts, "iq": cmd_iq, "corpus": cmd_corpus, "check": cmd_check, "plan": cmd_plan}[a.cmd](a)
+    return {"bursts": cmd_bursts, "iq": cmd_iq, "tap": cmd_tap, "corpus": cmd_corpus, "check": cmd_check,
+            "plan": cmd_plan}[a.cmd](a)
 
 
 if __name__ == "__main__":

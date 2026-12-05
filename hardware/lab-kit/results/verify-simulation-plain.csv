@@ -1,0 +1,55 @@
+case,result,detail
+corpus:aloha_valid,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:bcast_valid,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:unknown_op_valid,PASS,expect=accept_unknown cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:vendor_fid_valid,PASS,expect=accept_vendor cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:crc_no_mask,PASS,expect=reject cc=1 dt=3 bptc_fixed=0 crc=no_mask
+corpus:crc_not_inverted,PASS,expect=reject cc=1 dt=3 bptc_fixed=0 crc=not_inverted
+corpus:crc_swapped,PASS,expect=reject cc=1 dt=3 bptc_fixed=0 crc=swapped
+corpus:crc_mbc_mask,PASS,expect=reject cc=1 dt=3 bptc_fixed=0 crc=other_mask
+corpus:payload_flip_after_crc,PASS,expect=reject cc=1 dt=3 bptc_fixed=0 crc=other
+corpus:fec_1bit,PASS,expect=accept cc=1 dt=3 bptc_fixed=1 crc=ok
+corpus:fec_2bit_two_rows,PASS,expect=accept cc=1 dt=3 bptc_fixed=2 crc=ok
+corpus:fec_3bit_spread,PASS,expect=accept cc=1 dt=3 bptc_fixed=3 crc=ok
+corpus:fec_overload,PASS,expect=reject cc=1 dt=3 bptc_fixed=52 crc=other
+corpus:rbits_set,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:cc2,PASS,expect=accept_other_cc cc=2 dt=3 bptc_fixed=0 crc=ok
+corpus:dt_data_header,PASS,expect=accept_data_header cc=1 dt=6 bptc_fixed=0 crc=ok
+corpus:all_zero_pdu,PASS,expect=reject cc=1 dt=3 bptc_fixed=0 crc=other
+corpus:slot_type_3bit,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:slot_type_overload,PASS,expect=reject_slot_type cc=None dt=None bptc_fixed=0 crc=None
+corpus:aloha_version_0,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:aloha_version_1,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:aloha_version_2,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:aloha_version_3,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:aloha_version_4,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:aloha_version_5,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:aloha_version_6,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+corpus:aloha_version_7,PASS,expect=accept cc=1 dt=3 bptc_fixed=0 crc=ok
+S1,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); polarity ok (polarity=normal); offset_hz ok (offset=-3.0); ber_max ok (ber=0.0)
+S2,PASS,bursts ok (n=30); crc_ok_max ok (crc_ok=0/30); crc_class ok (classes={'no_mask': 30}); slot_type_min ok (slot_type=30/30)
+S3,PASS,bursts ok (n=30); crc_ok_max ok (crc_ok=0/30); crc_class ok (classes={'other': 30})
+S4,PASS,bursts ok (n=30); crc_ok_max ok (crc_ok=0/30)
+S5,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); polarity ok (polarity=inverted)
+S6,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); warns ok (flags=['clock_drift'])
+S7,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30)
+S8,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); offset_hz ok (offset=597.5); warns ok (flags=['frequency_offset'])
+S9,PASS,bursts ok (n=30); crc_ok_max ok (crc_ok=1/29); slot_type_min ok (slot_type=29/30)
+S10,PASS,"bursts ok (n=30); crc_ok_max ok (crc_ok=0/30); slot_type_min ok (slot_type=30/30); warns ok (flags=['crc', 'deviation', 'eye', 'linearity', 'mer'])"
+S11,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); offset_hz ok (offset=-253.4)
+S12,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); offset_hz ok (offset=-14.3)
+S13,PASS,"bursts ok (n=30); warns ok (flags=['adc_clipping', 'eye', 'mer'])"
+S14,PASS,"bursts ok (n=22); crc_ok_max ok (crc_ok=5/17); warns ok (flags=['crc', 'deviation', 'envelope', 'eye', 'mer', 'slot_type', 'sync_spacing'])"
+S15,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30)
+P1,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); ber_max ok (ber=0.0)
+P2,PASS,bursts ok (n=30); crc_ok_max ok (crc_ok=0/30)
+P3,PASS,bursts ok (n=30)
+P4,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); ber_max ok (ber=0.0)
+P5,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); ber_max ok (ber=0.0)
+P6,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); ber_max ok (ber=0.0)
+P7,PASS,bursts ok (n=30)
+P8,PASS,bursts ok (n=30)
+P9,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); ber_max ok (ber=0.0)
+P10,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); ber_max ok (ber=0.0)
+P11,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); ber_max ok (ber=0.0)
+P12,PASS,bursts ok (n=30); crc_ok_min ok (crc_ok=30/30); ber_max ok (ber=0.0)

@@ -14,6 +14,7 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $wk = Join-Path $repo 'hardware\windows-kit'
 $ik = Join-Path $repo 'hardware\install-kit'
+$lk = Join-Path $repo 'hardware\lab-kit'
 $fix = Join-Path $repo 'tests\tools\fixtures'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('dm32-pskit-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path (Join-Path $tmp 'logs') | Out-Null
@@ -36,7 +37,7 @@ Write-Host "PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition
 T ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -eq 1) "Windows PowerShell 5.1"
 
 # 1. every kit script parses, ASCII only
-foreach ($f in (Get-ChildItem $wk, $ik -Filter *.ps1)) {
+foreach ($f in (Get-ChildItem $wk, $ik, $lk -Filter *.ps1)) {
 	$tokens = $null; $errors = $null
 	[System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors) | Out-Null
 	T ($errors.Count -eq 0) ("parse {0}{1}" -f $f.Name, $(if ($errors.Count) { ': ' + ($errors | ForEach-Object { "line $($_.Extent.StartLineNumber): $($_.Message)" }) -join '; ' } else { '' }))
@@ -221,6 +222,48 @@ T ((Test-Dm32CodecApproval $p $sha) -match '^runtime-before') 'approval: a runti
 Write-Approval $rfOut $runtimeLog ((Get-Date).AddDays(-20).ToString('yyyy-MM-dd'))
 T ((Test-Dm32CodecApproval $p $sha) -match '14 days') 'approval: an old date is refused'
 T ((Test-Dm32CodecApproval $p ('0' * 64)) -eq 'it names another image') 'approval: another image is refused'
+
+# 6. the lab kit offline (research/29g): signals and verify on two cases, read-only collection from a fake debug tool
+# that also serves identities (all dropped), the before/after comparison, the bench plan's approval gate
+$lab = Join-Path $lk 'Invoke-Dm32Lab.ps1'
+$r = Run-Script $lab @('-Action', 'matrix', '-Root', $tmp)
+T ($r.Code -eq 0 -and $r.Text -match 'P12') "lab: matrix (exit $($r.Code))"
+$r = Run-Script $lab @('-Action', 'signals', '-Case', 'S1,S2', '-Root', $tmp)
+T ($r.Code -eq 0 -and (Test-Path (Join-Path $tmp 'lab\signals\S2.cs16'))) "lab: signals for S1 and S2 (exit $($r.Code))"
+$r = Run-Script $lab @('-Action', 'verify', '-Root', $tmp)
+T ($r.Code -eq 0 -and $r.Text -match 'verify \(SIMULATION\): \d+ PASS, 0 FAIL') "lab: verify offline, all PASS (exit $($r.Code))"
+Copy-Item -Force (Join-Path $repo 'tests\windows\fake\rfoundry_debug_lab.py') (Join-Path $fakeTools 'rfoundry_debug.py')
+$env:DM32_FAKE_LAB_LOG = Join-Path $tmp 'lab-calls.log'
+$env:DM32_FAKE_LAB_N = '0'
+$r = Run-Script $lab @('-Action', 'collect', '-Port', 'COM9', '-Label', 'before', '-EverySeconds', '0', '-Root', $tmp)
+T ($r.Code -eq 0) "lab: collect before (exit $($r.Code))"
+$env:DM32_FAKE_LAB_N = '1'
+$r = Run-Script $lab @('-Action', 'collect', '-Port', 'COM9', '-Label', 'after', '-EverySeconds', '0', '-Root', $tmp)
+T ($r.Code -eq 0) "lab: collect after (exit $($r.Code))"
+$runs = Join-Path $tmp 'lab\runs'
+$snap = [IO.File]::ReadAllText((Join-Path $runs 'after.json')) + [IO.File]::ReadAllText((Join-Path $runs 'after.csv'))
+T ($snap -match 't3rx.crc_ok' -and $snap -notmatch '8c05|9990001|451000000|0x1234|last_res|own_id|syscode') 'lab: the snapshot keeps counters and drops identity, frequency and residual keys'
+T (-not (Get-Content $env:DM32_FAKE_LAB_LOG | Where-Object { ($_ -split ' ')[2] -ne 'view' })) 'lab: collect ran only "view"'
+$r = Run-Script $lab @('-Action', 'compare', '-Case', 'P1', '-Before', (Join-Path $runs 'before.json'), '-After', (Join-Path $runs 'after.json'), '-Root', $tmp)
+T ($r.Code -eq 3 -and $r.Text -match 'INCONCLUSIVE') "lab: compare over a few seconds is INCONCLUSIVE, never PASS (exit $($r.Code))"
+$env:DM32_FAKE_LAB_TX = '1'
+$r = Run-Script $lab @('-Action', 'collect', '-Port', 'COM9', '-Label', 'after-tx', '-EverySeconds', '0', '-Root', $tmp)
+$r = Run-Script $lab @('-Action', 'compare', '-Case', 'P1', '-Before', (Join-Path $runs 'before.json'), '-After', (Join-Path $runs 'after-tx.json'), '-Root', $tmp)
+T ($r.Code -eq 1 -and $r.Text -match 'FAIL\s+AC7_zero_tx') "lab: a transmit indicator FAILS AC7 (exit $($r.Code))"
+Remove-Item Env:\DM32_FAKE_LAB_TX, Env:\DM32_FAKE_LAB_N, Env:\DM32_FAKE_LAB_LOG
+$r = Run-Script $lab @('-Action', 'report', '-Root', $tmp)
+T ($r.Code -eq 0 -and (Test-Path (Join-Path $runs 'lab-report.csv'))) "lab: report (exit $($r.Code))"
+$r = Run-Script $lab @('-Action', 'collect', '-Label', 'x', '-Root', $tmp)
+T ($r.Code -eq 2) "lab: collect without -Port refused (exit $($r.Code))"
+$r = Run-Script $lab @('-Action', 'collect', '-Port', 'COM9;x', '-Label', 'x', '-Root', $tmp)
+T ($r.Code -ne 0) "lab: a malformed -Port refused (exit $($r.Code))"
+$ap = Join-Path $tmp 'approval.json'
+'{}' | Set-Content -Encoding ascii $ap
+$r = Run-Script $lab @('-Action', 'bench-plan', '-Case', 'P1', '-Approval', $ap, '-Root', $tmp)
+T ($r.Code -eq 2 -and $r.Text -match 'REFUSED') "lab: bench-plan without a complete approval refused (exit $($r.Code))"
+('{"approved_by": "test", "date": "' + (Get-Date -Format 'yyyy-MM-dd') + '", "bench_id": "CI", "lab_frequency_hz": 451000000, "frequency_authority": "test", "attenuation_db_at_dm32": 70, "isolated": true, "dm32_antenna_port_into_power_attenuator": true, "dm32_firmware_sha256": "' + ('ab' * 32) + '", "cases": ["P1"]}') | Set-Content -Encoding ascii $ap
+$r = Run-Script $lab @('-Action', 'bench-plan', '-Case', 'P1', '-Approval', $ap, '-Root', $tmp)
+T ($r.Code -eq 0 -and $r.Text -match 'runs and keys nothing') "lab: bench-plan prints the steps of an approved case (exit $($r.Code))"
 
 Remove-Item -Recurse -Force $tmp
 Write-Host ''

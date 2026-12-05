@@ -60,6 +60,16 @@ bad=$(git ls-files 'hardware/sysmgr-p103-kit/*.ps1' | grep -v 'Dm32SysmgrP103\.p
 	-e "'(claim|clear|detour|set|remove)'" -e "cpkv_(set|remove)" -e "(Loader|serial_loader)[^#]*'--stock'" \
 	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
 [ -z "$bad" ] || { echo "a sysmgr-p103-kit script names a write outside Dm32SysmgrP103.ps1:" >&2; echo "$bad" >&2; fail=1; }
+# The Tier III lab kit (research/29g) only reads, like the Windows lab kit: no write flag, no debug-link command but a
+# read; its Python runs the debug tool in one place (view_command, asserted to be "view")
+bad=$(git ls-files 'hardware/lab-kit/*.ps1' | xargs -r grep -n -E -i \
+	-e "'--(write|erase|flash|boot|rfoundry-enter|attach|yes)" -e "'(claim|clear|detour|setup|ptt|reboot|key|wake|air|chip|set|tx)'" \
+	-e "serial_loader|stubtool" \
+	| grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[ -z "$bad" ] || { echo "a lab-kit script names a write or a radio command (the kit must only read):" >&2; echo "$bad" >&2; fail=1; }
+if [ "$(grep -c -E 'subprocess\.(run|Popen|call|check_)|os\.(system|exec|popen|spawn)' tools/dm32-lab.py)" != 1 ] || ! grep -q 'assert cmd\[4\] == "view"' tools/dm32-lab.py; then
+	echo "tools/dm32-lab.py may run the debug tool only through view_command (view)" >&2; fail=1
+fi
 # The profile export reads only: CPKV GET, never a set or a remove
 grep -n -E "cpkv_(set|remove)|CPKV_(SET|REMOVE)|\.request\(" tools/dm32-t3-export.py >&2 && { echo "dm32-t3-export.py may only use cpkv_get" >&2; fail=1; }
 # PowerShell 5.1 reads a file without a BOM as ANSI: every kit script stays ASCII

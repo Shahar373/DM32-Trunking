@@ -1,0 +1,21 @@
+{
+ "format": "dm32-t3-profile/1",
+ "comment": "SYNTHETIC lab profile for the closed bench (research/29g): the generator's system on two sites (dmr-tscc-synth.py --site 1 and --site 2), each with its own control channel (LCNs 1 and 2: the radio keeps one table). 451.00000 and 451.02500 MHz are placeholders for the approved lab frequencies. No transmit frequency, no own ID.",
+ "system": 6,
+ "name": "LAB MULTI2",
+ "own_id": 0,
+ "model": "large",
+ "net": 3,
+ "category": "A",
+ "cc": 1,
+ "options": ["monitor"],
+ "plan": null,
+ "sites": [
+  {"name": "LAB1", "id": 1, "enabled": true},
+  {"name": "LAB2", "id": 2, "enabled": true}
+ ],
+ "channels": [
+  {"lcn": 1, "rx_mhz": "451.00000", "tx_mhz": "unknown", "role": "control", "site": "LAB1"},
+  {"lcn": 2, "rx_mhz": "451.02500", "tx_mhz": "unknown", "role": "control", "site": "LAB2"}
+ ]
+}

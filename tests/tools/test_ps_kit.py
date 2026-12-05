@@ -16,7 +16,7 @@ import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 KITS = [os.path.join(ROOT, "hardware", k) for k in ("windows-kit", "install-kit", "sysmgr-kit", "sysmgr-update-kit",
-                                                       "sysmgr-p103-kit")]
+                                                       "sysmgr-p103-kit", "lab-kit")]
 SCRIPTS = sorted(f for k in KITS for f in glob.glob(os.path.join(k, "*.ps1")))
 
 

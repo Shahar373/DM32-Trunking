@@ -1,0 +1,13 @@
+{
+ "_comment": "Copy to C:\\dm32\\lab\\approval.json and fill every field. Invoke-Dm32Lab.ps1 -Action bench-plan refuses it as it stands. The signature is the approver's, not the operator's. research/29g section 7.",
+ "approved_by": "",
+ "date": "YYYY-MM-DD",
+ "bench_id": "",
+ "lab_frequency_hz": 0,
+ "frequency_authority": "",
+ "attenuation_db_at_dm32": 0,
+ "isolated": false,
+ "dm32_antenna_port_into_power_attenuator": false,
+ "dm32_firmware_sha256": "",
+ "cases": []
+}

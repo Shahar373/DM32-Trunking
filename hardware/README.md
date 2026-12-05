@@ -9,6 +9,9 @@
 - [FIRST_HARDWARE_EXPERIMENT.md](FIRST_HARDWARE_EXPERIMENT.md): the staged first experiment, stage 0 without writing.
 - [windows-kit/](windows-kit/README.md): the Windows lab kit (read-only scripts, Go/No-Go before any flash, the lab
   RX-only test guide with run-time measurements, the data-flash restore limit, the NRF-049 codec). Written, not run.
+- [lab-kit/](lab-kit/README.md): the Tier III receive lab kit (Phase 10.7): synthetic signals, offline verification,
+  read-only counter collection and comparison, the test matrix, the bench approval. Hebrew guide
+  [LAB_GUIDE_HE.md](lab-kit/LAB_GUIDE_HE.md). Offline parts run; the bench needs approval.
 - Upstream's hardware reference: `upstream/RadioFoundry/docs/spec/hardware-dm32.md`, `modem-hrc7000.md`,
   `codec-dm32.md`, and the bring-up checklist `docs/testing/dm32-bringup.md`.
 

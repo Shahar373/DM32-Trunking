@@ -1,0 +1,19 @@
+{
+ "format": "dm32-t3-profile/1",
+ "comment": "SYNTHETIC lab profile for the closed bench (research/29g): matches tools/dmr-tscc-synth.py's defaults (Large model, net 3, site 1, PAR 1 = category A, colour code 1). 451.00000 MHz is a placeholder: the approved lab frequency replaces it (approval.json lab_frequency_hz). No transmit frequency, no own ID.",
+ "system": 5,
+ "name": "LAB SINGLE",
+ "own_id": 0,
+ "model": "large",
+ "net": 3,
+ "category": "A",
+ "cc": 1,
+ "options": ["monitor", "no_roaming"],
+ "plan": null,
+ "sites": [
+  {"name": "LAB1", "id": 1, "enabled": true}
+ ],
+ "channels": [
+  {"lcn": 1, "rx_mhz": "451.00000", "tx_mhz": "unknown", "role": "control", "site": "LAB1"}
+ ]
+}

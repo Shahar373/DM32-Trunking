@@ -1,0 +1,498 @@
+{
+ "format": "dm32-lab-matrix/1",
+ "title": "DM-32UV Tier III receive lab, Phase 10.7/10.8",
+ "comment": "SYNTHETIC only: invented system Large/3 (sites 1 and 2), CC 1, invented MS addresses. The lab frequency comes from the bench approval. Levels: SIMULATION runs offline (dm32-lab.py verify); HOST is the host test suites; PHYSICAL needs the closed bench and its written approval (research/29g section 5).",
+ "criteria": {
+  "min_bursts": 100,
+  "min_seconds": 30,
+  "crc_ok_pass": 0.99,
+  "crc_ok_fail": 0.9,
+  "disagree_max": 0.01,
+  "valid_opcode": 25,
+  "heap_drop_max": 512,
+  "stack_min_free": 64
+ },
+ "bench_steps": [
+  "Check the approval file against the bench: isolated (no antenna anywhere), the DM32's antenna port into the 30 dB high-power attenuator rated for the radio's full power (it is the dummy load), the chain at least 60 dB, the generator at its lowest output.",
+  "DM32: the approved lab image (its SHA-256 as in the approval), the lab profile loaded, Listen started from the System Manager. Nothing on the DM32 transmits: the image has no transmit path (no-rf-check.txt).",
+  "RSP1B on the monitor port of the splitter: record the generator's carrier (offset, deviation, level) with dmr-4fsk-analyze.py before the DM32 sees it; a second waterfall on the DM32's TX frequency for the whole run.",
+  "dm32-lab.py collect --label <case>-before (read-only).",
+  "The bench operator, not this tool, starts the generator with the case's file at the lowest output and steps the attenuator as the case says.",
+  "dm32-lab.py collect --label <case>-after --count N --every S; generator off; dm32-lab.py compare."
+ ],
+ "cases": [
+  {
+   "id": "H1",
+   "level": "HOST",
+   "approval": "none",
+   "title": "firmware decoders against the independent generator (tests/tools/test_tscc_synth.py)",
+   "expect": "pass"
+  },
+  {
+   "id": "H2",
+   "level": "HOST",
+   "approval": "none",
+   "title": "sysmgr + RX-only regression on the overlay (tests/sysmgr/run.sh)",
+   "expect": "pass"
+  },
+  {
+   "id": "H3",
+   "level": "HOST",
+   "approval": "none",
+   "title": "t3_rx_diag synthetic matrix A-P in the radio core (radioCoreTestT3m)",
+   "expect": "pass"
+  },
+  {
+   "id": "S1",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "valid C_ALOHA, clean",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq"
+   },
+   "analyze_expect": {
+    "expect": "synth",
+    "min_bursts": 25,
+    "crc_ok_min": 1.0,
+    "ber_max": 0.0,
+    "polarity": "normal",
+    "offset_hz": [
+     -20,
+     20
+    ]
+   }
+  },
+  {
+   "id": "S2",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "invalid CRC: no mask",
+   "expect": "invalid",
+   "signal": {
+    "kind": "iq",
+    "fault": "no_mask"
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "crc_ok_max": 0.0,
+    "crc_class": "no_mask",
+    "slot_type_min": 1.0
+   }
+  },
+  {
+   "id": "S3",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "invalid CRC: one info bit always wrong",
+   "expect": "invalid",
+   "signal": {
+    "kind": "iq",
+    "fault": "flip"
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "crc_ok_max": 0.0,
+    "crc_class": "other"
+   }
+  },
+  {
+   "id": "S4",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "invalid: random payloads",
+   "expect": "invalid",
+   "signal": {
+    "kind": "iq",
+    "fault": "noise"
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "crc_ok_max": 0.1
+   }
+  },
+  {
+   "id": "S5",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "synchronization: inverted discriminator (data sync reads as voice)",
+   "expect": "observe",
+   "signal": {
+    "kind": "iq",
+    "invert": true
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "polarity": "inverted",
+    "crc_ok_min": 1.0
+   }
+  },
+  {
+   "id": "S6",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "synchronization: symbol clock +200 ppm",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq",
+    "ppm": 200
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "crc_ok_min": 1.0,
+    "warns": [
+     "clock_drift"
+    ]
+   }
+  },
+  {
+   "id": "S7",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "multi-site: site 2's control channel",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq",
+    "site": 2
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "crc_ok_min": 1.0
+   }
+  },
+  {
+   "id": "S8",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "carrier offset 600 Hz, C/N 20 dB, adaptive slicer: decodes",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq",
+    "offset_hz": 600,
+    "cn_db": 20
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "crc_ok_min": 0.95,
+    "offset_hz": [
+     570,
+     630
+    ],
+    "warns": [
+     "frequency_offset"
+    ]
+   }
+  },
+  {
+   "id": "S9",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "the same, fixed thresholds (no offset compensation): sync and slot type pass, CRC fails",
+   "expect": "model",
+   "signal": {
+    "kind": "iq",
+    "offset_hz": 600,
+    "cn_db": 20
+   },
+   "analyze_expect": {
+    "slicer": "fixed",
+    "min_bursts": 25,
+    "slot_type_min": 0.9,
+    "crc_ok_max": 0.2
+   }
+  },
+  {
+   "id": "S10",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "receive path clipped at 1500 Hz, fixed thresholds: the DM32's signature",
+   "expect": "model",
+   "signal": {
+    "kind": "tap",
+    "clip_hz": 1500
+   },
+   "analyze_expect": {
+    "slicer": "fixed",
+    "min_bursts": 25,
+    "slot_type_min": 0.9,
+    "crc_ok_max": 0.1,
+    "warns": [
+     "linearity"
+    ]
+   }
+  },
+  {
+   "id": "S11",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "AC-coupled path, payload with DC content (MS address 0)",
+   "expect": "model",
+   "signal": {
+    "kind": "tap",
+    "hpf_hz": 20
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "crc_ok_min": 1.0,
+    "offset_hz": [
+     -300,
+     -200
+    ]
+   }
+  },
+  {
+   "id": "S12",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "AC-coupled path, balanced payload (MS address 0xA5A5A5)",
+   "expect": "model",
+   "signal": {
+    "kind": "tap",
+    "hpf_hz": 20,
+    "ms_addr": "0xA5A5A5"
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "crc_ok_min": 1.0,
+    "offset_hz": [
+     -50,
+     30
+    ]
+   }
+  },
+  {
+   "id": "S13",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "overload: generator clipped (+12 dB into full scale)",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq",
+    "level_db": 12
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "warns": [
+     "adc_clipping"
+    ]
+   }
+  },
+  {
+   "id": "S14",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "noise: C/N 8 dB",
+   "expect": "observe",
+   "signal": {
+    "kind": "iq",
+    "cn_db": 8
+   },
+   "analyze_expect": {
+    "min_bursts": 10,
+    "crc_ok_max": 0.8,
+    "warns": [
+     "mer"
+    ]
+   }
+  },
+  {
+   "id": "S15",
+   "level": "SIMULATION",
+   "approval": "none",
+   "title": "the radio's 8 kHz receive tap, clean",
+   "expect": "valid",
+   "signal": {
+    "kind": "tap"
+   },
+   "analyze_expect": {
+    "min_bursts": 25,
+    "crc_ok_min": 1.0
+   }
+  },
+  {
+   "id": "P1",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "valid ETSI control messages: HUNT to CAMPED, strict CRC",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq"
+   },
+   "bench": [
+    "Level at the DM32 -70 dBm.",
+    "Collect 120 s after camping (--count 25 --every 5)."
+   ]
+  },
+  {
+   "id": "P2",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "invalid CRC rejection (no mask, flipped bit, random)",
+   "expect": "invalid",
+   "signal": {
+    "kind": "iq",
+    "fault": "no_mask"
+   },
+   "bench": [
+    "Repeat with the S3 and S4 files.",
+    "-70 dBm, 120 s each: t3.csbk stays 0, the engine never camps."
+   ]
+  },
+  {
+   "id": "P3",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "synchronization: polarity and clock (S5, S6 files)",
+   "expect": "observe",
+   "signal": {
+    "kind": "iq",
+    "invert": true
+   },
+   "bench": [
+    "Record whether the DM32 camps on the inverted signal: the RF_MODE b15 question (research/29h)."
+   ]
+  },
+  {
+   "id": "P4",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "single-site synthetic profile (profiles/lab-single-site.json)",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq"
+   },
+   "bench": [
+    "Profile LAB SINGLE; the control channel at the approved frequency."
+   ]
+  },
+  {
+   "id": "P5",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "multi-site synthetic profile (profiles/lab-multi-site.json)",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq",
+    "site": 2
+   },
+   "bench": [
+    "Site 1's file, camp; then site 2's file on site 2's channel: the engine hunts and camps again."
+   ]
+  },
+  {
+   "id": "P6",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "controlled signal levels -110 to -30 dBm",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq"
+   },
+   "bench": [
+    "Steps: -110 -100 -90 -80 -70 -60 -50 -41 -35 -30 dBm at the DM32 (RSP1B calibrated).",
+    "At each: 60 s collect; plot crc_ok fraction and the RSSI against level. -41 dBm is the network's measured level."
+   ]
+  },
+  {
+   "id": "P7",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "carrier offset sweep -900 to +900 Hz (S8 files with --offset-hz)",
+   "expect": "observe",
+   "signal": {
+    "kind": "iq",
+    "offset_hz": 0
+   },
+   "bench": [
+    "Generate one file per 150 Hz step; the RSP1B measures the true offset at each.",
+    "-70 dBm. Where the DM32's crc_ok fraction falls while the RSP1B decodes: the receive path's margin (H2c)."
+   ]
+  },
+  {
+   "id": "P8",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "deviation sweep x0.7 to x1.3 and the DC-content pair (S11/S12 payloads)",
+   "expect": "observe",
+   "signal": {
+    "kind": "iq",
+    "dev_scale": 1.0
+   },
+   "bench": [
+    "-70 dBm. A failure that follows the payload's DC content is a DC filter in the path (H2e)."
+   ]
+  },
+  {
+   "id": "P9",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "HR_C7000 hardware validation: the modem's flag against the standard check",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq"
+   },
+   "bench": [
+    "Needs patch 0009 or later on the radio (t3_rx_diag).",
+    "AC2: chip_ok_crc_bad and chip_bad_crc_ok stay 0 on the clean signal."
+   ]
+  },
+  {
+   "id": "P10",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "SDRTrunk reference comparison on the same signal",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq"
+   },
+   "bench": [
+    "SDRTrunk on the RSP1B's recording (offline playback), with 'Ignore CRC Checksums' off.",
+    "Compare its PASSED count, dmr-4fsk-analyze.py's strict count and the DM32's t3rx.crc_ok over the same seconds."
+   ]
+  },
+  {
+   "id": "P11",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "long-duration stability, 2 hours",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq"
+   },
+   "bench": [
+    "-70 dBm, collect --count 120 --every 60.",
+    "AC5 queues and AC6 memory at every snapshot; the state camped throughout."
+   ]
+  },
+  {
+   "id": "P12",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "RX-only regression: zero DM32 transmission over every case",
+   "expect": "valid",
+   "signal": {
+    "kind": "iq"
+   },
+   "bench": [
+    "The RSP1B waterfall on the DM32's own TX frequency and the control channel for the whole session: no emission.",
+    "AC7 on every compare; any TX indicator: radio off with the knob, stop."
+   ]
+  },
+  {
+   "id": "P13",
+   "level": "PHYSICAL",
+   "approval": "bench",
+   "title": "receive-offset sweep with the radio's own Freq trim (installed image, no new firmware)",
+   "expect": "observe",
+   "signal": {
+    "kind": "iq"
+   },
+   "bench": [
+    "The clean P1 file at the approved frequency, -70 dBm. Write down the radio's Freq trim (Settings > Advanced > Freq trim) before the first step.",
+    "One step at a time, -1.5 to +1.5 ppm in 0.1 ppm (about 45 Hz a step at 451 MHz): set the trim on the radio's keypad, wait 5 s, collect before, 60 s, collect after, compare P13.",
+    "The engine's counts score each step (t3.csbk, t3.crc_bad on the Phase 10.3 image; t3rx on 0009 or later). A peak away from 0 ppm measures the receive path's center error in Hz (H2c, H2e); a flat curve rules the center out.",
+    "Freq trim back to the value written down; the RSP1B confirms the generator did not move."
+   ]
+  }
+ ]
+}
