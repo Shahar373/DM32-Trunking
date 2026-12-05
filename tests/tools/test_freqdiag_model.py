@@ -55,6 +55,7 @@ class Rules(unittest.TestCase):
 		self.assertEqual(m.clip_side(900, -800, 1216), "none")
 
 
+@unittest.skipIf(m.np is None, "numpy not installed: the rules are still checked in Rules")
 class Model(unittest.TestCase):
 	def test_synthetic_label(self):
 		r = m.simulate()
@@ -106,6 +107,7 @@ class Model(unittest.TestCase):
 		self.assertEqual(r["jacobian"][1][1], 0.0)
 
 
+@unittest.skipIf(m.np is None, "numpy not installed")
 class Fit(unittest.TestCase):
 	def rows(self, slope, icpt, offsets, carrier=0):
 		out = []

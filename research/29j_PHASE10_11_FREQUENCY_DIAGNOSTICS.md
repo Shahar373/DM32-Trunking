@@ -17,7 +17,7 @@ Related: [AFC architecture](../docs/afc-architecture.md) (design only, not imple
 | Source investigation (PHASE_OUT, FD6818 0x0C / 0x73, reference trim) | done, §3 |
 | Patch 0012: read-only `freq_diag` debug-link section (`CONFIG_FREQ_DIAG`, off by default) | IMPLEMENTED_NOT_TESTED (host tests pass; never run on the radio) |
 | Profile C `rx-only-freqdiag` (profile B + `CONFIG_FREQ_DIAG`) | built, reproducible, `check-no-rf` PASS; not installed |
-| Offline model and calibration tool `tools/dm32-freqdiag-model.py` | VERIFIED on host (14 tests) |
+| Offline model and calibration tool `tools/dm32-freqdiag-model.py` | VERIFIED on host (15 tests; numpy optional, the rules run without it) |
 | Synthetic datasets and plots | generated, every row and plot labeled SIMULATED |
 | Software RX AFC | NOT_IMPLEMENTED (design document only) |
 | Hz per phase count on the DM32 | **unknown**: no key is in Hz |
@@ -265,7 +265,7 @@ reports `calibrated: false`, and labels synthetic input SIMULATED and bench inpu
 | View off | `freqDiagViewTestOff` | the off build prints only `freqdiag.built=0` | PASS |
 | Diagnostics version | `t3ViewTest` | `t3m.diag=6` | PASS |
 | Patch guard | `tests/tools/test_patch_0012_guard.py` (7) | no write / TX / tune call, no TX-function hunk, read-only call set, file scope, off by default, queue 0001–0012, negative control | PASS |
-| Model | `tests/tools/test_freqdiag_model.py` (14) | same vectors as the firmware, synthetic labels, CFO/bias equivalence, deviation, saturation, DC block, gain, rank, fit, two-carrier split | PASS |
+| Model | `tests/tools/test_freqdiag_model.py` (15) | same vectors as the firmware, synthetic labels, CFO/bias equivalence, deviation, saturation, DC block, gain, rank, fit, two-carrier split | PASS |
 | Trim behavior | guard test + source review | ref trim untouched; `synth_hz` unchanged; no TX path changed; TX frequency unchanged | PASS |
 | RX-only | `check-no-rf` on A, B, C | `burst_on()` calls only `pa_off` | PASS |
 
@@ -286,6 +286,7 @@ Run in this container on 2026-12-05 against overlay `2278f977` (0001–0012).
 | `test_dm32_lab.py` (20, one new: `freq_diag` keys kept, none in Hz) | PASS |
 | `fw-variants --repro` (A, B, C, twice) | PASS: `.bin` and stripped ELF identical |
 | Cross-board builds (RT10, DB25D; RT10 with `CONFIG_FREQ_DIAG=y`) | PASS, 0 warnings |
+| GitHub CI | the first run on `c375168` failed: the host runner has no numpy, so the model's test module did not import. Fixed: numpy is optional, the verdict rules always run, the numeric tests skip without it (as the 4FSK analyzer's do). Result of the re-run in the commit after it |
 
 Not run: ARM boards (no ARM toolchain), PowerShell locally (Windows CI only), anything on the radio, anything on
 air.

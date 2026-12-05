@@ -33,7 +33,10 @@ import math
 import os
 import sys
 
-import numpy as np
+try:
+	import numpy as np
+except ImportError:	# the verdict rules need no numpy; the model, the sweep and the fit do
+	np = None
 
 SYMBOL_RATE = 4800
 FS = 48000
@@ -99,7 +102,7 @@ def rrc(beta=0.2, span=8):
 	return h / h.sum()
 
 
-_RRC = rrc()
+_RRC = rrc() if np is not None else None
 
 
 def simulate(cfo_hz=0.0, dc_counts=0.0, af_gain=GAIN_REF, dev_scale=1.0, snr_db=30.0, hp_hz=0.0,
@@ -438,6 +441,9 @@ def fit(rows, source):
 
 
 def main(argv=None):
+	if np is None:
+		print("dm32-freqdiag-model: numpy is needed (pip install numpy)", file=sys.stderr)
+		return 2
 	ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 	sub = ap.add_subparsers(dest="cmd", required=True)
 	s = sub.add_parser("simulate")
