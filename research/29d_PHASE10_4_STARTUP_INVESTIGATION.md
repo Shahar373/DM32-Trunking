@@ -17,11 +17,16 @@ This phase traces the whole start-up chain, reproduces the failure on the host a
 | Baseline on the radio (owner's report) | Phase 10.3, firmware `31278dd3`, codec `dm32-049`, merged image `0a261aa4…a756`, program flash `60aa73a6…b015`, all hardware tests PASS |
 | Owner's profile | explicit channel table, no plan, 3 enabled sites, 6 channels, 3 control channels, Large model, RX-only |
 | Diagnostics before Listen (owner) | `t3.built=1 t3.tx_built=0 t3.on=0 t3.state=off t3.ticks=0 t3.csbk=0 t3.grants=0 t3.hunts=0 t3.sent=0 t3.ra_tries=0` |
-| Diagnostics after Listen | **none yet**. A display-only fault was therefore kept open until the host reproduction (§4) |
-| Fix | `firmware/patches/rx-only-sysmgr/0007-System-Manager-Listen-survives-a-scan-dual-watch-and.patch`, overlay HEAD `da8f8f9f` |
-| Status | the fix is IMPLEMENTED_NOT_TESTED on the radio. The cause is reproduced on the host and **not yet confirmed on the radio** (§1) |
+| Diagnostics after Listen (owner, later) | before: `scan=off dual.a=- dual.b=-`; after: `t3.on=0 t3.state=off t3.own_id=0 t3.hunts=0 t3.ticks=0 t3.sys=0 t3.unavail=1 t3.rx_hz=446000000 t3.sent=0 t3.ra_tries=0 req_dropped=0 codeplug=builtin`; `dmr.own_id=0` (§12) |
+| **Root cause on the radio** | **no radio ID** (§12): builtin codeplug, so the radio's DMR ID is 0, and the profile's Own ID is "Radio's ID". `t3_begin()` refuses the start. Reproduced exactly on the host |
+| Fixes | 0007 (`…0007-System-Manager-Listen-survives-a-scan-dual-watch-and.patch`): scan, dual watch, reload, diagnostics. 0008 (`…0008-System-Manager-Listen-with-no-radio-ID-says-so-inste.patch`): the menu tells a missing ID instead of starting; a NULL guard. Overlay HEAD `7de59530` |
+| Status | both fixes IMPLEMENTED_NOT_TESTED on the radio |
 
-## 1. Root cause
+## 1. First hypothesis: scan, dual watch, reload (a real fault, not the owner's)
+
+> **Superseded for the owner's radio by §12.** The owner's read-only check found `scan=off` and `dual.a=-`, and
+> `t3.hunts=0`: the engine never started. The cause on the radio is the missing radio ID (§12). The fault below is
+> real and reproduced, and 0007 still fixes it, but it is not what the owner saw.
 
 The failure was reproduced end to end on the host, through the real service, loader and radio core (§4). The cause
 found: **the engine starts, then is stopped a moment later by the radio core itself.**
@@ -290,8 +295,143 @@ tool the owner already has (`rfoundry_debug.py`, from the pinned upstream, or th
 
 | Decision | Status |
 |---|---|
-| Root cause | **reproduced on the host, not yet confirmed on the radio** (§1). Run §10 first: it needs no flashing |
-| Fix 0007 | **GO for review**: offline tests pass, no warnings, RX-only unchanged, no protocol change |
-| Update kit for 0007 | **NO-GO now.** Not prepared, as asked. Prepare it after the review and §10's result |
+| Root cause on the radio | **no radio ID** (§12), shown by the radio's own `t3.own_id=0` after the refused start and reproduced exactly on the host. Scan and dual watch (§1) are ruled out on the radio |
+| Owner's workaround on Phase 10.3, no flashing | set the profile's **Own ID** in Edit to the owner's own DMR ID (§12.6) |
+| Fixes 0007 + 0008 | **GO for review**: offline tests pass, no warnings, RX-only unchanged, the ID requirement unchanged, no protocol change |
+| Update kit for 0007 + 0008 | **NO-GO now.** Not prepared, as asked |
 | Physical flashing | **NO-GO.** Not approved |
 | Tier III status | not VERIFIED. Listen is IMPLEMENTED_NOT_TESTED on hardware until a physical Listen reaches HUNT |
+
+## 12. Additional hardware findings: the radio has no ID
+
+### 12.1 What the radio showed
+
+| When | Keys |
+|---|---|
+| Before Listen | `scan=off`, `dual.a=-`, `dual.b=-` |
+| After Listen | `t3.built=1 t3.tx_built=0 t3.on=0 t3.state=off t3.own_id=0 t3.hunts=0 t3.ticks=0 t3.sys=0 t3.unavail=1 t3.rx_hz=446000000 t3.csbk=0 t3.sent=0 t3.ra_tries=0 req_dropped=0 codeplug=builtin` |
+| Runtime test (earlier) | `dmr.own_id=0` |
+
+Scan and dual watch were off, and `t3.hunts=0`: the engine never reached HUNT. §1's fault is not this one.
+
+### 12.2 Reading the keys (not from `unavail` alone)
+
+`unavail=1` alone tells neither cause: `t3_begin()` sets it for "no control channel" and for "no ID" alike. The proof
+comes from the other keys:
+
+1. `t3.sys=0`: the radio is on a conventional channel. The two trunked-channel refusals in `t3_channel()` set
+   `sys` to the channel's system (≠0), so `unavail=1` here comes from **`t3_begin()`**: the start ran and was
+   refused.
+2. `t3.own_id` is `t3s.cfg.own_id` (`t3_publish()`). `t3_begin()` fills it from the radio's ID when the record names
+   none, **then** checks, then publishes. `t3.own_id=0` after the refusal is the ID the check saw: **0**. That alone
+   makes `t3_begin()` refuse, whatever the control table holds.
+3. The control table was not empty: `select_job()` posts `RADIO_T3_START` only when `radio_t3_load()` returns true,
+   which needs `nctrl>0`. The host run of the owner's shape stages `nctrl=3` (§12.4).
+4. `t3.hunts=0`, `ticks=0`: no engine has run since power-on. A refused start leaves the view's counters as they were.
+5. `t3.rx_hz=446000000`: the conventional channel's frequency ("Simplex 446.000", a builtin codeplug channel), which
+   `t3_publish()` copies. The engine never retuned.
+6. `req_dropped=0`: the request reached the radio core.
+
+**Cause: no ID (`no_id`), not `no_control`.**
+
+### 12.3 Why the ID is 0
+
+| Step | Code | On the radio |
+|---|---|---|
+| The profile's Own ID | `t3p_default()`: `own_id = 0`, "Radio's ID". `radio_trunk_cp.c`: `c->own_id = h.own_id` | 0 |
+| The radio's DMR ID | `codeplug_dmr_id()` reads `GEN_DMR_ID` **only when `source == CODEPLUG_OPENFW`** | builtin codeplug: 0 |
+| The default | `radio_sm.c`: `RADIO_DMR_ID_DEFAULT` is **0** unless a build sets it | 0 |
+| `load_own_id()` | `own_id = codeplug_dmr_id()`, else `RADIO_DMR_ID_DEFAULT` | `dmr.own_id=0` |
+| `t3_begin()` | `if (own_id == 0) own_id = sm->own_id;` then `if (nctrl == 0 \|\| own_id == 0)` → `unavail`, return | refused |
+
+The previous trace (§2) wrongly took `RADIO_DMR_ID_DEFAULT` as non-zero. It is 0.
+
+**Is the requirement intentional? Yes, and it stays.** Upstream refuses a start with no ID on every path:
+- `t3_begin()`: "nothing to hunt on, or no ID: shown, not silently idle";
+- `t3_channel()`: "no ID to register with".
+
+Even listening only, the engine uses the ID to know calls addressed to this radio (`t3_ms.c` `is_me()`). An ID is
+never invented here: the owner supplies one.
+
+### 12.4 Reproduction (synthetic, no RF source)
+
+`test_t3m_builtin_no_id` in `radioCoreTestT3m`, run early, before any test has run an engine (like a radio just
+powered on).
+
+| Case | Setup | Result |
+|---|---|---|
+| **The radio's case** | builtin codeplug, radio ID 0; the owner's shape (3 sites, 6 channels, 3 control, Large, RX-only), Own ID "Radio's ID"; started as the Phase 10.3 menu starts it | `on=0 state=off own_id=0 hunts=0 ticks=0 sys=0 unavail=1 rx_hz=`the channel's, `t3_mgr last_fail=no_id`, staged `nctrl=3`, no queue drop, nothing sent: **the radio's signature, key for key** |
+| Lab identity in the profile | the same radio, Own ID 1234567 | HUNT, listen only, `t3.own_id=1234567` |
+| Lab fixture | OpenFW codeplug with a radio ID, Own ID "Radio's ID" | HUNT, `t3.own_id` = the radio's |
+| No control channel, with an ID | debug link start, empty staging | `unavail=1`, `last_fail=no_control` |
+| Neither | the same with radio ID 0 | `unavail=1`, `last_fail=no_control` (the check takes the control channels first) |
+
+**The host fixtures hid it.**
+- `radioCoreTest`'s `codeplug_dmr_id()` returns 9996543 whatever the source.
+- `ui_sim.c` answers `CODEPLUG_OPENFW`.
+- Every earlier T3 test, the §5 matrix included, ran with a radio ID.
+
+### 12.5 The six questions
+
+| # | Question | Answer |
+|---|---|---|
+| 1 | Missing radio ID | **Yes: the cause** (§12.2) |
+| 2 | Empty or invalid staged control table | No. The job posts only with `nctrl>0`; the owner's shape stages 3. `t3.own_id=0` alone forces the refusal |
+| 3 | ID resolution with Own ID "Radio's ID" | record 0 → `sm->own_id` → `codeplug_dmr_id()` = 0 on a builtin codeplug, default 0 → 0 |
+| 4 | Builtin codeplug vs host fixtures | the fixtures give an ID with any source; the real codeplug gives none unless OpenFW |
+| 5 | Did the fixtures hide it? | **Yes** (§12.4) |
+| 6 | Readiness vs start requirements | **Inconsistent in 0001-0007:** `t3p_check()` and `radio_t3_usable()` don't look at the ID, so the menu said Ready and Listen started a system the engine must refuse. 0008 makes the menu resolve the ID as the radio core does |
+
+### 12.6 What to do now (Phase 10.3 on the radio, no flashing)
+
+In System Manager → the profile → **Edit** → **Own ID**, type the owner's own DMR ID and Save. Then Listen.
+- The ID stays in the profile record only.
+- Listening sends nothing: the image has no Tier III transmit path, and listen-only never registers.
+
+Setting the radio's DMR ID in Settings would also work. On a builtin codeplug, though, `codeplug_set_dmr_id()` first
+writes a whole codeplug to flash (`materialize()`). That is a bigger configuration change, so it is not recommended
+for this test.
+
+If Listen still stays Off after that, read the same keys again: `t3.own_id` should now show the ID.
+
+### 12.7 Patch 0008
+
+The ID requirement is kept. The menu now says why instead of starting:
+
+| Where | Before (0001-0007) | After (0008) |
+|---|---|---|
+| Systems list | Ready | **No ID** (warning) |
+| Actions | Listen enabled; the monitor then showed Off | Listen dimmed; OK → toast **"No radio ID: set Own ID in Edit"**; nothing starts |
+| Edit → Status | Ready | **No ID** (warning) |
+| Edit → Own ID | Radio's ID | **Radio's: none** (warning) |
+| Debug link `t3_mgr` | — | `t3m.no_id` (refusals), `t3m.radio_id_set`, `t3m.staged_own_id_set`: whether each ID is set, never the IDs |
+| Monitor | — (0007: "Off: no radio ID") | unchanged |
+
+**NULL guard.** `t3_ms.c` `may_send()` now checks `ms->cfg != NULL`.
+- A start refused before any engine has run still publishes the view, and `t3_ms_can_talk()` read `ms->cfg` while
+  it was NULL.
+- The host test crashed on it, under 0007 and before.
+- The radio's image has `CONFIG_DMR_TRUNK_TX=n`, so `may_send()` folds to `false` there and the pointer is never
+  read. That fits the owner's report of no crash.
+- The guard matches the one `t3_publish()` already has for `auth_key`.
+
+Tests:
+- `radioCoreTestT3m`: §12.4, plus the Listen refusal in the menu, with `no_id` counted and nothing posted.
+- `t3mgrTest`: the list, the dimmed Listen, the toast, Edit's rows, and an Own ID of its own starting it, in both
+  geometries.
+- `t3ViewTestMgr`: the new keys fit the reply.
+
+Shots: `t3m-no-id-list.png`, `t3m-no-id-toast.png`, `t3m-no-id-edit.png`.
+
+### 12.8 Results (0001-0008, offline)
+
+| Check | Result |
+|---|---|
+| `tests/sysmgr/run.sh` | all passed: upstream suite on the overlay, uiFlowTest, 440 System Manager flows, 0 failed; RX-only lab and control, with and without Tier III RX, 12 scenarios each |
+| Firmware (dm32, rx-only-sysmgr) | 0 warnings; FLASH 452,804 B (+296 B vs 0007), RAM 152,840 B (+8 B) |
+| Stacks | every task fits: radio 680 B free, ui 276 B free (unchanged) |
+| No-RF check | PASS: no transmit symbol, `tx()` 4 bytes and calls nothing |
+| Reproducible build | `.bin` identical on a second build: `a5636864c13a97f5…` |
+
+Nothing was flashed or transmitted, and no update kit was prepared.
+

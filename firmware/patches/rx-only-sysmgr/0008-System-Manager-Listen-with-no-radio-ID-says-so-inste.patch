@@ -1,0 +1,620 @@
+From 7de59530373dd76d6fc9f2a54b3256d32c8466c7 Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Sat, 5 Dec 2026 12:00:00 +0000
+Subject: [PATCH] System Manager: Listen with no radio ID says so instead of
+ starting
+
+The physical DM-32UV runs the builtin codeplug: codeplug_dmr_id() reads an ID only from an OpenFW codeplug and
+RADIO_DMR_ID_DEFAULT is 0, so the radio core's own_id is 0. A profile's Own ID defaults to 0, the radio's. The menu
+showed such a profile Ready and started it; t3_begin found no ID and refused (unavail=1), leaving the monitor at
+State: Off. The radio read t3.on=0 t3.own_id=0 t3.hunts=0 t3.sys=0 t3.unavail=1 with scan and dual watch off.
+
+The engine's ID requirement stays as it is: no ID is made up and nothing is bypassed. The menu now resolves the ID as
+the radio core does (the profile's Own ID, else the radio's DMR ID):
+- a usable profile with none shows "No ID" in the systems list and at Edit's Status, Own ID reads "Radio's: none";
+- Listen is dimmed and refused with "No radio ID: set Own ID in Edit";
+- the debug link's t3_mgr adds no_id (refusals), radio_id_set and staged_own_id_set (set or not, never the IDs).
+
+t3_ms.c may_send: a start refused before any engine ran publishes the view, and t3_ms_can_talk read ms->cfg while
+still NULL. Builds with Tier III transmit only (the lab image folds the check away); guarded as auth_key already is.
+
+Tests: radioCoreTestT3m reproduces the radio's signature exactly (builtin codeplug, radio ID 0, the owner's 3-site
+RX-only shape, Own ID the radio's: last_fail no_id with 3 control channels staged), and it crashed on the NULL cfg
+before this change; a lab Own ID and an OpenFW radio ID both reach HUNT; unavail with no control channel is told from
+no ID. t3mgrTest: the list, the refused Listen, Edit's rows, and an Own ID of its own starting it.
+---
+ core/debuglink/debuglink_t3.c |  11 ++--
+ core/dmr/trunk/t3_ms.c        |   3 +-
+ core/ui/lang/es.po            |  15 +++++
+ core/ui/lang/fr.po            |  15 +++++
+ core/ui/lang/it.po            |  15 +++++
+ core/ui/lang/zh.po            |  15 +++++
+ core/ui/ui_svc.h              |   7 ++
+ core/ui/ui_svc_t3m.c          |  13 ++++
+ core/ui/ui_t3mgr.c            |  18 +++++-
+ docs/spec/debuglink.md        |   2 +-
+ tests/host/radioCoreTest.c    | 117 +++++++++++++++++++++++++++++++++-
+ tests/host/sim/t3m_sim.c      |   4 ++
+ tests/host/sim/t3m_sim.h      |   2 +
+ tests/host/t3ViewTest.c       |   4 +-
+ tests/host/t3mgrTest.c        |  19 ++++++
+ 15 files changed, 250 insertions(+), 10 deletions(-)
+
+diff --git a/core/debuglink/debuglink_t3.c b/core/debuglink/debuglink_t3.c
+index 0e91c8b8..573e2147 100644
+--- a/core/debuglink/debuglink_t3.c
++++ b/core/debuglink/debuglink_t3.c
+@@ -421,13 +421,16 @@ void debuglink_view_t3_mgr(dl_text_t *t)
+ 	dl_text(t, "t3m.built=1\n");
+ 	ui_t3m_diag_t d;
+ 	ui_svc_t3m_diag(&d);
+-	dl_text(t, "t3m.listens=%u\nt3m.busy=%u\nt3m.loaded=%u\nt3m.unusable=%u\nt3m.last=%d\nt3m.running=%d\n",
+-		d.listens, d.busy, d.loaded, d.unusable, d.last, ui_svc_t3m_running());
++	dl_text(t, "t3m.listens=%u\nt3m.busy=%u\nt3m.loaded=%u\nt3m.unusable=%u\nt3m.no_id=%u\nt3m.last=%d\n"
++		"t3m.running=%d\n", d.listens, d.busy, d.loaded, d.unusable, d.no_id, d.last, ui_svc_t3m_running());
++	// Whether each ID the engine may start with is set: the radio's (0: none, a builtin codeplug) and the staged
++	// system's own. Never the IDs themselves
++	dl_text(t, "t3m.radio_id_set=%u\n", ui_svc_t3m_has_id(0) ? 1u : 0u);
+ 	// The system the last job staged (radio_t3_load): what RADIO_T3_START takes
+ 	const radio_t3_setup_t *s = radio_t3_staged();
+ 	dl_text(t, "t3m.staged_sys=%u\nt3m.staged_ctrl=%u\nt3m.staged_chans=%u\nt3m.staged_sites=%u\n"
+-		"t3m.staged_listen_only=%u\n", s->sys, s->cfg.nctrl, s->nchans, s->cfg.auth.nsites,
+-		(s->cfg.opts & T3_OPT_LISTEN_ONLY) != 0 ? 1u : 0u);
++		"t3m.staged_listen_only=%u\nt3m.staged_own_id_set=%u\n", s->sys, s->cfg.nctrl, s->nchans,
++		s->cfg.auth.nsites, (s->cfg.opts & T3_OPT_LISTEN_ONLY) != 0 ? 1u : 0u, s->cfg.own_id != 0 ? 1u : 0u);
+ 	radio_with_t3_view(t3_mgr, t);
+ #else
+ 	dl_text(t, "t3m.built=0\n");
+diff --git a/core/dmr/trunk/t3_ms.c b/core/dmr/trunk/t3_ms.c
+index b09c2045..89ceba1f 100644
+--- a/core/dmr/trunk/t3_ms.c
++++ b/core/dmr/trunk/t3_ms.c
+@@ -53,7 +53,8 @@ const char *t3_reg_name(t3_reg_t r)
+ // is one the radio can only listen to
+ static bool may_send(const t3_ms_t *ms)
+ {
+-	return CONFIG_DMR_TRUNK_TX && !(ms->cfg->opts & T3_OPT_LISTEN_ONLY) && !ms->unverified;
++	// No cfg before the first start: a start refused then (no control channel, no ID) still publishes the view
++	return CONFIG_DMR_TRUNK_TX && ms->cfg != NULL && !(ms->cfg->opts & T3_OPT_LISTEN_ONLY) && !ms->unverified;
+ }
+ 
+ static uint32_t my_id(const t3_ms_t *ms)
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 215e6060..01ea87e3 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -5827,6 +5827,11 @@ msgctxt "T3M_VALUE_DRAFT"
+ msgid "Draft"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_NO_ID"
++msgid "No ID"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_READY"
+ msgid "Ready"
+@@ -5882,6 +5887,11 @@ msgctxt "T3M_WHY_DRAFT"
+ msgid "A draft: complete it in Edit first"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_ID"
++msgid "No radio ID: set Own ID in Edit"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_BUSY"
+ msgid "Busy: try again"
+@@ -6147,6 +6157,11 @@ msgctxt "T3M_VALUE_INVALID"
+ msgid "Not valid"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_RADIO_ID_NONE"
++msgid "Radio's: none"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_RADIO_ID"
+ msgid "Radio's ID"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index f0e9cff8..1684d2c8 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -5827,6 +5827,11 @@ msgctxt "T3M_VALUE_DRAFT"
+ msgid "Draft"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_NO_ID"
++msgid "No ID"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_READY"
+ msgid "Ready"
+@@ -5882,6 +5887,11 @@ msgctxt "T3M_WHY_DRAFT"
+ msgid "A draft: complete it in Edit first"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_ID"
++msgid "No radio ID: set Own ID in Edit"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_BUSY"
+ msgid "Busy: try again"
+@@ -6147,6 +6157,11 @@ msgctxt "T3M_VALUE_INVALID"
+ msgid "Not valid"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_RADIO_ID_NONE"
++msgid "Radio's: none"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_RADIO_ID"
+ msgid "Radio's ID"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 20ee77d9..17176fcc 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -5827,6 +5827,11 @@ msgctxt "T3M_VALUE_DRAFT"
+ msgid "Draft"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_NO_ID"
++msgid "No ID"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_READY"
+ msgid "Ready"
+@@ -5882,6 +5887,11 @@ msgctxt "T3M_WHY_DRAFT"
+ msgid "A draft: complete it in Edit first"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_ID"
++msgid "No radio ID: set Own ID in Edit"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_BUSY"
+ msgid "Busy: try again"
+@@ -6147,6 +6157,11 @@ msgctxt "T3M_VALUE_INVALID"
+ msgid "Not valid"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_RADIO_ID_NONE"
++msgid "Radio's: none"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_RADIO_ID"
+ msgid "Radio's ID"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index 4c85a39d..5bb65c45 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -5829,6 +5829,11 @@ msgctxt "T3M_VALUE_DRAFT"
+ msgid "Draft"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_NO_ID"
++msgid "No ID"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_READY"
+ msgid "Ready"
+@@ -5884,6 +5889,11 @@ msgctxt "T3M_WHY_DRAFT"
+ msgid "A draft: complete it in Edit first"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_WHY_NO_ID"
++msgid "No radio ID: set Own ID in Edit"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_WHY_BUSY"
+ msgid "Busy: try again"
+@@ -6149,6 +6159,11 @@ msgctxt "T3M_VALUE_INVALID"
+ msgid "Not valid"
+ msgstr ""
+ 
++#: core/ui/ui_t3mgr.c
++msgctxt "T3M_VALUE_RADIO_ID_NONE"
++msgid "Radio's: none"
++msgstr ""
++
+ #: core/ui/ui_t3mgr.c
+ msgctxt "T3M_VALUE_RADIO_ID"
+ msgid "Radio's ID"
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index 01db1daa..52bb9878 100644
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -553,6 +553,8 @@ typedef struct {
+ 	bool tx;		// its record has the transmit flag (written by another tool): shown, never started here
+ 	bool running;		// the radio listens to it now
+ 	bool ready;		// the stored profile passes t3p_check (else it is a draft)
++	bool no_id;		// usable, but no ID to start with: its Own ID is the radio's and the radio has none (a builtin
++				// codeplug has no DMR ID). The engine refuses a start without one (radio_sm.c t3_begin)
+ 	char name[T3P_NAME_LEN + 1];
+ } ui_t3m_slot_t;
+ // What the trunking monitor shows: a copy of the radio's Tier III view, only these fields
+@@ -573,6 +575,7 @@ typedef struct {
+ 	uint16_t busy;		// ... refused: a storage job going on, another firmware's codeplug
+ 	uint16_t loaded;	// select jobs that staged a usable system and asked the radio core to start it
+ 	uint16_t unusable;	// ... that found none to start (a draft, no control channel, a key it needs)
++	uint16_t no_id;		// Listen refused in the menu: no ID (ui_t3m_slot_t.no_id)
+ 	int8_t last;		// the profile last asked for, -1 none
+ } ui_t3m_diag_t;
+ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s);
+@@ -589,6 +592,10 @@ void ui_svc_t3m_stop(void);
+ int ui_svc_t3m_running(void);
+ void ui_svc_t3m_monitor(ui_t3m_mon_t *m);
+ void ui_svc_t3m_diag(ui_t3m_diag_t *d);
++// An ID the engine can start with: own_id (a profile's Own ID, 0 the radio's), else the radio's DMR ID
++bool ui_svc_t3m_has_id(uint32_t own_id);
++// Listen refused in the menu for want of an ID: counted for the debug link
++void ui_svc_t3m_no_id(void);
+ #endif
+ 
+ #endif
+diff --git a/core/ui/ui_svc_t3m.c b/core/ui/ui_svc_t3m.c
+index 88c755c1..246b2ffe 100644
+--- a/core/ui/ui_svc_t3m.c
++++ b/core/ui/ui_svc_t3m.c
+@@ -78,6 +78,7 @@ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s)
+ 	memcpy(s->name, slot_p.name, sizeof s->name);
+ 	s->usable = radio_t3_usable(n);
+ 	s->ready = s->usable;	// a draft is stored without a control channel: never usable
++	s->no_id = s->usable && !ui_svc_t3m_has_id(slot_p.own_id);
+ 	s->running = running == (int8_t)n && ui_view()->t3.on;
+ }
+ 
+@@ -305,4 +306,16 @@ void ui_svc_t3m_diag(ui_t3m_diag_t *d)
+ {
+ 	*d = diag;
+ }
++
++// The radio core's own_id is codeplug_dmr_id(), else RADIO_DMR_ID_DEFAULT (0): published as view.dmr.own_id, the ID
++// t3_begin falls back on for a system whose record names none
++bool ui_svc_t3m_has_id(uint32_t own_id)
++{
++	return own_id != 0 || ui_view()->dmr.own_id != 0;
++}
++
++void ui_svc_t3m_no_id(void)
++{
++	diag.no_id++;
++}
+ #endif
+diff --git a/core/ui/ui_t3mgr.c b/core/ui/ui_t3mgr.c
+index 9f7772dc..f25a13de 100644
+--- a/core/ui/ui_t3mgr.c
++++ b/core/ui/ui_t3mgr.c
+@@ -78,6 +78,9 @@ static void sys_item(uint16_t i, ui_item_t *it)
+ 		sb_str(&b, TR(T3M_VALUE_LISTENING, "Listening"));
+ 	} else if (!s.usable) {
+ 		sb_str(&b, TR(T3M_VALUE_DRAFT, "Draft"));	// not dimmed: OK opens it, to complete it
++	} else if (s.no_id) {
++		sb_str(&b, TR(T3M_VALUE_NO_ID, "No ID"));	// complete, but nothing to start with: Own ID in Edit
++		it->flags |= UI_ITEM_WARN;
+ 	} else {
+ 		sb_str(&b, TR(T3M_VALUE_READY, "Ready"));
+ 	}
+@@ -145,7 +148,7 @@ static void act_item(uint16_t i, ui_item_t *it)
+ 	case A_LISTEN:
+ 		str_copy(it->label, sizeof it->label, s.running ? TR(T3M_ACT_STOP, "Stop listening") :
+ 			 TR(T3M_ACT_LISTEN, "Listen"));
+-		if (!s.running && (!s.usable || s.tx)) {
++		if (!s.running && (!s.usable || s.tx || s.no_id)) {
+ 			it->flags |= UI_ITEM_DIM;
+ 		}
+ 		break;
+@@ -170,6 +173,11 @@ static void act_select(uint16_t i, bool hold)
+ 			ui_toast(TR(T3M_WHY_TX_RECORD2, "May transmit: not started"));
+ 		} else if (!s.usable) {
+ 			ui_toast(TR(T3M_WHY_DRAFT, "A draft: complete it in Edit first"));
++		} else if (s.no_id) {
++			// The engine needs an ID (to know calls to this radio; never registered here): the profile's Own ID or the
++			// radio's DMR ID. A builtin codeplug has none, so it is asked for, never made up
++			ui_svc_t3m_no_id();
++			ui_toast(TR(T3M_WHY_NO_ID, "No radio ID: set Own ID in Edit"));
+ 		} else if (ui_svc_t3m_select(n)) {
+ 			ui_push(SCR_T3_MONITOR, 0);
+ 		} else {
+@@ -408,6 +416,9 @@ static void ed_item(uint16_t i, ui_item_t *it)
+ 		if (t3p_check_store(&ed, NULL) != T3P_OK) {
+ 			sb_str(&b, TR(T3M_VALUE_INVALID, "Not valid"));
+ 			it->flags |= UI_ITEM_WARN;
++		} else if (t3p_check(&ed, NULL) == T3P_OK && !ui_svc_t3m_has_id(ed.own_id)) {
++			sb_str(&b, TR(T3M_VALUE_NO_ID, "No ID"));	// stored ready, but Listen can't start it: Own ID
++			it->flags |= UI_ITEM_WARN;
+ 		} else if (t3p_check(&ed, NULL) == T3P_OK) {
+ 			sb_str(&b, TR(T3M_VALUE_READY, "Ready"));
+ 		} else {
+@@ -445,7 +456,10 @@ static void ed_item(uint16_t i, ui_item_t *it)
+ 		}
+ 		break;
+ 	case E_ID:
+-		if (ed.own_id == 0) {
++		if (ed.own_id == 0 && !ui_svc_t3m_has_id(0)) {
++			sb_str(&b, TR(T3M_VALUE_RADIO_ID_NONE, "Radio's: none"));	// the radio has no DMR ID
++			it->flags |= UI_ITEM_WARN;
++		} else if (ed.own_id == 0) {
+ 			sb_str(&b, TR(T3M_VALUE_RADIO_ID, "Radio's ID"));
+ 		} else {
+ 			sb_u32(&b, ed.own_id, 1);
+diff --git a/docs/spec/debuglink.md b/docs/spec/debuglink.md
+index ac940d60..bce04bb0 100644
+--- a/docs/spec/debuglink.md
++++ b/docs/spec/debuglink.md
+@@ -382,7 +382,7 @@ short. View 5: the `cps.*` and `cpsf.*` keys moved from `storage` to `cps` (27),
+ | 37 | `p25_trunk` | the P25 trunking follower on a trunked channel ([p25-trunking.md](p25-trunking.md) 7): `p25t.built` (0 without `CONFIG_P25_TRUNK`, and nothing else) `p25t.on` (a trunked channel runs), the follower's view `p25t.state` (`P25_FOLLOW_*`: 0 off, 1 hunting, 2 on a control channel, 3 on a voice channel) `cc cc_hz voice_hz nac wacn sysid rfss site` (the control channel tried or held and the system heard; `wacn` 4294967295, `sysid` 65535, `rfss`/`site` 255 until heard), the call followed now or last `tg src dst unit_call enc`, `idens learned refused refused_tg fallback`, counters `blocks crc_fail crc_taken mfr mbt mbt_op pdu_other grants follows enc_skip tdma no_iden wrong_sys hunts cc_lost voice_lost wrong_call` (from the channel's start; `crc_taken` the blocks taken with a failed CRC, the channel's Accept invalid CRC), `p25t.unverified` (1 while the last block taken failed it: the transmit side waits), and the radio core's `retunes untuned skips` (RESET_COUNTERS zeroes these three). The transmit side ([p25-trunking.md](p25-trunking.md) 5): `p25t.tx` (1: on), `reg` (`P25_REG_*`: 0 off, 1 idle, 2 waiting, 3 affiliating, 4 registered and affiliated, 5 denied, 6 retrying, 7 no inbound frequency), `req` (`P25_REQ_*`: 0 idle, 1 waiting, 2 queued, 3 talking on the grant, 4 denied, 5 no answer, 6 unusable channel), `aff_tg` (the group affiliated), `talk_hz` (where it last transmitted on a grant), `deny_svc deny_reason` (the last deny's request opcode and reason), counters `reg_tx reg_ok aff_tx aff_ok req_tx req_grant denials queued timeouts send_fail inb_busy` (8 bits, from the channel's start) and the radio core's `bursts burst_refused` (inbound bursts keyed, and refused by the transmit checks) |
+ | 38 | `nxdn` | NXDN conventional on the channel ([nxdn.md](nxdn.md) 6): `nxdn.built` (0 without `CONFIG_NXDN`, and nothing else) `nxdn.on` (the engine runs on this channel), the call heard now or last `nxdn.rx played enc unit late ran src dst emergency` (`src` 0: not known yet; `dst` a group, or a unit when `unit` is 1), `nxdn.tx` (`air_tx_state_t`: 0 idle, then priming, on, ending, done), `nxdn.deny` (`tx_deny_t` of the last refusal), the provider's fit (`AIR_FIT_*`, 3.28) at the rate in use and at each rate `nxdn.fit fit4800 fit9600`, the settings `nxdn.rate rx_ran tx_ran rx_gid unit_id unit_call tx_dst tx_emergency` (as op 40), while the engine runs the parameters it runs on `nxdn.run.rate rx_ran tx_ran rx_gid unit_id unit_call tx_dst` (a stored NXDN channel's own, [nxdn-codeplug.md](nxdn-codeplug.md), else the settings), counters `nxdn.begins begin_fails rx_calls tx_calls tx_filler frames lich_fail sacch_fail facch_fail voice voice_held fec_bits ran_rejects rx_chunks tx_underruns tx_syms`. The voice path is the DMR side's (`ambe.*` in `dmr_stats`). RESET_COUNTERS zeroes the counters |
+ | 39 | `power` | the transmit power's keys, empty on a radio without them: `tx_drive` (radios with `hal_radio_t.tx_drive_level`) the PA drive of each power level at the channel's transmit frequency, lowest first, `/` between (0: the level doesn't transmit there); `pa_keyup` (radios with the DMR PA key-up, [pa-keyup.md](pa-keyup.md)) its constants (RADIO op 37), `pa_keyup.limits` the board's limits and `pa_keyup.last` the last key-up (op 37 below). In section 0 until view version 6, where they made it outgrow a reply |
+-| 40 | `t3_mgr` | the Tier III System Manager's Listen (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3m.built=0` and nothing else): `t3m.built` (1), the service's counts `t3m.listens busy loaded unusable` (Listen asked for; refused as busy; jobs that staged a usable system; jobs that found none) `t3m.last` (the profile last asked for, -1 none) `t3m.running` (the profile listened to now, -1 none), the system staged `t3m.staged_sys staged_ctrl staged_chans staged_sites staged_listen_only`, the engine `t3m.on state unavail`, the radio core's starts `t3m.starts started refused` and `t3m.last_fail` (`none`, `no_control`, `no_id`: why the last start found nothing to hunt on), `t3m.stops stop_why` (why the engine last stopped: `none`, `user`, `channel`, `scan`, `dual`, `vfo`, `reload`, `restart`), `t3m.scan_ended` (scans and dual watches a start ended), `t3m.reloads` (engines a codeplug reload stopped and started again), `t3m.hunts sent`. Counts only: no IDs, no frequencies |
++| 40 | `t3_mgr` | the Tier III System Manager's Listen (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3m.built=0` and nothing else): `t3m.built` (1), the service's counts `t3m.listens busy loaded unusable no_id` (Listen asked for; refused as busy; jobs that staged a usable system; jobs that found none; Listen refused in the menu for want of an ID) `t3m.radio_id_set` (1: the radio has a DMR ID; a builtin codeplug has none) `t3m.last` (the profile last asked for, -1 none) `t3m.running` (the profile listened to now, -1 none), the system staged `t3m.staged_sys staged_ctrl staged_chans staged_sites staged_listen_only staged_own_id_set` (1: its record names an Own ID; 0: it takes the radio's), the engine `t3m.on state unavail`, the radio core's starts `t3m.starts started refused` and `t3m.last_fail` (`none`, `no_control`, `no_id`: why the last start found nothing to hunt on), `t3m.stops stop_why` (why the engine last stopped: `none`, `user`, `channel`, `scan`, `dual`, `vfo`, `reload`, `restart`), `t3m.scan_ended` (scans and dual watches a start ended), `t3m.reloads` (engines a codeplug reload stopped and started again), `t3m.hunts sent`. Counts only: no IDs, no frequencies |
+ | 41 | `dmrip` | the debug link over the air (7), only in builds with `CONFIG_DEBUGLINK_DMRIP` (other builds answer the section number with BAD_ARG, out of range): `dmrip.built` (1) `dmrip.id` (the DMR ID the radio answers to) `dmrip.port dmrip.key` (`uid`, `set` or `none`) `dmrip.session dmrip.counter`, counters `dmrip.rx busy bad_auth not_ours old repeats gone refused answered chunks dropped hello`, and the detour runner `detour.phase` (0 idle, 1 arming, 2 clear, 3 running, 4 returning) `detour.left_ms detour.items detour.failed detour.result detour.runs` |
+ 
+ With `CONFIG_KEY_ASSIGN` and at least one assignable key, `link` also reports `key.first.bit` (the first
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 79909f2d..66e636fc 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -12151,7 +12151,7 @@ static bool t3m_save(uint8_t n, const t3p_t *p)
+ }
+ 
+ // What the System Manager's Listen does (ui_t3mgr.c act_select): only a usable, listen-only slot is started
+-typedef enum { T3M_STARTED, T3M_REFUSED_DRAFT, T3M_REFUSED_TX, T3M_BUSY, T3M_JOB_FAILED } t3m_listen_t;
++typedef enum { T3M_STARTED, T3M_REFUSED_DRAFT, T3M_REFUSED_TX, T3M_REFUSED_NO_ID, T3M_BUSY, T3M_JOB_FAILED } t3m_listen_t;
+ static t3m_listen_t t3m_listen(uint8_t n, uint32_t ms)
+ {
+ 	ui_t3m_slot_t s;
+@@ -12162,6 +12162,10 @@ static t3m_listen_t t3m_listen(uint8_t n, uint32_t ms)
+ 	if (!s.usable) {
+ 		return T3M_REFUSED_DRAFT;
+ 	}
++	if (s.no_id) {
++		ui_svc_t3m_no_id();
++		return T3M_REFUSED_NO_ID;
++	}
+ 	int before = n_ev;
+ 	if (!ui_svc_t3m_select(n)) {
+ 		return T3M_BUSY;
+@@ -12433,12 +12437,123 @@ static void test_t3m_listen_sequences(void)
+ 	t3m_reset();
+ 	t3_cp_done();
+ }
++
++// The physical DM-32UV after Listen (research/29d, section 12): builtin codeplug, so no DMR ID (codeplug_dmr_id reads
++// one only from an OpenFW codeplug, and RADIO_DMR_ID_DEFAULT is 0), and a profile whose Own ID is the radio's (0, every
++// profile's default). The fixture's own ID (9996543) had hidden it in every other test. Started as the Phase 10.3 menu
++// starts it (only usable and listen only checked): t3_begin finds no ID and refuses. The exact signature read on the
++// radio: on 0, state off, own_id 0, hunts 0, ticks 0, sys 0, unavail 1, rx_hz the conventional channel's, no queue drop
++static void t3m_builtin_profile(t3p_t *p, uint32_t own_id)
++{
++	t3m_base(p, "OWNER SHAPE");
++	p->own_id = own_id;
++	for (uint8_t g = 0; g < 3; g++) {
++		char nm[8] = "SITE A";
++		nm[5] = (char)('A' + g);
++		t3m_site(p, nm, (uint16_t)(g + 1u), g, false);
++		t3m_chan(p, (uint16_t)(2u * g + 1u), T3M_RX(2u * g), 0, true, g);
++		t3m_chan(p, (uint16_t)(2u * g + 2u), T3M_RX(2u * g + 1u), 0, false, g);
++	}
++}
++
++static void test_t3m_builtin_no_id(void)
++{
++	start();
++	setup_codeplug();
++	req(RREQ_ZONE, 0);
++	run(100);
++	static t3p_t p;
++	unsigned sent = sim.air_count;
++	t3m_reset();
++	// Run first in main: just powered on, no engine has run (radio_t3v and the engine's counters are cleared only by
++	// t3_begin starting one; a refused start leaves the last engine's, which is why the radio shows hunts=0)
++	// The builtin codeplug: no ID in it (as codeplug.c's codeplug_dmr_id for any source but OpenFW)
++	source = CODEPLUG_BUILTIN;
++	own_dmr_id = 0;
++	cp_serial++;		// read again: load_own_id
++	run(500);
++	CHECK(sm.view.dmr.own_id == 0 && codeplug_source() == CODEPLUG_BUILTIN);
++	t3m_builtin_profile(&p, 0);
++	CHECK(t3p_check(&p, NULL) == T3P_OK && t3m_save(4, &p));
++	ui_t3m_slot_t sl;
++	ui_svc_t3m_slot(4, &sl);
++	// Ready as stored (t3p_check passes, a control channel), but no ID to start with: the menu says so (0008). Phase 10.3
++	// showed it Ready and started it
++	CHECK(sl.used && sl.usable && sl.ready && !sl.tx && sl.no_id);
++	ui_t3m_diag_t d0, d1;
++	ui_svc_t3m_diag(&d0);
++	CHECK(t3m_listen(4, 600) == T3M_REFUSED_NO_ID && t3m_off());
++	ui_svc_t3m_diag(&d1);
++	CHECK(d1.no_id == d0.no_id + 1u && d1.listens == d0.listens && t3m_qdrop == 0);
++	uint32_t ch_hz = sm.view.ch.rx_hz;
++	radio_t3_mgr_t was = radio_t3v.mgr;
++	// Phase 10.3's Listen (only usable and listen only checked), as the service still allows: the job runs and the
++	// start is posted, and the radio core refuses it. This is the radio's exact signature
++	CHECK(ui_svc_t3m_select(4));
++	t3m_pump(600);
++	const radio_t3_setup_t *st = radio_t3_staged();
++	CHECK(st->sys == 4 && st->cfg.nctrl == 3 && st->nchans == 6 && (st->cfg.opts & T3_OPT_LISTEN_ONLY) != 0);
++	CHECK(!radio_t3v.on && radio_t3v.state == T3_OFF && radio_t3v.own_id == 0 && radio_t3v.hunts == 0 &&
++	      radio_t3v.ticks == 0 && radio_t3v.sys == 0 && radio_t3v.unavail && radio_t3v.rx_hz == ch_hz &&
++	      radio_t3v.csbk == 0 && radio_t3v.sent == 0 && radio_t3v.ra_tries == 0 && t3m_qdrop == 0);
++	// ... and 0007's diagnostics name it: no ID, though the control table was there (unavail alone says neither)
++	CHECK(radio_t3v.mgr.starts == was.starts + 1u && radio_t3v.mgr.refused == was.refused + 1u &&
++	      radio_t3v.mgr.last_fail == RADIO_T3_FAIL_NO_ID);
++	ui_t3m_mon_t m;
++	ui_svc_t3m_monitor(&m);
++	CHECK(!m.on && m.last_fail == RADIO_T3_FAIL_NO_ID && m.sys == -1);
++	printf("# builtin, radio ID 0, Own ID radio's: on=%u state=%u own_id=%u hunts=%u ticks=%u sys=%u unavail=%u "
++	       "rx_hz=%u last_fail=%u nctrl=%u\n", radio_t3v.on, radio_t3v.state, (unsigned)radio_t3v.own_id,
++	       (unsigned)radio_t3v.hunts, (unsigned)radio_t3v.ticks, radio_t3v.sys, radio_t3v.unavail,
++	       (unsigned)radio_t3v.rx_hz, radio_t3v.mgr.last_fail, st->cfg.nctrl);
++
++	// The lab identity in the profile itself (Own ID typed in Edit): the same radio hunts, listen only
++	t3m_builtin_profile(&p, 1234567u);
++	CHECK(t3m_save(4, &p));
++	CHECK(t3m_listen(4, 600) == T3M_STARTED && t3m_hunting(4) && radio_t3v.own_id == 1234567u);
++	ui_svc_t3m_stop();
++	t3m_pump(100);
++	// The fixture's identity (an OpenFW codeplug with a DMR ID) and the profile inheriting it: hunts
++	source = CODEPLUG_OPENFW;
++	own_dmr_id = 9996543;
++	cp_serial++;
++	run(500);
++	t3m_builtin_profile(&p, 0);
++	CHECK(t3m_save(4, &p));
++	CHECK(t3m_listen(4, 600) == T3M_STARTED && t3m_hunting(4) && radio_t3v.own_id == 9996543u);
++	ui_svc_t3m_stop();
++	t3m_pump(100);
++	// unavail=1 alone tells neither cause: no control channel with an ID, and neither, give it too (the check takes
++	// the control channels first)
++	radio_t3_reset(radio_t3_staged());
++	req(RREQ_T3, RADIO_T3_START);
++	run(100);
++	CHECK(radio_t3v.unavail && radio_t3v.mgr.last_fail == RADIO_T3_FAIL_NO_CTRL && radio_t3v.own_id == 9996543u);
++	source = CODEPLUG_BUILTIN;
++	own_dmr_id = 0;
++	cp_serial++;
++	run(500);
++	radio_t3_reset(radio_t3_staged());
++	req(RREQ_T3, RADIO_T3_START);
++	run(100);
++	CHECK(radio_t3v.unavail && radio_t3v.mgr.last_fail == RADIO_T3_FAIL_NO_CTRL && radio_t3v.own_id == 0);
++	source = CODEPLUG_OPENFW;
++	own_dmr_id = 9996543;
++	cp_serial++;
++	run(500);
++	CHECK(sim.air_count == sent && radio_t3v.sent == 0);
++	t3m_reset();
++	t3_cp_done();
++}
+ #endif
+ 
+ int main(void)
+ {
+ 	test_tx_limit_op();
+ 	test_startup();
++#if CONFIG_T3_MGR
++	test_t3m_builtin_no_id();	// early: as at power on, before any test has run an engine (t3m keeps its counters)
++#endif
+ #if CONFIG_SATELLITE_TLE
+ 	test_satellite_override();
+ #if CONFIG_FM_TX_TONES
+diff --git a/tests/host/sim/t3m_sim.c b/tests/host/sim/t3m_sim.c
+index 15803fe9..116e85ba 100644
+--- a/tests/host/sim/t3m_sim.c
++++ b/tests/host/sim/t3m_sim.c
+@@ -212,9 +212,13 @@ void ui_svc_t3m_slot(uint8_t n, ui_t3m_slot_t *s)
+ 	memcpy(s->name, slot_p.name, sizeof s->name);
+ 	s->usable = t3m_sim_usable(n, NULL, NULL);
+ 	s->ready = s->usable;
++	s->no_id = s->usable && !ui_svc_t3m_has_id(slot_p.own_id);
+ 	s->running = t3m_sim.running == (int8_t)n;
+ }
+ 
++bool ui_svc_t3m_has_id(uint32_t own_id) { return own_id != 0 || !t3m_sim.no_radio_id; }
++void ui_svc_t3m_no_id(void) { t3m_sim.no_id_refusals++; }
++
+ bool ui_svc_t3m_read(uint8_t n, t3p_t *p, bool *tx)
+ {
+ 	if (n >= T3P_SYSTEMS || !store[n].used || !t3p_decode(store[n].sys, store[n].len, p, tx))
+diff --git a/tests/host/sim/t3m_sim.h b/tests/host/sim/t3m_sim.h
+index f10b21fe..720e6091 100644
+--- a/tests/host/sim/t3m_sim.h
++++ b/tests/host/sim/t3m_sim.h
+@@ -19,6 +19,8 @@ typedef struct {
+ 	bool call_private;
+ 	int16_t level_dbm;
+ 	uint32_t csbk, crc_bad, grants, followed, returns, hunts, unmapped, foreign;
++	bool no_radio_id;		// the radio has no DMR ID (a builtin codeplug): a profile must name its Own ID
++	unsigned no_id_refusals;	// Listen refused for it (ui_svc_t3m_no_id)
+ 	uint8_t stop_why, last_fail;	// off: why (RADIO_T3_WHY_*, RADIO_T3_FAIL_*), as the radio core keeps them
+ 	unsigned saves, deletes, selects, stops;
+ 	unsigned writes;		// entry sets and removes the saves made
+diff --git a/tests/host/t3ViewTest.c b/tests/host/t3ViewTest.c
+index 1352fa7c..55dec209 100644
+--- a/tests/host/t3ViewTest.c
++++ b/tests/host/t3ViewTest.c
+@@ -40,6 +40,7 @@ void ui_svc_t3m_diag(ui_t3m_diag_t *d)
+ 	d->last = -1;
+ }
+ int ui_svc_t3m_running(void) { return -1; }
++bool ui_svc_t3m_has_id(uint32_t own_id) { return own_id != 0; }
+ static void mgr_section(const radio_view_t *v, dl_text_t *t)
+ {
+ 	(void)v;
+@@ -108,7 +109,8 @@ int main(void)
+ 	wide.mgr.stop_why = RADIO_T3_WHY_RESTART;
+ 	section(mgr_section, text, &full);
+ 	CHECK(!full && has(text, "t3m.built=1") && has(text, "t3m.listens=") && has(text, "t3m.staged_ctrl=") &&
+-	      has(text, "t3m.last_fail=no_control") && has(text, "t3m.stop_why=restart") && has(text, "t3m.sent="));
++	      has(text, "t3m.last_fail=no_control") && has(text, "t3m.stop_why=restart") && has(text, "t3m.sent=") &&
++	      has(text, "t3m.no_id=") && has(text, "t3m.radio_id_set=0") && has(text, "t3m.staged_own_id_set=1"));
+ #endif
+ 
+ 	printf("t3ViewTest: %d failures\n", failures);
+diff --git a/tests/host/t3mgrTest.c b/tests/host/t3mgrTest.c
+index f05b54ec..d40e75e2 100644
+--- a/tests/host/t3mgrTest.c
++++ b/tests/host/t3mgrTest.c
+@@ -103,6 +103,15 @@ static void off_dual(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_DUAL; }
+ static void off_vfo(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_VFO; }
+ static void off_reload(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_RELOAD; }
+ static void off_no_id(void) { one(); t3m_sim.last_fail = RADIO_T3_FAIL_NO_ID; }
++// A builtin codeplug: no DMR ID on the radio, and the profile's Own ID is the radio's
++static void no_radio_id(void) { one(); t3m_sim.no_radio_id = true; }
++static void own_id_given(void)
++{
++	t3p_t p = lab(0, "LAB A");
++	p.own_id = 1234567u;
++	t3m_sim_put(0, &p, false);
++	t3m_sim.no_radio_id = true;
++}
+ static void off_user(void) { one(); t3m_sim.stop_why = RADIO_T3_WHY_USER; }
+ static void tx_record(void) { t3p_t p = lab(1, "OTHER TOOL"); t3m_sim_put(1, &p, true); }
+ static void busy(void) { one(); t3m_sim.busy = true; }
+@@ -302,6 +311,7 @@ static bool deleted0(void) { return t3m_sim.deletes == 1 && t3m_sim_record(0, NU
+ static bool kept0(void) { return t3m_sim.deletes == 0 && t3m_sim_record(0, NULL) != NULL; }
+ static bool started0(void) { return t3m_sim.selects == 1 && t3m_sim.running == 0; }
+ static bool not_started(void) { return t3m_sim.selects == 0 && t3m_sim.running < 0; }
++static bool refused_no_id(void) { return not_started() && t3m_sim.no_id_refusals == 1; }
+ static bool stopped(void) { return t3m_sim.running < 0 && t3m_sim.stops >= 1; }
+ static bool no_toggle_left(void)
+ {
+@@ -676,6 +686,15 @@ static const flow_t flows[] = {
+ 	{ "A record that may transmit is not started", tx_record, SYSTEMS "2 up ok", "toast=May_transmit:_not_started",
+ 	  not_started, NULL },
+ 	{ "Busy store refuses Listen", busy, SYSTEMS "ok ok", "screen=t3-system toast=Busy", not_started, NULL },
++	{ "No radio ID: the list says so", no_radio_id, SYSTEMS, "shows=No_ID", NULL, "no-id-list" },
++	{ "No radio ID: the actions open at Edit (Listen dimmed)", no_radio_id, SYSTEMS "ok",
++	  "screen=t3-system focus=Edit", NULL, NULL },
++	{ "No radio ID: Listen is refused and says why", no_radio_id, SYSTEMS "ok up ok",
++	  "screen=t3-system toast=No_radio_ID:_set_Own_ID_in_Edit", refused_no_id, "no-id-toast" },
++	{ "No radio ID: Edit shows it at Status and Own ID", no_radio_id, EDITD D6,
++	  "screen=t3-edit focus=Own_ID shows=Radio's:_none shows=No_ID", NULL, "no-id-edit" },
++	{ "No radio ID: an Own ID of its own starts it", own_id_given, SYSTEMS "ok ok",
++	  "screen=t3-monitor shows=On_control_channel", started0, NULL },
+ 	{ "Listening shows in the list", listening, SYSTEMS, "shows=Listening", NULL, NULL },
+ 	{ "Monitor: camped", listening, SYSTEMS "up ok",
+ 	  "screen=t3-monitor shows=On_control_channel shows=LAB_A shows=LCN_3 shows=-87_dBm", NULL, "monitor" },
+-- 
+2.43.0
+
