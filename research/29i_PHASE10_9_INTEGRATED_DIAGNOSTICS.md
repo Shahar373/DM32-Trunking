@@ -228,7 +228,7 @@ identical. The 0007–0010 patch hashes are in `SYSMGR_P109_MANIFEST.txt`.
 | Queue / overflow | `hrc7000DmrTest` `test_event_overflow` (upstream: a full event queue counted); `dmrRxViewTest`: `dmrrx.overflow` from its own field, at UINT32_MAX | PASS |
 | Diagnostic protocol | `dmrRxViewTest` (on and off; widest reply 759 of 1002 B; privacy), `t3ViewTest` (`t3m.diag=5`) | PASS |
 | Lab tool | `test_dm32_lab` (19): availability, walk fallback, epochs, AC7 guard, reference gate | PASS |
-| Windows tooling | `Invoke-PsKitTests.ps1` (lab kit), `Invoke-SysmgrP109Tests.ps1` (PROPOSED kit) | Windows CI (§8) |
+| Windows tooling | `Invoke-PsKitTests.ps1` (lab kit), `Invoke-SysmgrP109Tests.ps1` (PROPOSED kit) | PASS (Windows CI, §8) |
 | UI regression | `tests/sysmgr/run.sh` (440 flows) | PASS |
 | Profile persistence / rollback | `test_sysmgr_p109_prep` (6): both profiles, rehearsals a..n, refusals | PASS |
 | RX-only negative controls | `check-no-rf.sh` on A and B; AC7 on `lab_no_rf=0`; kit refuses while PROPOSED; APPROVED without approval file still refuses | PASS (CI for the PowerShell part) |
@@ -250,7 +250,7 @@ Run in this container on 2026-12-05 against overlay `b8e4341c`.
 | Overlay host tests touched by 0011 (hrc7000DmrTest, RxStats, dmrRxViewTest on and off, t3ViewTest) | PASS, re-run at the end |
 | `fw-variants --repro` (5 variants, twice) | PASS: `.bin` and stripped ELF identical |
 | Cross-board builds with `CONFIG_DMR_RX_STATS=y` (dm32, dm1801pro, rt10, db25d) | PASS, 0 warnings |
-| Windows CI (`windows-ps`: lab kit, Phase 10 / 10.3 kits, PROPOSED 10.9 kit) | see the commit's CI run |
+| GitHub CI on `547f71e` (run 47549850959) | host PASS; `windows-ps` PASS: PowerShell kit 122/122, Phase 10 kit 120/120, Phase 10.3 kit 127/127, PROPOSED Phase 10.9 kit 30/30 |
 
 Not run: ARM boards (no ARM toolchain here); PowerShell locally (no `pwsh`: Windows CI only); anything on the radio;
 anything on air.
