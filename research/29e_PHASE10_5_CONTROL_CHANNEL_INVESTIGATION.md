@@ -8,7 +8,7 @@
 | Development | branch `claude/wizardly-meitner-1e2y20`, base `c692909` (patches 0001-0008) |
 | Symptom | with the radio ID set, Listen reaches HUNT; every control burst fails its CRC (`t3.csbk=0`, `t3.crc_bad=14320`, `t3.ticks=21020`, `t3.hunts=1`); the screen shows -40 to -80 dBm, one debug link read -101 dBm |
 | New | `firmware/patches/rx-only-sysmgr/0009-Tier-III-t3_rx_diag-counts-the-modem-s-CRC-flag-agai.patch` (diagnostics only), `tools/dmr-crc-ref.py` (independent CRC reference) |
-| Status | **root cause NOT determined.** No software defect found in the CRC check. The decisive check is a read-only reading on the radio (§13.1) |
+| Status | **root cause NOT determined.** No software defect found in the CRC check. The read-only reading on the radio (§15, 2026-12-05) shows the HR_C7000 itself fails the CRC at the same rate as the software: the software check is excluded. Signal distortion, the chip's receive configuration and a non-standard sender remain (§15.4); a controlled bench decides (§18) |
 
 Nothing was flashed or transmitted. No real network was captured. No update kit was prepared.
 
@@ -56,6 +56,11 @@ Nothing was flashed or transmitted. No real network was captured. No update kit 
 7. **RAS is not a cause here.**
    - Access control and authentication act on messages already decoded. A listen-only radio never registers.
    - A CRC failure happens before any of that (§11).
+8. **Physical result (§15, 2026-12-05):** the modem's own CRC count rose 20.2/s, the engine's 18.8/s, at a displayed
+   -41 dBm, with no queue loss and soft combining never succeeding. The HR_C7000 fails the CRC itself: the software
+   check is excluded. The errors are systematic. Open: signal distortion (overload, offset, multipath), the chip's
+   receive configuration, a non-standard sender. Historical SDRTrunk records (§16) suggest the signal is decodable
+   elsewhere; they are not a controlled comparison. Next: a synthetic standard TSCC on a closed bench (§18).
 
 ## 2. The receive pipeline
 
@@ -349,3 +354,157 @@ Read `view --section t3_rx_diag` after a minute of hunting:
 | Combined update kit (0007-0009) | **NO-GO** now: not prepared, as asked |
 | RF bench §13.3 | **NO-GO** until a written approval for transmitting into a closed bench |
 | Phase 11 | **NO-GO** until the control channel decodes (`t3.csbk > 0`) |
+
+## 15. Physical CRC diagnostic results (2026-12-05, installed firmware `31278dd3`)
+
+The read-only BEFORE/AFTER check of §13.1, run by the owner on the radio. Listen with the Own ID, hunting. Nothing
+was flashed, configured or transmitted.
+
+### 15.1 Readings
+
+| Counter | Scope | Before | After | Δ | Window | Rate |
+|---|---|---|---|---|---|---|
+| `diag` line 3 `crc` (modem flag) | every deframed burst with a CRC-16 or Golay failure, every CC, every kind (CSBK, MBC, data header, PI) | 601 | 1836 | 1235 | 61.091 s | **20.2 /s** |
+| `t3.crc_bad` (engine, software check) | CSBK/MBC header/data header bursts of the profile's CC that the engine took, at most one per burst | 584 | 1787 | 1203 | 63.932 s | **18.8 /s** |
+| `diag` `C` (control bursts deframed) | CSBK, MBC header and continuation, every CC | 579 | 1759 | 1180 | ~61 s | 19.3 /s |
+| `diag` `D` (data bursts deframed) | data headers and blocks | 25 | 101 | 76 | ~61 s | 1.2 /s |
+| `soft` t / c / x / s | failed control bursts taken for soft combining / combined / payload changed / stale | 589/489/105/0 | 1796/1487/307/0 | 1207/998/202/0 | ~61 s | |
+| `t3.csbk` (valid CSBK) | | 0 | 0 | 0 | | 0 |
+| `ov` (event queue overflow) | | 0 | 0 | 0 | | |
+| TX counters | | 0 | 0 | 0 | | |
+| State | | HUNT | HUNT | | | |
+| Displayed RSSI | screen, uncalibrated FD6818 (§6) | | -41 dBm | | | |
+
+### 15.2 Normalization: sampling interval and counter scope
+
+- The two windows differ by 2.8 s (read one after the other). Compare rates, not deltas: 20.2/s against 18.8/s.
+- A full outbound carries 33.3 bursts/s (two timeslots, 30 ms each). `C` + `D` = 20.6/s is about 62% of the slots:
+  the other slots were lost at sync, dwell boundaries or carried other types. Consistent with the 68% of §1.3.
+- **The chip fails at least 98% of what it deframes.** `crc` (1235) covers CSBK, MBC header and data header failures;
+  the data part `D` is at most 76. So at least 1159 of the 1180 control bursts failed in the chip. MBC continuation
+  blocks carry no CRC-16 (modem-hrc7000.md 2.7); the few that `C` counts make the true share higher.
+- **The engine sees about 97% of the chip's failures**, the difference is scope:
+
+| Why the engine counts fewer | Effect |
+|---|---|
+| 60 ms settle after each tune (`T3_SETTLE_MS`); the hunt retunes every 700 ms over three channels | about 8% of the bursts dropped before the check |
+| only the profile's CC (1); `C` and `crc` count every CC | a neighbor on another CC is in `crc`, not `t3.crc_bad` |
+| MBC continuations are not counted alone | counted in `C`, not in `t3.crc_bad` |
+| different windows (61.1 s against 63.9 s) | handled by the rates |
+
+- The engine counts data headers as well. It never counts a burst twice.
+- `ov` 0: no burst was lost in the event queue. The engine received what the modem gave.
+
+**Conclusion of the counters:** the HR_C7000 itself fails the CRC at the same rate as the software. The software
+check is not where the CRC is lost. By §13.1's table this is the first row: the chip fails the CRC.
+
+### 15.3 Soft combining
+
+1207 failed control bursts were combined with their earlier copies (998 combined, 202 changed a payload, 0 stale).
+**None became valid** (`t3.csbk` 0). Hundreds of repeats of the same CSBK at a strong level, combined, never give a
+valid CRC. Random noise would be corrected by combining at this level. The errors are the same in every copy:
+systematic, not random.
+
+### 15.4 Hypotheses
+
+| # | Hypothesis | Verdict | Evidence |
+|---|---|---|---|
+| H1 | The engine's software check, the RX RAM octet layout or the driver's octet copy | **Not supported** | the chip fails independently at the same rate (§15.2). The chip's check reads its own decoded bits, not the RX RAM copy, and its mask registers are the standard ones (§4) |
+| H2a | A weak or noisy signal | **Not supported** | -41 dBm displayed; sync, CC and slot type decode on 62% of the slots; combining never helps |
+| H2b | Overload, intermodulation, adjacent channel, multipath or simulcast delay spread, a frequency offset | **Unresolved** | a strong signal can still be distorted. -41 dBm is high for a handheld front end. Not measurable with the counters |
+| H3 | The HR_C7000 receive configuration (§17): WORK_MODE Tier II with the repeater bit, the DCDM receive (RF_MODE b11), the dynamic sync threshold, RX IQ invert, undocumented 0x370-0x37C | **Unresolved** | conventional DMR (voice LC, BPTC, RS) works on the same chip configuration, which argues against a gross configuration fault on the BPTC path. A configuration that affects only CSBK-type bursts is not known |
+| H4 | The sender is not a standard ETSI Tier III TSCC on the info bits: another CRC convention or mask, a scrambled or encrypted control channel, a vendor variant | **Unresolved; weakened by §16** | consistent with "every copy wrong in the same way". §16's historical SDRTrunk records say another receiver decoded CSBKs with PASSED on most records, which argues against an unreadable signal, if PASSED means a standard CRC (§16.2) |
+| H5 | RAS, authentication, access control | **Not a cause** | they act on decoded messages; the CRC fails before (§11) |
+
+No root cause is claimed. H1 and H2a are excluded by measurement. H2b, H3 and H4 remain. Only a controlled signal
+separates them: the bench of §18.
+
+## 16. Historical SDRTrunk evidence (aggregate, owner's report)
+
+### 16.1 The numbers
+
+| Item | Value |
+|---|---|
+| Log records | 852,109 |
+| CSBK-labelled records | 223,884 |
+| PASSED / FAILED | 220,127 / 3,757 (98.32% PASSED) |
+| Records with an explicit CRC error | 39,973 |
+| PASSED records that contain an explicit CRC error | 382 |
+| Sync loss records | 18,046 |
+| Reported ETSI version range | 1.7.1-1.9.1 |
+
+### 16.2 What it can and cannot show
+
+| Limitation | Consequence |
+|---|---|
+| PASSED is SDRTrunk's validity label, not an independently checked standard CRC. 382 PASSED records carry an explicit CRC error, so PASSED is not "CRC-16 verified" for every record | the 98.32% is an upper bound on standard-CRC-valid CSBKs. What PASSED means in the source is reviewed in `29f` §4 |
+| Unknown SDRTrunk version and its "ignore CRC" setting | if CRC were ignored, PASSED says nothing about the CRC |
+| No BER, SNR or corrected-bit counts | a CSBK passed only after correction cannot be told from a clean one |
+| Historical aggregate, other times, other receiver, antenna and place | not a simultaneous comparison; propagation and overload differ |
+| The "ETSI version" | most likely decoded from the air (C_ALOHA's Version field), not a property of SDRTrunk; see `29f` §6 |
+
+What it suggests, if PASSED means a standard CRC check for most records: the network's CSBKs are decodable with
+the standard CRC by a soft-decision software receiver. Then H4 (a non-standard sender) loses weight and H2b/H3 (this
+radio's receive path at this place) gain. What it does not show: that the HR_C7000 path is defective, or that the
+signal at the radio was the same. Not a proof either way.
+
+## 17. HR_C7000 receive configuration against its documented interface
+
+From `docs/spec/modem-hrc7000.md` (the pinned upstream's register record) and `drivers/modem/hrc7000/hrc7000.c`.
+What each item could do to CSBK bursts that conventional reception would not show:
+
+| Register | Value | Documented meaning | Risk for a TSCC | How to test |
+|---|---|---|---|---|
+| WORK_MODE 0x100 | 0x6E | DMR, Tier II, timeslot, layer 2, **is_repeater**, aligned, slot 1 | Tier III is a layer-3 mode in the chip (0x73/0x76/0x77, 2.9). Layer 2 should deframe CSBKs alike; whether the repeater bit or Tier II changes CSBK handling is undocumented | bench: the synthetic TSCC must camp with 0x6E (§18 step 1). Changing WORK_MODE is not done here |
+| RF_MODE 0x104 | 0x03269860 | AF receive, RX IQ invert (b15), dynamic sync threshold (b12), DCDM second receive channel (b11), two-point TX | b11 runs the DCDM set-up on a repeater (two-frequency) channel; its effect there is not measured (open question 7). IQ inversion would break every burst, not only CSBKs | bench comparison with b11 on and off needs a lab build: not now |
+| THRESHOLD_VALUE 0x120 | 0x0978786F | sync ratio, low/high sync threshold, signal detect | affects sync, not the info bits once synced | §15 shows sync works |
+| RECV_BS_SYNC 0x144/0x148 | BS data sync + b31 | standard | a wrong sync would deframe nothing | `C` counts deframed bursts |
+| CSBK/MBC/DATAH masks 0x364-0x36C | 0xA5A5 / 0xAAAA / 0xCCCC | standard (datasheet resets wrong, overwritten) | a wrong mask fails every CSBK: **checked by the synthetic vectors** (the chip must pass `aloha_valid` and fail `crc_no_mask`) | §18 steps 1-2 |
+| 0x370-0x37C | 0xF0, 0x1FF, 0x10F, 0 | undocumented | unknown | not changed; recorded |
+| LOCAL_CC 0x384 | CC, cc_opt | CC filter | CC works (§15) | |
+| RF_RECV_DELAY 0x1B4 | 0x36B0 | 1.4 ms, datasheet says 0.2 ms in AF mode | timing of the receive window; voice works | open question 3 |
+| AF input / RX_IF_FREQ | AF mode, no offset compensation | a DC step reads as a frequency offset | a carrier offset shifts the 4FSK decision levels: the outer symbols survive, the inner ones fail. BPTC info bits would suffer, sync (outer symbols only) would not | bench: the synthetic TSCC with a deliberate offset (§18 step 6) |
+
+The chip leaves no raw symbols for the CPU on the Tier III path. The firmware has a discriminator tap
+(`hrc7000_air.c`, `CONFIG_AIR_RAW`, `rfoundry_debug.py air tap`), which would let the PC decode the radio's own
+received 4FSK with an independent decoder and so separate H3 (the chip's deframer) from H2b/H4 (the signal). It is
+not in the installed build. A lab build with it (NXDN + AIR_RAW on the sysmgr configuration) measures **485,296 B**
+(+30,796 B; RAM 156,720 B, +3,624 B): it does **not fit** the 111-sector window (454,656 B). Not proposed without a
+separate review; the window is not widened.
+
+## 18. Next controlled laboratory validation (planned only)
+
+`tools/dmr-tscc-synth.py` builds a standard TSCC from TS 102 361-1/-4 alone (CRC by polynomial division, BPTC,
+Golay(20,8), CACH TACT and short LC, BS data sync, 4FSK with RRC 0.2) and a seamless IQ loop for the Pluto's cyclic
+buffer. `tests/tools/test_tscc_synth.py` checks every layer against the firmware's own decoders (25-case corpus, the
+stream, encoders bit for bit): all agree. Invented system (Large, net 3, site 1, C_SYScode 0x8C05), CC 1, MS 0.
+
+| Step | Signal | Expect if the radio is sound | If not |
+|---|---|---|---|
+| 0 | the IQ loop on the RSP1B, decoded by SDRTrunk and by the PC tools (independent of the radio) | both decode C_ALOHA, CRC valid | the generator or the bench is wrong: stop |
+| 1 | valid TSCC, -60 dBm at the antenna port | CAMPED; `diag` `crc` flat; `t3.csbk` rising | **H3**: the chip fails a standard signal |
+| 2 | `--fault no_mask` | chip `crc` rises, HUNT | the chip's mask is not the standard one |
+| 3 | `--fault flip` / `noise` | HUNT, `crc` rises | |
+| 4 | levels -40 to -120 dBm, 5 dB steps | camps down to the sensitivity; at -40 to -30 dBm watch for overload | overload at the owner's -41 dBm supports H2b |
+| 5 | one timeslot only, then both | camps | |
+| 6 | a carrier offset of ±200, ±500, ±1000 Hz | camps to some offset; record the limit | a small limit supports H2b (offset) |
+| 7 | the same IQ through SDRTrunk on the RSP1B in parallel | both decode | a simultaneous two-receiver comparison (29f §7) |
+
+Strict CRC stays on in every step. RX-only protections stay. Needs a written approval for transmitting into a closed,
+screened bench at the lowest power, ≥ 60 dB attenuation, on an approved test frequency. Until then: NO-GO.
+
+Read-only now (no flashing): sample `diag` line 5's raw `RX_TYPE_INFO` several times while hunting. b29 (Golay) clear
+with b26 (CRC-16) set says the slot type decodes and only the BPTC payload fails, which locates the errors in the
+info bits.
+
+## 19. GO / NO-GO after the physical results
+
+| Item | Verdict |
+|---|---|
+| Root cause | **not determined.** The software check is excluded (H1); weak noise is excluded (H2a); H2b, H3, H4 open |
+| Read-only `diag` line 5 sampling | **GO** |
+| Bench validation §18 | **NO-GO** until written approval for a closed-bench transmission |
+| A lab build with the discriminator tap | **NO-GO**: exceeds the 111-sector window by 30,640 B |
+| Patch 0009 | **GO for review** (unchanged) |
+| Update kit | **NO-GO**: not prepared, as asked |
+| Phase 11 | **NO-GO** until `t3.csbk > 0` on a standard signal |
