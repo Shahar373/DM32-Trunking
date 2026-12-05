@@ -1,0 +1,7 @@
+conf_max	groups	confident_failures	dominant	dominant_share
+2	0	0	0	0.000
+4	2	4	4	1.000
+8	2	56	56	1.000
+12	3	181	175	0.967
+16	12	401	354	0.883
+20	16	614	514	0.837

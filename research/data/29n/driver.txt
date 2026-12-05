@@ -1,0 +1,9 @@
+== 31278dd3 (installed): exit 0
+fresh tap (b18 set):   B bursts handed up as A 0, as B (repaired) 2, as given 1
+stale tap (b18 clear): B bursts handed up as A 2, as B (repaired) 0, as given 1
+characterization: as recorded
+
+== 29fce304 (Patch 0014): exit 0
+fresh tap (b18 set):   B bursts handed up as A 0, as B (repaired) 2, as given 1
+stale tap (b18 clear): B bursts handed up as A 2, as B (repaired) 0, as given 1
+characterization: as recorded
