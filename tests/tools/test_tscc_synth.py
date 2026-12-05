@@ -100,9 +100,12 @@ class AgainstFirmware(unittest.TestCase):
         for c, line in zip(cases, got):
             f = line.split()
             st_ok, cc, dt, corr, pay, crc = f[1] == "1", int(f[2]), int(f[3]), int(f[4]), f[5], f[6] == "1"
+            e = c["expect"]
+            if e == "reject_slot_type":
+                self.assertNotEqual((st_ok, cc, dt), (True, c["cc"], c["dt"]), c["name"])
+                continue
             self.assertTrue(st_ok, c["name"])
             self.assertEqual((cc, dt), (c["cc"], c["dt"]), c["name"])
-            e = c["expect"]
             if c["name"].startswith("aloha_version_"):
                 self.assertEqual(int(f[13]), int(c["name"][-1]), c["name"])   # the parser reads the field back
             if c["name"].startswith("fec_") and e == "accept":

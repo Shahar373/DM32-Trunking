@@ -59,8 +59,8 @@ Nothing was flashed or transmitted. No real network was captured. No update kit 
 8. **Physical result (§15, 2026-12-05):** the modem's own CRC count rose 20.2/s, the engine's 18.8/s, at a displayed
    -41 dBm, with no queue loss and soft combining never succeeding. The HR_C7000 fails the CRC itself: the software
    check is excluded. The errors are systematic. Open: signal distortion (overload, offset, multipath), the chip's
-   receive configuration, a non-standard sender. Historical SDRTrunk records (§16) suggest the signal is decodable
-   elsewhere; they are not a controlled comparison. Next: a synthetic standard TSCC on a closed bench (§18).
+   receive configuration, a non-standard sender. Historical SDRTrunk records (§16) do not decide it: SDRTrunk's
+   PASSED includes learned non-standard CRC residuals (29f). Next: a synthetic standard TSCC on a closed bench (§18).
 
 ## 2. The receive pipeline
 
@@ -413,7 +413,7 @@ systematic, not random.
 | H2a | A weak or noisy signal | **Not supported** | -41 dBm displayed; sync, CC and slot type decode on 62% of the slots; combining never helps |
 | H2b | Overload, intermodulation, adjacent channel, multipath or simulcast delay spread, a frequency offset | **Unresolved** | a strong signal can still be distorted. -41 dBm is high for a handheld front end. Not measurable with the counters |
 | H3 | The HR_C7000 receive configuration (§17): WORK_MODE Tier II with the repeater bit, the DCDM receive (RF_MODE b11), the dynamic sync threshold, RX IQ invert, undocumented 0x370-0x37C | **Unresolved** | conventional DMR (voice LC, BPTC, RS) works on the same chip configuration, which argues against a gross configuration fault on the BPTC path. A configuration that affects only CSBK-type bursts is not known |
-| H4 | The sender is not a standard ETSI Tier III TSCC on the info bits: another CRC convention or mask, a scrambled or encrypted control channel, a vendor variant | **Unresolved; weakened by §16** | consistent with "every copy wrong in the same way". §16's historical SDRTrunk records say another receiver decoded CSBKs with PASSED on most records, which argues against an unreadable signal, if PASSED means a standard CRC (§16.2) |
+| H4 | The sender is not a standard ETSI Tier III TSCC on the info bits: another CRC convention or mask (for example an access-controlled one), a scrambled or encrypted control channel, a vendor variant | **Unresolved; the most consistent with the data** | "every copy wrong in the same way". §16: SDRTrunk's PASSED does not exclude it, because by default SDRTrunk turns a constant non-standard CRC into PASSED after two sightings (29f §4). If it holds, HUNT is the correct strict behavior: no bypass is proposed |
 | H5 | RAS, authentication, access control | **Not a cause** | they act on decoded messages; the CRC fails before (§11) |
 
 No root cause is claimed. H1 and H2a are excluded by measurement. H2b, H3 and H4 remain. Only a controlled signal
@@ -437,16 +437,19 @@ separates them: the bench of §18.
 
 | Limitation | Consequence |
 |---|---|
-| PASSED is SDRTrunk's validity label, not an independently checked standard CRC. 382 PASSED records carry an explicit CRC error, so PASSED is not "CRC-16 verified" for every record | the 98.32% is an upper bound on standard-CRC-valid CSBKs. What PASSED means in the source is reviewed in `29f` §4 |
+| PASSED is SDRTrunk's validity label, not an independently checked standard CRC (29f §4). By default SDRTrunk repairs one bit by CRC, and labels a CSBK PASSED once the same opcode has failed with the same CRC residual twice in about 2 minutes. MBC headers, data blocks and sync loss records are PASSED without a CRC check | the 98.32% is **not** a measure of standard-CRC-valid CSBKs. A network whose every CSBK fails the standard check with a constant residual would log close to the same split |
 | Unknown SDRTrunk version and its "ignore CRC" setting | if CRC were ignored, PASSED says nothing about the CRC |
 | No BER, SNR or corrected-bit counts | a CSBK passed only after correction cannot be told from a clean one |
 | Historical aggregate, other times, other receiver, antenna and place | not a simultaneous comparison; propagation and overload differ |
-| The "ETSI version" | most likely decoded from the air (C_ALOHA's Version field), not a property of SDRTrunk; see `29f` §6 |
+| The "ETSI version" | decoded from the air: C_ALOHA's Version field = 2, which TS 102 361-4 defines as V1.7.1 to V1.9.2 (29f §6). It describes the network's claim, not SDRTrunk, and our parser accepts every value |
 
-What it suggests, if PASSED means a standard CRC check for most records: the network's CSBKs are decodable with
-the standard CRC by a soft-decision software receiver. Then H4 (a non-standard sender) loses weight and H2b/H3 (this
-radio's receive path at this place) gain. What it does not show: that the HR_C7000 path is defective, or that the
-signal at the radio was the same. Not a proof either way.
+What it shows: the network's control channel is a DMR TSCC that a soft-decision receiver frames, with C_ALOHA
+Version 2. What it cannot show: whether those CSBKs pass the **standard** CRC. SDRTrunk's default learning makes a
+standard and a constant non-standard CRC look alike in an aggregate log (29f §4, black-box cases `crc_no_mask`,
+`crc_not_inverted`, `crc_swapped`, `crc_mbc_mask`: FAILED once, PASSED from the second sighting). The evidence
+therefore does not weaken H4, and does not separate H3 from H4. The question it leaves is answerable on the radio
+only by the residual class of 0009's `t3_rx_diag` (constant = a convention, scattered = distortion), installed later
+with its own approval, and on the bench (§18).
 
 ## 17. HR_C7000 receive configuration against its documented interface
 
@@ -476,7 +479,7 @@ separate review; the window is not widened.
 
 `tools/dmr-tscc-synth.py` builds a standard TSCC from TS 102 361-1/-4 alone (CRC by polynomial division, BPTC,
 Golay(20,8), CACH TACT and short LC, BS data sync, 4FSK with RRC 0.2) and a seamless IQ loop for the Pluto's cyclic
-buffer. `tests/tools/test_tscc_synth.py` checks every layer against the firmware's own decoders (25-case corpus, the
+buffer. `tests/tools/test_tscc_synth.py` checks every layer against the firmware's own decoders (27-case corpus, the
 stream, encoders bit for bit): all agree. Invented system (Large, net 3, site 1, C_SYScode 0x8C05), CC 1, MS 0.
 
 | Step | Signal | Expect if the radio is sound | If not |
@@ -505,6 +508,6 @@ info bits.
 | Read-only `diag` line 5 sampling | **GO** |
 | Bench validation §18 | **NO-GO** until written approval for a closed-bench transmission |
 | A lab build with the discriminator tap | **NO-GO**: exceeds the 111-sector window by 30,640 B |
-| Patch 0009 | **GO for review** (unchanged) |
+| Patch 0009 | **GO for review** (unchanged). Before any install, drop the residual's value `t3rx.last_res` in a separate patch (29f R4): it could carry access-control material |
 | Update kit | **NO-GO**: not prepared, as asked |
 | Phase 11 | **NO-GO** until `t3.csbk > 0` on a standard signal |

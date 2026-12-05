@@ -242,13 +242,17 @@ def corpus():
     good = pdu_from(al)
     cases = []
 
-    def add(name, pdu, expect, cc=1, dt=DT_CSBK, flips=(), rbits=0, note=""):
+    def add(name, pdu, expect, cc=1, dt=DT_CSBK, flips=(), rbits=0, note="", st_flips=()):
         b = burst(cc, dt, pdu, rbits)
         info_pos = list(range(98)) + list(range(166, 264))
+        st_pos = list(range(98, 108)) + list(range(156, 166))
         for f in flips:                        # f indexes the 196 BPTC bits as sent
             b[info_pos[f]] ^= 1
+        for f in st_flips:                     # f indexes the 20 slot type bits as sent
+            b[st_pos[f]] ^= 1
         cases.append({"name": name, "burst": bytes_from_bits(b).hex(), "pdu": pdu.hex(), "cc": cc, "dt": dt,
-                      "rbits": rbits, "flips": list(flips), "expect": expect, "note": note})
+                      "rbits": rbits, "flips": list(flips), "st_flips": list(st_flips), "expect": expect,
+                      "note": note})
 
     c = crc16(al, MASK_CSBK)
     add("aloha_valid", good, "accept")
@@ -273,6 +277,9 @@ def corpus():
     add("dt_data_header", pdu_from(al, 0xCCCC), "accept_data_header", dt=6,
         note="slot type data header; CRC under the data header mask")
     add("all_zero_pdu", bytes(12), "reject")
+    add("slot_type_3bit", good, "accept", st_flips=(0, 9, 15), note="Golay(20,8) corrects 3")
+    add("slot_type_overload", good, "reject_slot_type", st_flips=(0, 3, 6, 9, 12, 15),
+        note="6 slot type errors: the burst's type is unknown, nothing may be taken from it")
     for v in range(8):                         # 361-4's Version field (3 bits): a strict parser takes every value
         add("aloha_version_%d" % v, pdu_from(c_aloha(sysc, version=v)), "accept", note="C_ALOHA Version %d" % v)
     return cases
