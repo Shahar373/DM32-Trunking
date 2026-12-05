@@ -320,19 +320,23 @@ Both are read-only. Neither is run in this phase.
 | overlay host suite (incl. `dmrSoftCombTest`, `hrc7000DmrTest*`) | passed |
 | Sanitizers | ASan + UBSan clean: `dmrSoftCombTest`, `hrc7000DmrTest` (RX stats build), `rxPathTest`, `rxPathTestInteg` |
 
-Final run: `build/p1013f-reg-*.log`, summarized in the final commit.
+Final run (`build/p1013f-reg-*.log`, overlay 29fce304 on pin a8941a69): all 12 targets exit 0, the overlay host suite
+included. The first attempt's overlay-host exit 2 was T6 (a concurrent rebuild of the tree), not a test failure.
 
 ## 15. Firmware resources (Patch 0014 against 0013)
 
 | Profile | Flash | Δ | RAM | Δ | dmr task stack, deepest | Warnings | `check-no-rf` |
 |---|---|---|---|---|---|---|---|
 | A `rx-only-sysmgr` | 454,568 | +68 | 153,104 | +24 | 656 of 2048 (was 468) | 0 | PASS |
-| B `rx-only-diag` | 450,160 | +68 | 153,080 | +32 | — | 0 | PASS |
-| C `rx-only-freqdiag` | 452,068 | +68 | 153,136 | +32 | — | 0 | PASS |
+| B `rx-only-diag` | 450,160 | +68 | 153,080 | +32 | 656 of 2048 | 0 | PASS |
+| C `rx-only-freqdiag` | 452,068 | +68 | 153,136 | +32 | 656 of 2048 | 0 | PASS |
 
 The stack grows by the 196-byte copy in the take. The least free stack of any task is still the idle task's 120 B,
-unchanged. Timing: one 196-byte copy per combined burst, in the dmr task, outside the interrupt. The SHA-256 of
-each image is in `build/fw-variants-p1013f/*/sha256.txt` (not committed: build output).
+unchanged. Timing: one 196-byte copy per combined burst, in the dmr task, outside the interrupt. SHA-256 of each image (`.bin`, identical in both `--repro` builds):
+A `214fc4eab9cf8cb88bb45535557d1836a5ab59b7390dc432fcefc61325b31dde`,
+B `5fb80bbd43ddb2ce26012bd0bb2f6f6acb20b156cd77ad462af31c8f40e85a7b`,
+C `9f2dad5011fd5083227d13a6577463a1d0cbc40e26565dfe758a2e2d833a4bcc`.
+The unstripped ELF and the map differ between the two builds; the `.bin` and stripped ELF do not. The images are not committed.
 
 ## 16. Reassessment of earlier conclusions
 
