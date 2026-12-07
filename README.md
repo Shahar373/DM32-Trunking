@@ -15,7 +15,7 @@ DM-32UV and implements a Tier III mobile station.
 |---|---|
 | Upstream firmware is not modified | yes. `upstream/RadioFoundry` is pinned and checked clean. Our changes are a patch queue applied to a copy (`tools/overlay.sh`) |
 | Nothing is written to a radio | yes. No flash target, no flashing tool |
-| No new protocol code | yes |
+| No new protocol code | yes, except the receive-only Capacity Plus rest channel pilot the owner asked for: a lab patch, off by default ([research/30](research/30_CAPPLUS_REST_PILOT.md)) |
 | Testing | host simulation first, then an authorised lab, **receive only** |
 
 The full rules are in [docs/RESEARCH-RULES.md](docs/RESEARCH-RULES.md), and the plan is in [ROADMAP.md](ROADMAP.md).
@@ -26,7 +26,7 @@ The full rules are in [docs/RESEARCH-RULES.md](docs/RESEARCH-RULES.md), and the 
 |---|---|---|
 | DMR Tier II: keep it working | implemented and checked on air on the DM-32UV | regression tests, so trunking work never breaks conventional DMR |
 | DMR Tier III: verify the existing implementation | a full ETSI TS 102 361-4 mobile station (`core/dmr/trunk`, `docs/spec/dmr-trunking.md`) with host tests and a listen-only build switch | independent verification against the standard, recordings and the radio, receive only |
-| Capacity Plus | none. Upstream decodes FID 0 only and ignores vendor CSBKs | protocol research from public material and passive lab observation |
+| Capacity Plus | none. Upstream decodes FID 0 only and ignores vendor CSBKs | protocol research from public material and passive lab observation; a receive-only pilot showing the last Rest LSN on a fixed carrier, host-tested, not yet on a radio ([research/30](research/30_CAPPLUS_REST_PILOT.md)) |
 | Linked Capacity Plus | none | as above, multi-site |
 | Capacity Max Interoperability | partly, as far as the system speaks standard ETSI Tier III to third-party radios | find what a standard Tier III MS needs to work with it |
 | Capacity Max Advantage | none | research only. Feasibility is open (see [protocols/README.md](protocols/README.md)) |

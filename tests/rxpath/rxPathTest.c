@@ -401,6 +401,8 @@ static void burst(int ts, int cc, int dt, int chip_crc, int len, const char *hex
 #endif
 }
 
+// RXPATH_NO_MAIN: another test reuses the harness above with a main of its own (tests/capplus/capplusRxTest.c)
+#ifndef RXPATH_NO_MAIN
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
@@ -502,3 +504,4 @@ int main(int argc, char **argv)
 	       sc_na, (unsigned)clock_bad, checks, failures);
 	return (sc_fail || failures) ? 1 : 0;
 }
+#endif

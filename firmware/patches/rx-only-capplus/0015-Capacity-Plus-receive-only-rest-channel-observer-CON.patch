@@ -1,0 +1,1606 @@
+From c89758e1abe7e88abe54242aec12bcc60cac391e Mon Sep 17 00:00:00 2001
+From: DM32-Trunking overlay <overlay@invalid>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Capacity Plus: receive-only rest channel observer
+ (CONFIG_CAPPLUS_REST)
+
+DM32-Trunking patch, not upstream. A lab pilot, off by default: on the
+DMR carrier the radio is fixed on, it reads Capacity Plus Site Status
+CSBKs and keeps the last Rest LSN announced, with the carrier and slot
+it was heard on and its age (docs/spec/capplus-rest.md). Nothing is
+transmitted, followed or tuned.
+
+core/dmr/capplus: the research kit's decoder unchanged (12 octets,
+0xBE / FID 0x10, the CSBK CRC with mask 0xA5A5 checked in software,
+F/L in octet 2, LSN 1-4 under the mask 0x1F) plus a candidate test,
+and the observer: the modem's CRC flag and the software check are both
+required and counted apart (one burst may raise both, and the software
+check runs on a flagged burst too); BS sync and the context's color
+code; slot 0 (unknown), 1 and 2 accepted and shown apart from the LSN;
+a continuation, an LSN outside 1-4 or any rejection changes nothing.
+
+Radio core: RREQ_CAPPLUS (RADIO op 44) asks for it. rx_tap_sync gives
+the call stack's one RX tap to one owner from the state alone, a
+running Tier III engine first, then the observer while it observes,
+else none; t3_begin and t3_leave go through it, so neither leaves its
+callback behind or removes the other's. The observer waits off a fixed
+DMR carrier (scan, dual watch, another mode, no call stack). Its
+context is the RX frequency, the color code and a key for the channel,
+slot and codeplug: a change clears the observation, and every event
+the stack queued before the change is stale (the queue numbers its
+events with the switch on: dmr_call_rx_seq / dmr_call_rx_queued).
+With the switch off none of this is compiled: Tier III sets and clears
+the tap itself, as upstream does.
+
+Debug link: section capplus (44; dmrip moves to 45), RADIO op 44,
+t3m.diag 8. The radio task publishes the observer under a sequence
+lock. capplus_obs.c refuses to build without RFOUNDRY_LAB_NO_RF=1.
+
+capplusTest: 21 named vectors, all 256 values of octet 2, the
+observer's rules, plain and under ASan/UBSan. capplusViewTest: the
+section with the switch and without.
+---
+ Makefile                                |   4 +
+ config/features.mk                      |   8 +-
+ core/config.h                           |   3 +
+ core/debuglink/debuglink.h              |   7 +-
+ core/debuglink/debuglink_t3.c           |   5 +-
+ core/debuglink/debuglink_view.c         |   5 +-
+ core/debuglink/debuglink_view_capplus.c |  41 ++++
+ core/debuglink/debuglink_view_radio.c   |  12 ++
+ core/dmr/call/dmr_call.c                |  26 +++
+ core/dmr/call/dmr_call.h                |   6 +
+ core/dmr/capplus/capplus_obs.c          | 140 +++++++++++++
+ core/dmr/capplus/capplus_obs.h          |  92 +++++++++
+ core/dmr/capplus/capplus_rest.c         |  41 ++++
+ core/dmr/capplus/capplus_rest.h         |  32 +++
+ core/radio/radio.h                      |   3 +
+ core/radio/radio_sm.c                   | 142 +++++++++++++
+ core/radio/radio_sm.h                   |  12 ++
+ core/radio/radio_task.c                 |   3 +
+ docs/spec/capplus-rest.md               | 109 ++++++++++
+ docs/spec/debuglink.md                  |   6 +-
+ tests/host/Makefile                     |  25 +++
+ tests/host/capplusTest.c                | 252 ++++++++++++++++++++++++
+ tests/host/capplusViewTest.c            |  95 +++++++++
+ tests/host/radioCoreTest.c              |   3 +
+ tests/host/t3ViewTest.c                 |   2 +-
+ tools/rfoundry_debug.py                 |  14 +-
+ 26 files changed, 1078 insertions(+), 10 deletions(-)
+ create mode 100644 core/debuglink/debuglink_view_capplus.c
+ create mode 100644 core/dmr/capplus/capplus_obs.c
+ create mode 100644 core/dmr/capplus/capplus_obs.h
+ create mode 100644 core/dmr/capplus/capplus_rest.c
+ create mode 100644 core/dmr/capplus/capplus_rest.h
+ create mode 100644 docs/spec/capplus-rest.md
+ create mode 100644 tests/host/capplusTest.c
+ create mode 100644 tests/host/capplusViewTest.c
+
+diff --git a/Makefile b/Makefile
+index eab7f477..04ca9257 100644
+--- a/Makefile
++++ b/Makefile
+@@ -96,6 +96,10 @@ endif
+ ifeq ($(CONFIG_DMR_TRUNK),y)
+ CORE_DIRS += core/dmr/trunk
+ endif
++# DM32-Trunking overlay: the Capacity Plus rest channel observer (receive only; needs DMR, not DMR_TRUNK)
++ifeq ($(CONFIG_CAPPLUS_REST),y)
++CORE_DIRS += core/dmr/capplus
++endif
+ ifeq ($(CONFIG_HOSTLINK),y)
+ CORE_DIRS += core/hostlink
+ endif
+diff --git a/config/features.mk b/config/features.mk
+index b9317c66..fae841ce 100644
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -171,6 +171,10 @@ CONFIG_DMR_RX_STATS ?= n
+ # DM32-Trunking overlay: frequency diagnostics on the debug link (view freq_diag: the modem's AF phase range and the RF
+ # chip's status, read only, sampled when viewed). No correction is made. A diagnostic build's; needs DMR; off by default
+ CONFIG_FREQ_DIAG ?= n
++# DM32-Trunking overlay: the Capacity Plus rest channel observer, a receive-only lab pilot (docs/spec/capplus-rest.md;
++# debug link view capplus, RADIO op 44). The last Rest LSN a Site Status CSBK announced on the DMR carrier the radio is
++# fixed on. Needs DMR, not DMR_TRUNK; builds only with RFOUNDRY_LAB_NO_RF=1 (the lab overlay's dm32 board); off by default
++CONFIG_CAPPLUS_REST ?= n
+ # Settings > Advanced > Backlight tests: a bench tool that sets the backlight's raw PWM duty, brightness and rate by
+ # hand, to measure a radio's backlight drive (docs/testing/backlight-curve.md). Untranslated; off in every release
+ CONFIG_BACKLIGHT_TEST ?= n
+@@ -364,7 +368,7 @@ CONFIG_SATELLITE_TLE ?= $(if $(filter y,$(CONFIG_DEBUGLINK)),y,n)
+ 
+ FEATURES := USB_SERIAL_REQUEST FM SUBTONE DMR DMR_PRIVACY DMR_AES DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS \
+ 	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK DEBUGLINK_DMRIP CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH CJK_GLYPHS LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS SCAN DUAL_WATCH BEEP SIG_TONES FM_TX_TONES DTMF \
+-	T3_MGR DMR_RX_STATS FREQ_DIAG RX_EXT VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG SUPPORT_INFO FAULT_TRACE AM_RX BCAST_FM APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY SATELLITE_TLE KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK NXDN NXDN_SCRAMBLER AIR_RAW MBE2400
++	T3_MGR DMR_RX_STATS FREQ_DIAG CAPPLUS_REST RX_EXT VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG SUPPORT_INFO FAULT_TRACE AM_RX BCAST_FM APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY SATELLITE_TLE KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK NXDN NXDN_SCRAMBLER AIR_RAW MBE2400
+ 
+ # The panel's width in pixels: the display class the board's board.toml names (hardware.gallery = "160x128", the width
+ # first). Empty when it names none, which counts as a narrow panel
+@@ -383,7 +387,7 @@ ifneq ($(call feature_on,SUBTONE),)
+     $(error CONFIG_SUBTONE=y needs CONFIG_FM=y)
+   endif
+ endif
+-$(foreach f,IDDB_COMPACT VOICE_CAPTURE DMR_RX_STATS FREQ_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP SFR HOTSPOT APRS_DMR,$(if $(and $(call feature_on,$(f)),$(if $(call feature_on,DMR),,x)),$(error CONFIG_$(f)=y needs CONFIG_DMR=y)))
++$(foreach f,IDDB_COMPACT VOICE_CAPTURE DMR_RX_STATS FREQ_DIAG CAPPLUS_REST DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP SFR HOTSPOT APRS_DMR,$(if $(and $(call feature_on,$(f)),$(if $(call feature_on,DMR),,x)),$(error CONFIG_$(f)=y needs CONFIG_DMR=y)))
+ $(if $(and $(call feature_on,LANG_DEFAULT_ES),$(if $(call feature_on,LANG_ES),,x)),$(error CONFIG_LANG_DEFAULT_ES=y needs CONFIG_LANG_ES=y))
+ $(if $(and $(call feature_on,LANG_DEFAULT_IT),$(if $(call feature_on,LANG_IT),,x)),$(error CONFIG_LANG_DEFAULT_IT=y needs CONFIG_LANG_IT=y))
+ $(if $(and $(call feature_on,LANG_DEFAULT_FR),$(if $(call feature_on,LANG_FR),,x)),$(error CONFIG_LANG_DEFAULT_FR=y needs CONFIG_LANG_FR=y))
+diff --git a/core/config.h b/core/config.h
+index 94761fc5..0146a5e9 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -187,6 +187,9 @@
+ #ifndef CONFIG_FREQ_DIAG
+ #define CONFIG_FREQ_DIAG		0	// DM32-Trunking overlay: frequency diagnostics, read only (view freq_diag)
+ #endif
++#ifndef CONFIG_CAPPLUS_REST
++#define CONFIG_CAPPLUS_REST		0	// DM32-Trunking overlay: the Capacity Plus rest channel observer (view capplus)
++#endif
+ #ifndef CONFIG_DIAG
+ #define CONFIG_DIAG			1
+ #endif
+diff --git a/core/debuglink/debuglink.h b/core/debuglink/debuglink.h
+index b0354fb5..e9ad1306 100644
+--- a/core/debuglink/debuglink.h
++++ b/core/debuglink/debuglink.h
+@@ -63,6 +63,7 @@ enum {
+ 	DL_VIEW_T3_RX_DIAG,	// Tier III control bursts: the modem's CRC flag against the standard check, levels (overlay)
+ 	DL_VIEW_DMR_RX,		// the DMR modem's own receive counters: sync, burst kinds, each check it failed (overlay)
+ 	DL_VIEW_FREQ_DIAG,	// frequency diagnostics: the modem's AF phase range, the RF chip's status, read only (overlay)
++	DL_VIEW_CAPPLUS,	// the Capacity Plus observer: its state, the last Rest LSN and where it was heard (overlay)
+ 	// New sections go above: dmrip, only in builds with the switch, stays last so no other section's number moves
+ #if CONFIG_DEBUGLINK_DMRIP
+ 	DL_VIEW_DMRIP,		// the debug link over the air: its counters and the detour (debuglink_dmrip.c)
+@@ -90,6 +91,9 @@ void debuglink_view_dmr_rx(const radio_view_t *v, dl_text_t *t);
+ // The freq_diag section (DM32-Trunking overlay, CONFIG_FREQ_DIAG; "freqdiag.built=0" without it): viewing it takes a
+ // read-only sample at most every FREQ_DIAG_MIN_INTERVAL_MS (core/radio/freq_diag.h)
+ void debuglink_view_freq_diag(dl_text_t *t, uint32_t now_ms);
++// The capplus section (DM32-Trunking overlay, CONFIG_CAPPLUS_REST; "cp.built=0" without it): the Capacity Plus
++// observer's published snapshot (core/dmr/capplus/capplus_obs.h), the age at now_ms
++void debuglink_view_capplus(dl_text_t *t, uint32_t now_ms);
+ 
+ // The radio features (debuglink_view_radio.c): the "features" section, and the RADIO operations for scan, beeps, the
+ // tone burst, one setting, roaming, vibration, volume, the DMR voice test signal, DTMF keys, the test TX limit, the PA
+@@ -137,6 +141,7 @@ enum {
+ 	DL_OP_VOICE_CAPTURE = 41,
+ 	DL_OP_P25 = 42,
+ 	DL_OP_NXDN = 43,
++	DL_OP_CAPPLUS = 44,	// u8: 1 observe the carrier for Capacity Plus Site Status, 0 end (overlay, CONFIG_CAPPLUS_REST)
+ };
+ uint8_t debuglink_radio_feature_op(uint8_t op, const uint8_t *args, uint16_t len);
+ // After a reply: the host port's reattach a PA key run asked for (PA_KEYRUN_FLAG_REATTACH); else a no-op
+@@ -148,7 +153,7 @@ static inline bool debuglink_is_feature_op(uint8_t op)
+ 	       op == DL_OP_DMR_FIELDS || op == DL_OP_VFO_COPY || op == DL_OP_VOICE_TEST || op == DL_OP_DTMF ||
+ 	       op == DL_OP_TX_LIMIT || op == DL_OP_TX_DRIVE || op == DL_OP_PA_KEYUP || op == DL_OP_VFO_SFR ||
+ 	       op == DL_OP_PA_SWEEP || op == DL_OP_PA_KEYRUN || op == DL_OP_VOICE_CAPTURE ||
+-	       op == DL_OP_P25 || op == DL_OP_NXDN;
++	       op == DL_OP_P25 || op == DL_OP_NXDN || op == DL_OP_CAPPLUS;
+ }
+ // VERSION's codec= (hal_vocoder_id; the name the host tests use)
+ static inline const char *debuglink_codec_id(const hal_vocoder_t *v)
+diff --git a/core/debuglink/debuglink_t3.c b/core/debuglink/debuglink_t3.c
+index fdff49d8..19eacee8 100644
+--- a/core/debuglink/debuglink_t3.c
++++ b/core/debuglink/debuglink_t3.c
+@@ -416,13 +416,14 @@ static void t3_mgr(const radio_t3_view_t *x, void *ctx)
+ }
+ #endif
+ 
+-// The overlay's diagnostic keys have a version of their own, t3m.diag (DL_VIEW_VERSION is upstream's). 7 (patch
++// The overlay's diagnostic keys have a version of their own, t3m.diag (DL_VIEW_VERSION is upstream's). 8 (patch
++// 0015): the capplus section and RADIO op 44 exist (cp.built=0 without CONFIG_CAPPLUS_REST). 7 (patch
+ // 0013): t3.crc_bad counts CRC failures only (a good header or continuation the engine doesn't take no longer
+ // counts); with CONFIG_DMR_RX_STATS t3rx.pdu_* and dmrrx.usbd dt_reserved rc exist. 6: the
+ // freq_diag section exists (patch 0012; it may say freqdiag.built=0). 5: lab_no_rf in core, t3m.diag, the dmr_rx
+ // section (patch 0011). An image without t3m.diag is older: t3_mgr alone (0007), with t3m.no_id and
+ // t3m.radio_id_set (0008), with t3_rx_diag (0009; 0010 without t3rx.last_res)
+-#define T3M_DIAG_VERSION	7u
++#define T3M_DIAG_VERSION	8u
+ 
+ void debuglink_view_t3_mgr(dl_text_t *t)
+ {
+diff --git a/core/debuglink/debuglink_view.c b/core/debuglink/debuglink_view.c
+index 023bcfb8..9c769061 100644
+--- a/core/debuglink/debuglink_view.c
++++ b/core/debuglink/debuglink_view.c
+@@ -610,7 +610,7 @@ static const char *const section_names[DL_VIEW_COUNT] = { "core", "channel", "dm
+ 						  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc",
+ 						  "net_link", "cps", "board", "audio", "t3", "t3_svc", "t3_roam", "voice_cap", "t3_msg",
+ 						  "t3_ra", "p25", "p25_trunk", "nxdn", "power", "t3_mgr", "t3_rx_diag", "dmr_rx",
+-						  "freq_diag",
++						  "freq_diag", "capplus",
+ #if CONFIG_DEBUGLINK_DMRIP
+ 						  "dmrip",
+ #endif
+@@ -746,6 +746,9 @@ void debuglink_view_section(uint8_t section, const radio_view_t *v, dl_text_t *t
+ 	case DL_VIEW_FREQ_DIAG:
+ 		debuglink_view_freq_diag(t, hal_millis());
+ 		break;
++	case DL_VIEW_CAPPLUS:
++		debuglink_view_capplus(t, hal_millis());
++		break;
+ 	case DL_VIEW_VOICE_CAP:
+ 		voice_cap_section(t);
+ 		break;
+diff --git a/core/debuglink/debuglink_view_capplus.c b/core/debuglink/debuglink_view_capplus.c
+new file mode 100644
+index 00000000..f6c8e210
+--- /dev/null
++++ b/core/debuglink/debuglink_view_capplus.c
+@@ -0,0 +1,41 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The DM32-Trunking Authors
++// The debug link's capplus section (DM32-Trunking overlay, CONFIG_CAPPLUS_REST, docs/spec/capplus-rest.md 5): the
++// Capacity Plus observer's state, its last observation and its counters, in a file of their own so a host test builds
++// them without the radio core
++#include "config.h"
++#include "debuglink/debuglink.h"
++#if CONFIG_CAPPLUS_REST
++#include "dmr/capplus/capplus_obs.h"
++
++static const char *const cp_states[] = { "off", "wait", "tier3", "on" };
++static const char *const cp_taps[] = { "none", "capplus", "tier3" };
++#endif
++
++void debuglink_view_capplus(dl_text_t *t, uint32_t now_ms)
++{
++#if CONFIG_CAPPLUS_REST
++	capplus_obs_t o;
++	capplus_obs_snapshot(&o);
++	dl_text(t, "cp.built=1\ncp.state=%s\ncp.tap=%s\ncp.valid=%u\n",
++		o.state < sizeof(cp_states) / sizeof(cp_states[0]) ? cp_states[o.state] : "?",
++		o.tap < sizeof(cp_taps) / sizeof(cp_taps[0]) ? cp_taps[o.tap] : "?", o.valid ? 1u : 0u);
++	// The last observation: the LSN announced, and where it was heard (the receive slot is not the LSN's slot). None
++	// says none: a host never reads a zero as an LSN
++	if (o.valid) {
++		dl_text(t, "cp.rest_lsn=%u\ncp.single_block=%u\ncp.src_hz=%u\ncp.src_ts=%s\ncp.age_ms=%u\n", (unsigned)o.lsn,
++			o.single_block ? 1u : 0u, (unsigned)o.rx_hz,
++			o.rx_ts == 1 ? "1" : o.rx_ts == 2 ? "2" : "unknown", (unsigned)capplus_obs_age(&o, now_ms));
++	} else {
++		dl_text(t, "cp.rest_lsn=none\n");
++	}
++	dl_text(t, "cp.ctx_hz=%u\ncp.ctx_cc=%u\n", o.ctx_set ? (unsigned)o.ctx.rx_hz : 0u, o.ctx_set ? (unsigned)o.ctx.cc : 0u);
++	dl_text(t, "cp.candidates=%u\ncp.observations=%u\ncp.chip_crc_bad=%u\ncp.sw_crc_bad=%u\ncp.continuations=%u\n"
++		"cp.unsupported=%u\ncp.foreign=%u\ncp.stale=%u\ncp.resets=%u\n", (unsigned)o.n.candidates,
++		(unsigned)o.n.observations, (unsigned)o.n.chip_crc_bad, (unsigned)o.n.sw_crc_bad, (unsigned)o.n.continuations,
++		(unsigned)o.n.unsupported, (unsigned)o.n.foreign, (unsigned)o.n.stale, (unsigned)o.n.resets);
++#else
++	(void)now_ms;
++	dl_text(t, "cp.built=0\n");
++#endif
++}
+diff --git a/core/debuglink/debuglink_view_radio.c b/core/debuglink/debuglink_view_radio.c
+index db8942e0..5212d13a 100644
+--- a/core/debuglink/debuglink_view_radio.c
++++ b/core/debuglink/debuglink_view_radio.c
+@@ -479,6 +479,18 @@ uint8_t debuglink_radio_feature_op(uint8_t op, const uint8_t *a, uint16_t len)
+ 		return DL_ST_UNAVAILABLE;
+ #endif
+ 	}
++	case DL_OP_CAPPLUS:
++		// u8: 1 observe the DMR carrier the radio is on for Capacity Plus Site Status, 0 end (docs/spec/capplus-rest.md
++		// 4). Receive only; the capplus section shows what the radio core made of it
++		if (len < 1 || a[0] > 1u) {
++			return DL_ST_BAD_ARG;
++		}
++#if CONFIG_CAPPLUS_REST
++		radio_req_capplus(a[0] != 0);
++		return DL_ST_OK;
++#else
++		return DL_ST_UNAVAILABLE;
++#endif
+ 	case DL_OP_VFO_SFR:
+ 		// u8: the VFO's SFR role as a channel's SFR byte A (sfr.h; role bits 0 = none). The radio core refuses it
+ 		// outside the VFO; dmr.sfr_role shows what it took
+diff --git a/core/dmr/call/dmr_call.c b/core/dmr/call/dmr_call.c
+index 9b6fa4eb..cae7468a 100644
+--- a/core/dmr/call/dmr_call.c
++++ b/core/dmr/call/dmr_call.c
+@@ -46,12 +46,19 @@ typedef struct {
+ 	bool has_burst;
+ 	uint32_t arg;
+ 	dmr_burst_t burst;
++#if CONFIG_CAPPLUS_REST
++	uint32_t seq;		// the event's number in the queue's life (dmr_call_rx_seq): the observer's stale check
++#endif
+ } evq_item_t;
+ 
+ static evq_item_t evq[DMR_CALL_EVQ_DEPTH];
+ static uint8_t evq_head;	// written by the producer
+ static uint8_t evq_tail;	// written by the consumer
+ static uint32_t evq_drops;
++#if CONFIG_CAPPLUS_REST
++static uint32_t evq_pushed;	// events queued since boot, dropped ones not counted (producer)
++static uint32_t evq_handled_seq;	// the number of the event being handled, or of the last (consumer)
++#endif
+ static dmr_call_stats_t stats;
+ static uint32_t evq_drops_base, tx_underruns_base;	// at the last dmr_call_reset_stats
+ static uint32_t tick_count;	// slot ticks, counted by the producer
+@@ -517,6 +524,10 @@ static void on_event(const dmr_event_t *ev, void *ctx)
+ 	it->has_burst = ev->kind == DMR_EV_BURST_RX && ev->burst != NULL;
+ 	if (it->has_burst)
+ 		it->burst = *ev->burst;
++#if CONFIG_CAPPLUS_REST
++	it->seq = evq_pushed;
++	__atomic_store_n(&evq_pushed, evq_pushed + 1u, __ATOMIC_RELEASE);
++#endif
+ 	__atomic_store_n(&evq_head, (uint8_t)(head + 1), __ATOMIC_RELEASE);
+ 	// The end of a transmission: the receiver goes back at the next poll, and a reply can start 30 ms after the last
+ 	// burst. Queued first, so the poll the wake brings sees it
+@@ -2326,6 +2337,9 @@ void dmr_call_poll(uint32_t now_ms)
+ 		uint8_t head = __atomic_load_n(&evq_head, __ATOMIC_ACQUIRE);
+ 
+ 		while (evq_tail != head) {
++#if CONFIG_CAPPLUS_REST
++			evq_handled_seq = evq[evq_tail & (DMR_CALL_EVQ_DEPTH - 1)].seq;
++#endif
+ 			handle_event(&evq[evq_tail & (DMR_CALL_EVQ_DEPTH - 1)], now_ms);
+ 			__atomic_store_n(&evq_tail, (uint8_t)(evq_tail + 1), __ATOMIC_RELEASE);
+ 		}
+@@ -2463,6 +2477,18 @@ void dmr_call_set_rx_tap(dmr_rx_tap_fn fn, void *ctx)
+ 	s.rx_tap_ctx = ctx;
+ }
+ 
++#if CONFIG_CAPPLUS_REST
++uint32_t dmr_call_rx_seq(void)
++{
++	return evq_handled_seq;
++}
++
++uint32_t dmr_call_rx_queued(void)
++{
++	return __atomic_load_n(&evq_pushed, __ATOMIC_ACQUIRE);
++}
++#endif
++
+ uint32_t dmr_call_ticks(int8_t *ts)
+ {
+ 	if (ts)
+diff --git a/core/dmr/call/dmr_call.h b/core/dmr/call/dmr_call.h
+index 38b35ef7..415e1ac5 100644
+--- a/core/dmr/call/dmr_call.h
++++ b/core/dmr/call/dmr_call.h
+@@ -382,6 +382,12 @@ bool dmr_call_data_busy(void);
+ // it further (control channel CSBKs aren't calls or data for the data service). NULL = no tap
+ typedef bool (*dmr_rx_tap_fn)(const dmr_burst_t *b, uint32_t now_ms, void *ctx);
+ void dmr_call_set_rx_tap(dmr_rx_tap_fn fn, void *ctx);
++// The receive queue's event numbers (DM32-Trunking overlay; defined only with CONFIG_CAPPLUS_REST): every event the modem queued has one,
++// in queue order. dmr_call_rx_seq: the number of the event an RX tap is handed now. dmr_call_rx_queued: the number the
++// next event will get, so every event queued before the call has a smaller one (compare with a signed difference).
++// A tap tells a burst heard before a retune, still in the queue, from one heard after
++uint32_t dmr_call_rx_seq(void);
++uint32_t dmr_call_rx_queued(void);
+ // Slot boundaries the modem has reported since the stack started (DMR_EV_SLOT_TICK), and the slot of the last one
+ // (1, 2, 0 unknown). A trunked system paces its slot work by them
+ uint32_t dmr_call_ticks(int8_t *ts);
+diff --git a/core/dmr/capplus/capplus_obs.c b/core/dmr/capplus/capplus_obs.c
+new file mode 100644
+index 00000000..719e2801
+--- /dev/null
++++ b/core/dmr/capplus/capplus_obs.c
+@@ -0,0 +1,140 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The DM32-Trunking Authors
++// The Capacity Plus rest channel observer (docs/spec/capplus-rest.md 3): which bursts may change the last observation,
++// and the counters that say why the others did not
++#include <string.h>
++#include "config.h"
++#include "dmr/capplus/capplus_obs.h"
++#include "dmr/capplus/capplus_rest.h"
++
++// The pilot transmits nothing, and is built only where nothing can: the lab overlay's no-RF guard (patch 0001)
++#if CONFIG_CAPPLUS_REST && !RFOUNDRY_LAB_NO_RF
++#error "CONFIG_CAPPLUS_REST is a receive-only lab pilot: build it with RFOUNDRY_LAB_NO_RF=1"
++#endif
++
++static void clear_observation(capplus_obs_t *o)
++{
++	if (o->valid) {
++		o->n.resets++;
++	}
++	o->valid = false;
++	o->lsn = 0;
++	o->single_block = false;
++	o->rx_ts = 0;
++	o->rx_hz = 0;
++	o->at_ms = 0;
++}
++
++void capplus_obs_init(capplus_obs_t *o)
++{
++	memset(o, 0, sizeof(*o));
++	o->state = CAPPLUS_OBS_OFF;
++	o->tap = CAPPLUS_TAP_NONE;
++}
++
++void capplus_obs_set_state(capplus_obs_t *o, uint8_t state)
++{
++	if (state == o->state) {
++		return;
++	}
++	if (o->state == CAPPLUS_OBS_OFF) {
++		memset(&o->n, 0, sizeof(o->n));	// a new session counts from zero
++	}
++	if (o->state == CAPPLUS_OBS_ON) {
++		clear_observation(o);	// observing ended: what it saw belongs to that carrier and that time
++		o->ctx_set = false;
++	}
++	o->state = state;
++}
++
++bool capplus_obs_context(capplus_obs_t *o, const capplus_ctx_t *c, uint32_t queued)
++{
++	if (o->ctx_set && o->ctx.rx_hz == c->rx_hz && o->ctx.cc == c->cc && o->ctx.profile == c->profile) {
++		return false;
++	}
++	clear_observation(o);
++	o->ctx = *c;
++	o->ctx_set = true;
++	o->mark = queued;	// what the stack queued so far was heard before this context began
++	return true;
++}
++
++capplus_obs_verdict_t capplus_obs_burst(capplus_obs_t *o, const dmr_burst_t *b, uint32_t seq, uint32_t now_ms)
++{
++	if (o->state != CAPPLUS_OBS_ON || !o->ctx_set) {
++		return CAPPLUS_OBS_NOT_ON;
++	}
++	if (b->kind != DMR_BURST_CSBK) {
++		return CAPPLUS_OBS_IGNORED;
++	}
++	// An event that waited in the queue across a retune or a profile change: heard in another context
++	if ((int32_t)(seq - o->mark) < 0) {
++		o->n.stale++;
++		return CAPPLUS_OBS_STALE;
++	}
++	if (b->sync != DMR_SYNC_BS || b->cc != o->ctx.cc || b->ts < 0 || b->ts > 2) {
++		o->n.foreign++;
++		return CAPPLUS_OBS_FOREIGN;
++	}
++	if (!capplus_rest_candidate(b->payload, b->len)) {
++		return CAPPLUS_OBS_IGNORED;
++	}
++	o->n.candidates++;
++	// Both checks, each counted: the software check runs on a burst the chip flagged too, so one burst may raise both
++	capplus_rest_t rest;
++	capplus_rest_result_t r = capplus_rest_decode(b->payload, b->len, &rest);
++	if (!b->crc_ok) {
++		o->n.chip_crc_bad++;
++	}
++	if (r == CAPPLUS_REST_BAD_CRC) {
++		o->n.sw_crc_bad++;
++	}
++	if (!b->crc_ok || r == CAPPLUS_REST_BAD_CRC) {
++		return CAPPLUS_OBS_CRC_BAD;
++	}
++	if (r == CAPPLUS_REST_CONTINUATION) {
++		o->n.continuations++;
++		return CAPPLUS_OBS_CONTINUATION;
++	}
++	if (r != CAPPLUS_REST_OK) {
++		o->n.unsupported++;	// CAPPLUS_REST_UNSUPPORTED_LSN; NOT_TARGET can't follow a candidate
++		return CAPPLUS_OBS_UNSUPPORTED;
++	}
++	o->n.observations++;
++	o->valid = true;
++	o->lsn = rest.lsn;
++	o->single_block = rest.single_block;
++	o->rx_ts = b->ts;
++	o->rx_hz = o->ctx.rx_hz;
++	o->at_ms = now_ms;
++	return CAPPLUS_OBS_ACCEPTED;
++}
++
++uint32_t capplus_obs_age(const capplus_obs_t *o, uint32_t now_ms)
++{
++	return o->valid ? now_ms - o->at_ms : 0u;
++}
++
++// A sequence lock: odd while the radio task writes. A reader that keeps meeting a write takes its last copy
++static capplus_obs_t published;
++static uint32_t published_seq;
++
++void capplus_obs_publish(const capplus_obs_t *o)
++{
++	__atomic_store_n(&published_seq, published_seq + 1u, __ATOMIC_RELAXED);
++	__atomic_thread_fence(__ATOMIC_RELEASE);
++	memcpy(&published, o, sizeof(published));
++	__atomic_store_n(&published_seq, published_seq + 1u, __ATOMIC_RELEASE);
++}
++
++void capplus_obs_snapshot(capplus_obs_t *out)
++{
++	for (unsigned tries = 0; tries < 4u; tries++) {
++		uint32_t s1 = __atomic_load_n(&published_seq, __ATOMIC_ACQUIRE);
++		memcpy(out, &published, sizeof(*out));
++		__atomic_thread_fence(__ATOMIC_ACQUIRE);
++		if ((s1 & 1u) == 0 && __atomic_load_n(&published_seq, __ATOMIC_RELAXED) == s1) {
++			return;
++		}
++	}
++}
+diff --git a/core/dmr/capplus/capplus_obs.h b/core/dmr/capplus/capplus_obs.h
+new file mode 100644
+index 00000000..48f86811
+--- /dev/null
++++ b/core/dmr/capplus/capplus_obs.h
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The DM32-Trunking Authors
++// The Capacity Plus rest channel observer (DM32-Trunking overlay, CONFIG_CAPPLUS_REST, docs/spec/capplus-rest.md): the
++// last Rest LSN a Site Status CSBK announced on the DMR carrier the radio is fixed on, receive only. It takes bursts
++// from the call stack's RX tap; the radio core decides when it observes and owns the tap. No RTOS, no board: the host
++// tests run it alone.
++#ifndef CAPPLUS_OBS_H
++#define CAPPLUS_OBS_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include "hal_dmr_modem.h"
++
++// What the radio core lets the observer do (capplus_obs_set_state)
++typedef enum {
++	CAPPLUS_OBS_OFF,	// not asked for
++	CAPPLUS_OBS_WAIT,	// asked for; the radio is not on a fixed DMR carrier (another mode, a scan, no call stack)
++	CAPPLUS_OBS_TIER3,	// asked for; a Tier III engine runs and has the tap
++	CAPPLUS_OBS_ON,		// observing: the tap is the observer's
++} capplus_obs_state_t;
++
++// Who has the call stack's RX tap (the radio core's choice, shown with the observation)
++typedef enum {
++	CAPPLUS_TAP_NONE,
++	CAPPLUS_TAP_CAPPLUS,
++	CAPPLUS_TAP_TIER3,
++} capplus_tap_owner_t;
++
++// One burst's outcome (capplus_obs_burst); every outcome but ACCEPTED leaves the observation as it was
++typedef enum {
++	CAPPLUS_OBS_NOT_ON,		// not observing
++	CAPPLUS_OBS_IGNORED,		// not a Site Status candidate: another burst kind, CSBK, FID or length
++	CAPPLUS_OBS_STALE,		// queued before the context it would be counted in
++	CAPPLUS_OBS_FOREIGN,		// not the carrier's: no BS sync, another color code, a slot out of range
++	CAPPLUS_OBS_CRC_BAD,		// the chip's CRC flag, the software check, or both failed
++	CAPPLUS_OBS_CONTINUATION,	// F clear: a later fragment
++	CAPPLUS_OBS_UNSUPPORTED,	// an LSN candidate outside 1-4
++	CAPPLUS_OBS_ACCEPTED,
++} capplus_obs_verdict_t;
++
++// The receive context an observation belongs to: a change of any field clears it
++typedef struct {
++	uint32_t rx_hz;
++	uint32_t profile;	// a key for the channel, its slot and the codeplug: compared, never shown
++	uint8_t cc;
++} capplus_ctx_t;
++
++typedef struct {
++	uint32_t candidates;	// Site Status candidates, BS sync, our color code, in context
++	uint32_t observations;	// accepted: the last Rest LSN updated
++	uint32_t chip_crc_bad;	// candidates the chip flagged
++	uint32_t sw_crc_bad;	// candidates whose CSBK CRC (mask 0xA5A5) failed in software
++	uint32_t continuations;	// candidates with F clear
++	uint32_t unsupported;	// candidates with an LSN outside 1-4 (bits 0-4)
++	uint32_t foreign;	// CSBKs without BS sync, with another color code, or a slot out of range
++	uint32_t stale;		// CSBKs queued before the context changed
++	uint32_t resets;	// observations cleared: a new context, or observing ended
++} capplus_obs_counts_t;
++
++typedef struct {
++	uint8_t state;		// capplus_obs_state_t
++	uint8_t tap;		// capplus_tap_owner_t
++	bool ctx_set;
++	capplus_ctx_t ctx;
++	uint32_t mark;		// the call stack's queue number at the context's start: older bursts are stale
++	// The last observation (valid): written only by an accepted Site Status
++	bool valid;
++	uint8_t lsn;		// 1-4
++	bool single_block;	// L set with F: FL
++	int8_t rx_ts;		// the slot it was received on: 1, 2, 0 unknown. Not the LSN's slot
++	uint32_t rx_hz;		// the carrier it was received on
++	uint32_t at_ms;		// when
++	capplus_obs_counts_t n;
++} capplus_obs_t;
++
++void capplus_obs_init(capplus_obs_t *o);
++// A new state. Leaving CAPPLUS_OBS_ON ends the observing: the observation and the context go. OFF to observing starts
++// the counters over
++void capplus_obs_set_state(capplus_obs_t *o, uint8_t state);
++// The receive context now, and the call stack's queue number (dmr_call_rx_queued). A context unlike the last clears the
++// observation and makes every burst queued before it stale. True: it changed
++bool capplus_obs_context(capplus_obs_t *o, const capplus_ctx_t *c, uint32_t queued);
++// One burst from the RX tap, with its queue number (dmr_call_rx_seq) and the time
++capplus_obs_verdict_t capplus_obs_burst(capplus_obs_t *o, const dmr_burst_t *b, uint32_t seq, uint32_t now_ms);
++// The observation's age in ms at now_ms, 0 without one
++uint32_t capplus_obs_age(const capplus_obs_t *o, uint32_t now_ms);
++
++// The copy other tasks read (the debug link): the radio task publishes, a reader takes a consistent snapshot
++void capplus_obs_publish(const capplus_obs_t *o);
++void capplus_obs_snapshot(capplus_obs_t *out);
++
++#endif
+diff --git a/core/dmr/capplus/capplus_rest.c b/core/dmr/capplus/capplus_rest.c
+new file mode 100644
+index 00000000..f783f841
+--- /dev/null
++++ b/core/dmr/capplus/capplus_rest.c
+@@ -0,0 +1,41 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The DM32-Trunking Authors
++#include "capplus_rest.h"
++#include "dmr/call/dmr_lc.h"
++
++enum {
++	SITE_STATUS_HEADER = 0xBE, // LB set, PF clear, CSBKO 62
++	MOTOROLA_FID = 0x10,
++	CSBK_CRC_MASK = 0xA5A5,
++	FIRST_FRAGMENT = 0x80,
++	LAST_FRAGMENT = 0x40,
++	REST_CANDIDATE_MASK = 0x1F,
++	MAX_VERIFIED_LSN = 4,
++};
++
++bool capplus_rest_candidate(const uint8_t *pdu, size_t len)
++{
++	return len == 12 && pdu != NULL && pdu[0] == SITE_STATUS_HEADER && pdu[1] == MOTOROLA_FID;
++}
++
++capplus_rest_result_t capplus_rest_decode(const uint8_t *pdu, size_t len, capplus_rest_t *out)
++{
++	if (len != 12 || pdu == NULL || out == NULL || pdu[0] != SITE_STATUS_HEADER || pdu[1] != MOTOROLA_FID) {
++		return CAPPLUS_REST_NOT_TARGET;
++	}
++	uint16_t expected = dmr_crc_ccitt(pdu, 10) ^ CSBK_CRC_MASK;
++	if (pdu[10] != (uint8_t)(expected >> 8) || pdu[11] != (uint8_t)expected) {
++		return CAPPLUS_REST_BAD_CRC;
++	}
++	if ((pdu[2] & FIRST_FRAGMENT) == 0) {
++		return CAPPLUS_REST_CONTINUATION;
++	}
++	// Bits 3 and 4 were zero in the observed profile. The mask keeps any
++	// future use of those bits out of this profile instead of aliasing it.
++	uint8_t lsn = pdu[2] & REST_CANDIDATE_MASK;
++	if (lsn == 0 || lsn > MAX_VERIFIED_LSN) {
++		return CAPPLUS_REST_UNSUPPORTED_LSN;
++	}
++	*out = (capplus_rest_t){ .lsn = lsn, .single_block = (pdu[2] & LAST_FRAGMENT) != 0 };
++	return CAPPLUS_REST_OK;
++}
+diff --git a/core/dmr/capplus/capplus_rest.h b/core/dmr/capplus/capplus_rest.h
+new file mode 100644
+index 00000000..8f5a0616
+--- /dev/null
++++ b/core/dmr/capplus/capplus_rest.h
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The DM32-Trunking Authors
++// The Capacity Plus Site Status decoder of the DM32-Trunking research kit (CONFIG_CAPPLUS_REST, docs/spec/capplus-rest.md):
++// the measured pilot profile, not a published standard. The CSBK envelope and its CRC are ETSI TS 102 361-1 7.2, B.3
++#ifndef CAPPLUS_REST_H
++#define CAPPLUS_REST_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++typedef struct {
++	uint8_t lsn;
++	bool single_block;
++} capplus_rest_t;
++
++typedef enum {
++	CAPPLUS_REST_NOT_TARGET,
++	CAPPLUS_REST_BAD_CRC,
++	CAPPLUS_REST_CONTINUATION,
++	CAPPLUS_REST_UNSUPPORTED_LSN,
++	CAPPLUS_REST_OK,
++} capplus_rest_result_t;
++
++// Accepts a complete software-verified CSBK from the observed four-LSN profile.
++// Only CAPPLUS_REST_OK writes out. The caller checks burst metadata and receiver context.
++capplus_rest_result_t capplus_rest_decode(const uint8_t *pdu, size_t len, capplus_rest_t *out);
++// A Site Status candidate: 12 octets, LB set, PF clear, CSBKO 62, FID 0x10. Its header only: no CRC check. The
++// observer counts CRC failures for these alone (docs/spec/capplus-rest.md 3)
++bool capplus_rest_candidate(const uint8_t *pdu, size_t len);
++
++#endif
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 60478e32..f1ecf19b 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -811,6 +811,9 @@ typedef enum {
+ void radio_req_roam(uint8_t cmd);
+ // A trunked system (CONFIG_DMR_TRUNK, radio/radio_trunk.h): arg = radio_t3_cmd_t
+ void radio_req_t3(uint8_t cmd);
++// The Capacity Plus rest channel observer (DM32-Trunking overlay, CONFIG_CAPPLUS_REST; ignored without): observe the
++// DMR carrier the radio is fixed on, or end it (docs/spec/capplus-rest.md)
++void radio_req_capplus(bool on);
+ // Poll MS dst for its short data (dmr-trunking.md 7.6): the reply comes as a message; t3.poll_fails counts failures
+ void radio_req_t3_poll(uint32_t dst);
+ // The digits ("0-9*#", up to 16; "" none) the next call through a dialing gateway sends (dmr-trunking.md 7.6;
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 4c5d539b..9d09a295 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -863,6 +863,10 @@ static void end_reception(radio_sm_t *sm, uint32_t now_ms)
+ // Receive on what view.ch says now
+ static void dmr_begin(radio_sm_t *sm);
+ static void dmr_end(radio_sm_t *sm);
++#if CONFIG_CAPPLUS_REST
++// The call stack's one RX tap to its one owner, chosen from the state alone (radio_sm.c, before radio_sm_request)
++static void rx_tap_sync(radio_sm_t *sm);
++#endif
+ #if CONFIG_AIR
+ // Not inlined: tune's frame is on the radio task's deepest path
+ static void air_stop(radio_sm_t *sm) __attribute__((noinline));
+@@ -2192,6 +2196,9 @@ static void dmr_begin(radio_sm_t *sm)
+ 	}
+ 	sm->view.dmr.active = sm->dmr_running;
+ 	sm->dmr_serial = dmr_call_view()->serial - 1u;	// copy the stack's view at the next tick
++#if CONFIG_CAPPLUS_REST
++	rx_tap_sync(sm);	// a new carrier or profile: the observer's context, before the next poll hands it a burst
++#endif
+ }
+ 
+ // A split or color code change in the VFO, whose SFR role reads both (radio_sfr_channel): the role is looked at again,
+@@ -2241,6 +2248,9 @@ static void dmr_end(radio_sm_t *sm)
+ 	sm->view.dmr.state = RDMR_IDLE;
+ 	sm->view.dmr.reply_active = false;
+ 	sm->view.dmr.alias[0] = '\0';
++#if CONFIG_CAPPLUS_REST
++	rx_tap_sync(sm);	// no call stack: the observer waits, its observation ends
++#endif
+ }
+ 
+ static uint8_t dmr_deny_reason(uint8_t err)
+@@ -4159,7 +4169,11 @@ static void t3_begin(radio_sm_t *sm, uint32_t now_ms)
+ 	memset(sm->t3_at, 0, sizeof(sm->t3_at));
+ 	sm->t3_cc = t3s.cc;
+ 	t3_monitor(sm);
++#if CONFIG_CAPPLUS_REST
++	rx_tap_sync(sm);	// t3_on: the engine's tap (t3_tap), whoever had it
++#else
+ 	dmr_call_set_rx_tap(t3_tap, sm);
++#endif
+ 	// A stun outlasts leaving the system and coming back (6.4.9): it is the network's, so another network's
+ 	// doesn't carry over
+ 	static int32_t last_net = -1;
+@@ -4266,7 +4280,11 @@ static void t3_leave(radio_sm_t *sm)
+ 		sm->t3_polling = false;
+ 		radio_t3v.poll_fails++;		// left before the answer
+ 	}
++#if CONFIG_CAPPLUS_REST
++	rx_tap_sync(sm);	// !t3_on: the tap to the Capacity Plus observer if it observes, else none
++#else
+ 	dmr_call_set_rx_tap(NULL, NULL);
++#endif
+ 	t3_publish(sm);
+ }
+ 
+@@ -8740,6 +8758,10 @@ void radio_sm_init(radio_sm_t *sm, uint32_t now_ms)
+ #endif
+ 
+ 	memset(sm, 0, sizeof(*sm));
++#if CONFIG_CAPPLUS_REST
++	capplus_obs_init(&sm->cp);
++	capplus_obs_publish(&sm->cp);	// a restart: the debug link sees no observation from before it
++#endif
+ #if CONFIG_DMR_AES
+ 	radio_aes_start(st.aes_mi_res);
+ #endif
+@@ -8955,6 +8977,9 @@ static const uint8_t req_flags[RREQ_COUNT] = {
+ 	[RREQ_DMR_FOCUS] = RQ_KEEP_APRS | RQ_KEEP_ROAM,
+ 	[RREQ_SETTINGS] = RQ_KEEP_APRS | RQ_KEEP_ROAM,
+ 	[RREQ_RETUNE] = RQ_KEEP_APRS,
++#if CONFIG_CAPPLUS_REST
++	[RREQ_CAPPLUS] = RQ_KEEP_APRS | RQ_KEEP_ROAM,
++#endif
+ 	[RREQ_ROAM] = RQ_KEEP_ROAM,
+ 	[RREQ_CH_STEP] = RQ_RETUNES,
+ 	[RREQ_ZONE_POS] = RQ_RETUNES,
+@@ -9556,6 +9581,115 @@ static void bench_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_m
+ }
+ #endif
+ 
++#if CONFIG_CAPPLUS_REST
++// --- The Capacity Plus rest channel observer (DM32-Trunking overlay, docs/spec/capplus-rest.md): receive only, on the
++// DMR carrier the radio is fixed on. The decoding and the counters are core/dmr/capplus; this side decides when it
++// observes, what its context is, and gives it the tap ---
++
++// The receive context: the carrier, the color code the stack filters on, and a key for the rest (the channel or VFO,
++// the slot, the codeplug). A change of any clears the observation
++static void capplus_context(radio_sm_t *sm, capplus_ctx_t *c)
++{
++	const dmr_call_view_t *d = dmr_call_view();
++	const uint32_t parts[] = { sm->view.vfo ? 1u : 0u, sm->view.vfo_index, sm->view.zone_index, sm->view.channel_number,
++				   sm->view.ch.mode, (uint32_t)d->ts, sm->codeplug_serial };
++	uint32_t h = 2166136261u;	// FNV-1a over the parts: a key, compared only
++	for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
++		for (unsigned k = 0; k < 4u; k++) {
++			h = (h ^ ((parts[i] >> (8u * k)) & 0xFFu)) * 16777619u;
++		}
++	}
++	c->rx_hz = sm->view.ch.rx_hz;
++	c->cc = d->cc;
++	c->profile = h;
++}
++
++// What the observer may do now. A fixed DMR carrier: the call stack runs (DMR mode, no hotspot, no repeater role, not
++// killed), no scan or dual watch moves the receiver, no trunked system drives it
++static uint8_t capplus_state(const radio_sm_t *sm)
++{
++	if (!sm->cp_want) {
++		return CAPPLUS_OBS_OFF;
++	}
++#if CONFIG_DMR_TRUNK
++	if (sm->t3_on || sm->t3_tagged || sm->t3_pending) {
++		return CAPPLUS_OBS_TIER3;
++	}
++#endif
++#if CONFIG_SCAN
++	if (scan_on(&sm->scan)) {
++		return CAPPLUS_OBS_WAIT;
++	}
++#endif
++	if (!sm->dmr_running || sm->board_mode != RADIO_MODE_DMR || sm->view.ch.mode != RADIO_MODE_DMR) {
++		return CAPPLUS_OBS_WAIT;
++	}
++	return CAPPLUS_OBS_ON;
++}
++
++// Its state, and in it the context: a retune or a profile change since the last look ends the observation, and every
++// burst the stack queued before it is stale
++static void capplus_follow(radio_sm_t *sm)
++{
++	capplus_obs_set_state(&sm->cp, capplus_state(sm));
++	if (sm->cp.state == CAPPLUS_OBS_ON) {
++		capplus_ctx_t c;
++		capplus_context(sm, &c);
++		capplus_obs_context(&sm->cp, &c, dmr_call_rx_queued());
++	}
++}
++
++// The tap: Site Status CSBKs to the observer. Always false: the stack goes on with every burst as without the tap
++static bool capplus_tap(const dmr_burst_t *b, uint32_t now_ms, void *ctx)
++{
++	radio_sm_t *sm = ctx;
++	capplus_follow(sm);	// a context that changed since the last tick, before this burst is judged in it
++	uint32_t seen = sm->cp.n.candidates + sm->cp.n.stale + sm->cp.n.foreign + sm->cp.n.resets;
++	capplus_obs_burst(&sm->cp, b, dmr_call_rx_seq(), now_ms);
++	if (sm->cp.n.candidates + sm->cp.n.stale + sm->cp.n.foreign + sm->cp.n.resets != seen) {
++		capplus_obs_publish(&sm->cp);
++	}
++	return false;
++}
++
++// RREQ_CAPPLUS: observe (arg 1) or end (0). Ending clears the observation; the counters stay until the next start
++static void capplus_request(radio_sm_t *sm, bool on)
++{
++	sm->cp_want = on;
++	rx_tap_sync(sm);
++}
++#endif
++
++#if CONFIG_CAPPLUS_REST
++// The call stack has one RX tap (dmr_call_set_rx_tap) and so one owner at a time, chosen here from the state alone: a
++// running Tier III engine first, then the Capacity Plus observer while it observes, else none. Every change of either
++// comes here (t3_begin, t3_leave, the observer's request, the DMR channel's start and end, each tick), so neither
++// leaves its callback behind for the other or takes the other's away. Without the observer Tier III sets and clears
++// the tap itself, as upstream does
++static void rx_tap_sync(radio_sm_t *sm)
++{
++	dmr_rx_tap_fn fn = NULL;
++	void *ctx = NULL;
++	uint8_t owner = CAPPLUS_TAP_NONE;
++	capplus_follow(sm);
++#if CONFIG_DMR_TRUNK
++	if (sm->t3_on) {
++		fn = t3_tap;
++		ctx = sm;
++		owner = CAPPLUS_TAP_TIER3;
++	}
++#endif
++	if (fn == NULL && sm->cp.state == CAPPLUS_OBS_ON) {
++		fn = capplus_tap;
++		ctx = sm;
++		owner = CAPPLUS_TAP_CAPPLUS;
++	}
++	sm->cp.tap = owner;
++	capplus_obs_publish(&sm->cp);
++	dmr_call_set_rx_tap(fn, ctx);
++}
++#endif
++
+ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ {
+ 	sm->led_now = now_ms;
+@@ -9669,6 +9803,9 @@ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ 		break;
+ #endif
+ 	case RREQ_POWER_OFF: power_off_request(sm, req, now_ms); break;
++#if CONFIG_CAPPLUS_REST
++	case RREQ_CAPPLUS: capplus_request(sm, req->arg != 0); break;
++#endif
+ 	case RREQ_RELOAD: reload_request(sm, busy, now_ms); break;
+ #if CONFIG_SCAN
+ 	case RREQ_SCAN: scan_request(sm, req, now_ms); break;
+@@ -10464,6 +10601,11 @@ void radio_sm_tick(radio_sm_t *sm, uint32_t now_ms)
+ 	cw_service(sm, now_ms);
+ #endif
+ #if CONFIG_DMR
++#if CONFIG_CAPPLUS_REST
++	if (sm->cp_want || sm->cp.state != CAPPLUS_OBS_OFF) {
++		rx_tap_sync(sm);	// a scan, a mode or channel change that came by any path: state and context first
++	}
++#endif
+ 	if (sm->dmr_running) {
+ 		dmr_call_poll(now_ms);
+ 		dmr_follow(sm, now_ms);
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index e6d94a51..bf3a879f 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -24,6 +24,9 @@
+ #if CONFIG_DMR_TRUNK
+ #include "radio/radio_trunk.h"	// not under roaming: trunking builds without it
+ #endif
++#if CONFIG_CAPPLUS_REST
++#include "dmr/capplus/capplus_obs.h"
++#endif
+ 
+ #define RADIO_SM_CW		(CONFIG_HOTSPOT || CONFIG_SFR_CWID)	// the CW keyer (radio_sm.c)
+ #define RADIO_POLL_MS		25	// status poll and squelch period
+@@ -201,6 +204,9 @@ typedef enum {
+ 	RREQ_NXDN_SET,		// radio_task.c: the pending NXDN settings were copied (radio_nxdn_set_settings); applied here
+ #if CONFIG_RADIO_DETOUR
+ 	RREQ_DETOUR,		// a detour: arg RADIO_DETOUR_MARK (arg2: backstop ms) or _RETURN
++#endif
++#if CONFIG_CAPPLUS_REST
++	RREQ_CAPPLUS,		// the Capacity Plus rest channel observer: arg 1 observe, 0 end
+ #endif
+ 	// New request types go above
+ 
+@@ -639,6 +645,12 @@ typedef struct {
+ 	uint32_t satellite_arm_end_ms;
+ #endif
+ #endif
++#if CONFIG_CAPPLUS_REST
++	// The Capacity Plus observer (DM32-Trunking overlay, docs/spec/capplus-rest.md): asked for (RREQ_CAPPLUS), and what
++	// it saw. rx_tap_sync gives it the call stack's RX tap only while it observes and no Tier III engine runs
++	bool cp_want;
++	capplus_obs_t cp;
++#endif
+ } radio_sm_t;
+ 
+ // Start-up: the codeplug and the settings (core/settings): the saved zone, channel or VFO, else zone 0 and its
+diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
+index c66b33db..e22650ad 100644
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -880,6 +880,9 @@ void radio_req_beep_after(uint8_t b, uint32_t delay_ms) { post_pair(RREQ_BEEP, b
+ void radio_req_vibrate(uint8_t pattern) { post(RREQ_VIBRATE, pattern, 0); }
+ void radio_req_roam(uint8_t cmd) { post(RREQ_ROAM, cmd, 0); }
+ void radio_req_t3(uint8_t cmd) { post(RREQ_T3, cmd, 0); }
++#if CONFIG_CAPPLUS_REST
++void radio_req_capplus(bool on) { post(RREQ_CAPPLUS, on ? 1 : 0, 0); }
++#endif
+ void radio_req_t3_poll(uint32_t dst) { post_pair(RREQ_T3_POLL, 0, dst, 0); }
+ void radio_req_t3_dial(const char *digits)
+ {
+diff --git a/docs/spec/capplus-rest.md b/docs/spec/capplus-rest.md
+new file mode 100644
+index 00000000..29d5ad66
+--- /dev/null
++++ b/docs/spec/capplus-rest.md
+@@ -0,0 +1,109 @@
++<!-- SPDX-License-Identifier: MIT -->
++<!-- Copyright (c) 2026 The DM32-Trunking Authors -->
++# Capacity Plus rest channel observer (receive-only pilot)
++
++DM32-Trunking overlay, `CONFIG_CAPPLUS_REST` (off by default). A lab pilot: on the DMR carrier the radio is fixed on, it
++reads Capacity Plus Site Status CSBKs and keeps the last Rest LSN announced. It transmits nothing, follows nothing and
++tunes nothing. Code: `core/dmr/capplus` (the decoder and the observer), `core/radio/radio_sm.c` (when it observes,
++its context, the RX tap), `core/debuglink/debuglink_view_capplus.c` (the view).
++
++Out of scope: automatic tuning to the rest channel, call following, channel grants, Multi-Site (Linked Capacity Plus),
++network features, Capacity Max. The mapping of an LSN to a frequency and slot is not known to the radio.
++
++## 1. Build
++
++| Switch | Value | Why |
++|---|---|---|
++| `CONFIG_CAPPLUS_REST` | `y` in the pilot's configuration only | needs `CONFIG_DMR`, not `CONFIG_DMR_TRUNK`: the module builds without the Tier III engine |
++| `RFOUNDRY_LAB_NO_RF` | 1 | `capplus_obs.c` refuses to compile without it (`#error`). `CONFIG_DMR_TRUNK_TX=n` covers Tier III only; the conventional DMR stack has transmit paths of its own (data replies), which the no-RF guard closes |
++
++With the switch off nothing of the observer is compiled: the call stack's queue keeps no event numbers, and Tier III sets
++and clears the RX tap itself, as upstream does: `rx_tap_sync` and the request are not compiled.
++
++## 2. Site Status profile
++
++Octets are numbered from 0, bit 0 is the LSB. The CSBK envelope and its CRC are ETSI TS 102 361-1 (7.2, B.3.12). The
++fields inside are the pilot's measured profile, not a published definition.
++
++| Field | Rule |
++|---|---|
++| Kind, length | a CSBK burst, 12 octets |
++| Octet 0 | `0xBE`: LB 1, PF 0, CSBKO 62 |
++| Octet 1 | FID `0x10` |
++| CRC | CRC-CCITT over octets 0-9, XOR `0xA5A5`, against octets 10-11 big-endian |
++| Octet 2 bit 7 | F (first fragment) |
++| Octet 2 bit 6 | L (last fragment) |
++| Octet 2 bits 0-4 | the Rest LSN candidate; only 1-4 accepted (the field's full width is not verified; bit 5 changed in recordings without changing the LSN) |
++
++F set (FL or F-) can update the observation. F clear (a continuation) never updates or refreshes it.
++
++## 3. What updates the observation
++
++A burst reaches the observer from the call stack's RX tap: after the color code filter, before the call slot filter.
++The observer returns false: the stack handles every burst as without it. In order:
++
++| Check | Outcome when it fails | Counter |
++|---|---|---|
++| observing, with a context | ignored | none |
++| a CSBK | ignored | none |
++| queued after the context began (the queue's event number, `dmr_call_rx_seq`, not below the context's mark) | stale | `stale` |
++| BS sync, the context's color code, slot 0-2 (0: unknown, accepted) | foreign | `foreign` |
++| a Site Status candidate (12 octets, octets 0 and 1 as in 2) | ignored | none |
++| the modem's CRC flag | CRC bad | `chip_crc_bad` |
++| the CRC checked in software (run even when the modem flagged it) | CRC bad | `sw_crc_bad` |
++| F set | continuation | `continuations` |
++| LSN 1-4 | unsupported | `unsupported` |
++
++`candidates` counts the bursts that pass the candidate check. One burst can raise both CRC counters. Only a burst that
++passes every check updates the observation: the LSN, the carrier and slot it was heard on, and the time. Anything else
++changes none of them.
++
++## 4. When it observes
++
++RADIO op 44 ([debuglink.md](debuglink.md) 3.8) asks for it (`RREQ_CAPPLUS`). The radio core then decides, at every
++change and every tick:
++
++| State | When |
++|---|---|
++| `off` | not asked for |
++| `tier3` | a Tier III engine runs, or a trunked channel is selected |
++| `wait` | the radio is not on a fixed DMR carrier: no call stack (another mode, a hotspot, a repeater role), or a scan or dual watch moves the receiver |
++| `on` | observing |
++
++The call stack has one RX tap, so one owner. `rx_tap_sync` picks it from the state alone: a running Tier III engine,
++else the observer while `on`, else none. Tier III's start and stop, the observer's request, the DMR channel's start
++and end, and each tick go through it, so neither owner leaves its callback for the other or removes the other's.
++Ending the observer while Tier III runs leaves Tier III's tap in place.
++
++The context is the carrier (RX frequency), the color code the stack filters on, and a key for the channel or VFO, the
++call slot and the codeplug. A change of any of them, or leaving `on`, clears the observation. A new context takes the
++stack's next event number as its mark: a burst heard before the change and still in the queue is stale, never an
++observation of the new carrier. Starting from `off` zeroes the counters; ending keeps them for the host to read.
++
++## 5. Debug link
++
++The `capplus` section (44): [debuglink.md](debuglink.md) 3.7. The radio task publishes the observer under a sequence
++lock; the view reads a consistent copy. Example while observing:
++
++```
++cp.built=1
++cp.state=on
++cp.tap=capplus
++cp.valid=1
++cp.rest_lsn=3
++cp.single_block=1
++cp.src_hz=438512500
++cp.src_ts=unknown
++cp.age_ms=420
++cp.ctx_hz=438512500
++cp.ctx_cc=2
++cp.candidates=118
++cp.observations=112
++...
++```
++
++## 6. Tests
++
++`tests/host/capplusTest.c` (the decoder's synthetic vectors, every value of octet 2, the observer's rules; also under
++ASan and UBSan), `tests/host/capplusViewTest.c` (the section with the switch and without). The pilot through the radio
++core, the call stack and the modem driver is tested in the DM32-Trunking repository (`tests/capplus`).
+diff --git a/docs/spec/debuglink.md b/docs/spec/debuglink.md
+index f6214c0c..f587a2e3 100644
+--- a/docs/spec/debuglink.md
++++ b/docs/spec/debuglink.md
+@@ -382,11 +382,12 @@ short. View 5: the `cps.*` and `cpsf.*` keys moved from `storage` to `cps` (27),
+ | 37 | `p25_trunk` | the P25 trunking follower on a trunked channel ([p25-trunking.md](p25-trunking.md) 7): `p25t.built` (0 without `CONFIG_P25_TRUNK`, and nothing else) `p25t.on` (a trunked channel runs), the follower's view `p25t.state` (`P25_FOLLOW_*`: 0 off, 1 hunting, 2 on a control channel, 3 on a voice channel) `cc cc_hz voice_hz nac wacn sysid rfss site` (the control channel tried or held and the system heard; `wacn` 4294967295, `sysid` 65535, `rfss`/`site` 255 until heard), the call followed now or last `tg src dst unit_call enc`, `idens learned refused refused_tg fallback`, counters `blocks crc_fail crc_taken mfr mbt mbt_op pdu_other grants follows enc_skip tdma no_iden wrong_sys hunts cc_lost voice_lost wrong_call` (from the channel's start; `crc_taken` the blocks taken with a failed CRC, the channel's Accept invalid CRC), `p25t.unverified` (1 while the last block taken failed it: the transmit side waits), and the radio core's `retunes untuned skips` (RESET_COUNTERS zeroes these three). The transmit side ([p25-trunking.md](p25-trunking.md) 5): `p25t.tx` (1: on), `reg` (`P25_REG_*`: 0 off, 1 idle, 2 waiting, 3 affiliating, 4 registered and affiliated, 5 denied, 6 retrying, 7 no inbound frequency), `req` (`P25_REQ_*`: 0 idle, 1 waiting, 2 queued, 3 talking on the grant, 4 denied, 5 no answer, 6 unusable channel), `aff_tg` (the group affiliated), `talk_hz` (where it last transmitted on a grant), `deny_svc deny_reason` (the last deny's request opcode and reason), counters `reg_tx reg_ok aff_tx aff_ok req_tx req_grant denials queued timeouts send_fail inb_busy` (8 bits, from the channel's start) and the radio core's `bursts burst_refused` (inbound bursts keyed, and refused by the transmit checks) |
+ | 38 | `nxdn` | NXDN conventional on the channel ([nxdn.md](nxdn.md) 6): `nxdn.built` (0 without `CONFIG_NXDN`, and nothing else) `nxdn.on` (the engine runs on this channel), the call heard now or last `nxdn.rx played enc unit late ran src dst emergency` (`src` 0: not known yet; `dst` a group, or a unit when `unit` is 1), `nxdn.tx` (`air_tx_state_t`: 0 idle, then priming, on, ending, done), `nxdn.deny` (`tx_deny_t` of the last refusal), the provider's fit (`AIR_FIT_*`, 3.28) at the rate in use and at each rate `nxdn.fit fit4800 fit9600`, the settings `nxdn.rate rx_ran tx_ran rx_gid unit_id unit_call tx_dst tx_emergency` (as op 40), while the engine runs the parameters it runs on `nxdn.run.rate rx_ran tx_ran rx_gid unit_id unit_call tx_dst` (a stored NXDN channel's own, [nxdn-codeplug.md](nxdn-codeplug.md), else the settings), counters `nxdn.begins begin_fails rx_calls tx_calls tx_filler frames lich_fail sacch_fail facch_fail voice voice_held fec_bits ran_rejects rx_chunks tx_underruns tx_syms`. The voice path is the DMR side's (`ambe.*` in `dmr_stats`). RESET_COUNTERS zeroes the counters |
+ | 39 | `power` | the transmit power's keys, empty on a radio without them: `tx_drive` (radios with `hal_radio_t.tx_drive_level`) the PA drive of each power level at the channel's transmit frequency, lowest first, `/` between (0: the level doesn't transmit there); `pa_keyup` (radios with the DMR PA key-up, [pa-keyup.md](pa-keyup.md)) its constants (RADIO op 37), `pa_keyup.limits` the board's limits and `pa_keyup.last` the last key-up (op 37 below). In section 0 until view version 6, where they made it outgrow a reply |
+-| 40 | `t3_mgr` | the Tier III System Manager's Listen (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3m.built=0` and nothing else): `t3m.built` (1), `t3m.diag` (the overlay's diagnostic keys' version, apart from `view`: 5 adds `lab_no_rf` and section 42; 6 adds section 43; 7 adds the `t3rx.pdu_*` keys and `dmrrx.usbd dt_reserved rc`; an image without the key is older and may lack section 41), the service's counts `t3m.listens busy loaded unusable no_id` (Listen asked for; refused as busy; jobs that staged a usable system; jobs that found none; Listen refused in the menu for want of an ID) `t3m.radio_id_set` (1: the radio has a DMR ID; a builtin codeplug has none) `t3m.last` (the profile last asked for, -1 none) `t3m.running` (the profile listened to now, -1 none), the system staged `t3m.staged_sys staged_ctrl staged_chans staged_sites staged_listen_only staged_own_id_set` (1: its record names an Own ID; 0: it takes the radio's), the engine `t3m.on state unavail`, the radio core's starts `t3m.starts started refused` and `t3m.last_fail` (`none`, `no_control`, `no_id`: why the last start found nothing to hunt on), `t3m.stops stop_why` (why the engine last stopped: `none`, `user`, `channel`, `scan`, `dual`, `vfo`, `reload`, `restart`), `t3m.scan_ended` (scans and dual watches a start ended), `t3m.reloads` (engines a codeplug reload stopped and started again), `t3m.hunts sent`. Counts only: no IDs, no frequencies |
++| 40 | `t3_mgr` | the Tier III System Manager's Listen (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3m.built=0` and nothing else): `t3m.built` (1), `t3m.diag` (the overlay's diagnostic keys' version, apart from `view`: 5 adds `lab_no_rf` and section 42; 6 adds section 43; 7 adds the `t3rx.pdu_*` keys and `dmrrx.usbd dt_reserved rc`; 8 adds section 44 and RADIO op 44; an image without the key is older and may lack section 41), the service's counts `t3m.listens busy loaded unusable no_id` (Listen asked for; refused as busy; jobs that staged a usable system; jobs that found none; Listen refused in the menu for want of an ID) `t3m.radio_id_set` (1: the radio has a DMR ID; a builtin codeplug has none) `t3m.last` (the profile last asked for, -1 none) `t3m.running` (the profile listened to now, -1 none), the system staged `t3m.staged_sys staged_ctrl staged_chans staged_sites staged_listen_only staged_own_id_set` (1: its record names an Own ID; 0: it takes the radio's), the engine `t3m.on state unavail`, the radio core's starts `t3m.starts started refused` and `t3m.last_fail` (`none`, `no_control`, `no_id`: why the last start found nothing to hunt on), `t3m.stops stop_why` (why the engine last stopped: `none`, `user`, `channel`, `scan`, `dual`, `vfo`, `reload`, `restart`), `t3m.scan_ended` (scans and dual watches a start ended), `t3m.reloads` (engines a codeplug reload stopped and started again), `t3m.hunts sent`. Counts only: no IDs, no frequencies |
+ | 41 | `t3_rx_diag` | the Tier III control bursts the engine's tap is given (DM32-Trunking overlay, `CONFIG_T3_MGR`; other builds `t3rx.built=0` and nothing else), counted before the engine's own filters (it drops bursts while settling after a tune, so its `t3.crc_bad` is lower), cleared when a start runs the engine: `t3rx.built` (1) `t3rx.on state ticks`, `t3rx.bursts` (CSBK, MBC header and continuation, data header, rate 1/2 block) `t3rx.slot1 slot2`, by kind `t3rx.csbk mbc_hdr mbc_cont data_hdr blocks short`; for CSBKs, MBC and data headers the modem's CRC flag `t3rx.chip_ok chip_bad` against the standard check made again in the radio core (TS 102 361-1 B.3.12, the data type's mask) `t3rx.crc_ok crc_bad`, `t3rx.chip_ok_crc_bad` (the modem passed it, the check failed it: a fault between the two) `t3rx.chip_bad_crc_ok`; the failures by residual (received CRC XOR expected) `t3rx.res_no_mask res_not_inverted res_swapped res_other_mask res_other`, `t3rx.res_same` (the same residual as the failure before: a convention or a stuck bit, not noise) `t3rx.rep_bad` (all 12 octets the same as the slot's failure before, compared by a 32-bit hash: the octets are not kept); `t3rx.good_op good_age_ms` (the last CSBK or MBC header that passed; 0xff, -1 none) `t3rx.bad_age_ms`; the level once a frame while hunting or camped, as the view has it (peak held `RADIO_RSSI_HOLD_MS`) `t3rx.rssi_n rssi_min rssi_max rssi_avg rssi_last` and the engine's average `t3rx.level_dbm`; with `CONFIG_DMR_RX_STATS` (`t3m.diag` 7) what the engine made of the bursts that passed, counted after its filters: `t3rx.pdu_mbc_hdr` (MBC headers among `t3.csbk`) `pdu_unknown` (CSBKs and MBCs with a good CRC that no parser takes: an opcode or a feature set it doesn't know) `pdu_rejected` (good CRC, refused as malformed or unsupported: a UDT header it doesn't take, an MBC continuation of a kind it doesn't take) `pdu_mbc_done` (MBCs whole: header and last block both passed and parsed) `pdu_mbc_orphan` (a continuation with no header open on its slot). Counts and dBm only: no address, no content, no frequency, and no residual value (one constant residual would be a CRC convention's mask). Diagnostics only: the engine takes what it took before |
+ | 42 | `dmr_rx` | the DMR modem's own receive counters (DM32-Trunking overlay, `CONFIG_DMR_RX_STATS`; other builds `dmrrx.built=0` and nothing else; `dmrrx.have=0` when the board's modem keeps none), counted by the driver as it takes each burst, before any protocol looks at it, and cleared with the driver's counters (RESET_COUNTERS, start): `dmrrx.built have` (1) `dmrrx.in_sync` (a usable burst since the receiver last started over), `dmrrx.ticks` (slot ticks) `bursts` (bursts framed, a sync found, whatever happens to them next) `acquired` (receptions begun: the first usable burst after a restart) `lost` (receptions over for want of bursts) `stale` (restarts with no burst since the one before) `restarts late_entry abnormal`, by kind `voice lc_header terminator csbk data idle unusable`, `crc_bad` (delivered with the modem's verdict failed), each check the modem reports failed, per burst, `err_crc8 err_golay err_qr err_cs err_crc16 err_rs err_block`, `overflow` (events the driver dropped for a full queue), of the `unusable` bursts (`t3m.diag` 7) `usbd` (data sync, data type 11, a standard Unified Single Block Data burst the driver doesn't pass on) `dt_reserved` (data sync, data types 12 to 15) `rc` (the reverse channel sync type), `last_flags` (the last burst's failed checks, hex: b0 block, b1 RS, b2 CRC-16, b3 checksum, b4 QR, b5 Golay, b6 CRC-8) `last_cc last_ts` (-1 none), `analog_init` (the analog control word the platform wrote at modem set-up; a value written, not a register read) and the core's `rssi_dbm noise` again. Counts, the modem's flags and dBm only: no address, no payload, no frequency. Diagnostics only: the driver takes what it took before |
+ | 43 | `freq_diag` | frequency diagnostics, read only (DM32-Trunking overlay, `CONFIG_FREQ_DIAG`; other builds `freqdiag.built=0` and nothing else): viewing the section takes a sample through `hal_radio_t.freq_sample`, at most every 250 ms (sooner: the last sample, `rate_limited` counts it), and nothing runs while no host asks. The board reads its chips only in digital receive, tuned, not transmitting and not asleep. `freqdiag.built ver have` (`ver` the key set's version, 1; `have` 0: the board gives no sample), raw words as read (0 when not read, `raw_flags` says which were: b0 phase, b1 status, b2 AFC word, b3 lock bit set, b4 the receiver changed during the sample) `freqdiag.state` (`rx`, `not_digital`, `not_tuned`, `tx`, `asleep`, `no_rf`, `none` before the first) `raw_flags phase_raw phase_reread_raw` (the modem's AF phase register, then the same read again at once: a register that clears when read shows a narrower second word) `phase_reserved` (bits outside the documented fields) `afc_reg` (the RF chip's register a driver names as AFC control: raw, its meaning not verified) `afc_status_raw` (the RF chip's status word), derived values in counts `freqdiag.phase_max phase_min` (signed) `phase_center` ((max + min) / 2, half away from zero) `phase_amplitude` ((max - min) / 2) `phase_limit` (the largest magnitude the phase can read at the modem's AF gain, inferred; 0 not known) `phase_clip` (`none`, `max`, `min`, `both`: which extreme is at the limit; `max` alone makes the center a lower bound, `min` alone an upper bound) `pll_locked` (1, 0, -1 not read), and the verdict `freqdiag.valid reason` (`ok`, `no_sample`, `no_hook`, `state`, `race`, `settling` (under 100 ms since a tune or mode change), `no_phase`, `reserved`, `order`, `pll`, `clipped` (an extreme at the limit, a range pinned there included), `no_af` (range under 32 counts away from the limits), `stale` (over 2 s old)) `sample_age_ms ms_since_tune samples invalid_samples rate_limited` (counts saturate) `user_trim_ppb` (the Freq trim setting). No key is in Hz: one phase count is not a known number of Hz. No frequency, address or payload. Diagnostics only: nothing is written, nothing is tuned |
+-| 44 | `dmrip` | the debug link over the air (7), only in builds with `CONFIG_DEBUGLINK_DMRIP` (other builds answer the section number with BAD_ARG, out of range): `dmrip.built` (1) `dmrip.id` (the DMR ID the radio answers to) `dmrip.port dmrip.key` (`uid`, `set` or `none`) `dmrip.session dmrip.counter`, counters `dmrip.rx busy bad_auth not_ours old repeats gone refused answered chunks dropped hello`, and the detour runner `detour.phase` (0 idle, 1 arming, 2 clear, 3 running, 4 returning) `detour.left_ms detour.items detour.failed detour.result detour.runs` |
++| 44 | `capplus` | the Capacity Plus rest channel observer, receive only (DM32-Trunking overlay, `CONFIG_CAPPLUS_REST`; other builds `cp.built=0` and nothing else; [capplus-rest.md](capplus-rest.md) 5): `cp.built` (1) `cp.state` (`off` not asked for, `wait` asked for but the radio is not on a fixed DMR carrier, `tier3` a Tier III engine has the tap, `on` observing) `cp.tap` (who has the call stack's RX tap: `none`, `capplus`, `tier3`) `cp.valid` (1: an observation since the context began), the last observation `cp.rest_lsn` (1-4, `none` without one) and with one `cp.single_block` (L set with F) `cp.src_hz` (the carrier it was heard on) `cp.src_ts` (the slot it was heard on: `1`, `2`, `unknown`; not the LSN's slot) `cp.age_ms`, the context `cp.ctx_hz ctx_cc` (0 none), and the session's counts `cp.candidates` (Site Status candidates with BS sync, our color code, in context) `observations` (accepted) `chip_crc_bad` (candidates the modem flagged) `sw_crc_bad` (candidates whose CSBK CRC failed in software; one burst may raise both) `continuations unsupported` (LSN outside 1-4) `foreign` (CSBKs without BS sync, another color code, a slot out of range) `stale` (CSBKs queued before the context changed) `resets` (observations cleared). An LSN is the system's logical slot number; its frequency and slot are not known to the radio. No address, no payload |
++| 45 | `dmrip` | the debug link over the air (7), only in builds with `CONFIG_DEBUGLINK_DMRIP` (other builds answer the section number with BAD_ARG, out of range): `dmrip.built` (1) `dmrip.id` (the DMR ID the radio answers to) `dmrip.port dmrip.key` (`uid`, `set` or `none`) `dmrip.session dmrip.counter`, counters `dmrip.rx busy bad_auth not_ours old repeats gone refused answered chunks dropped hello`, and the detour runner `detour.phase` (0 idle, 1 arming, 2 clear, 3 running, 4 returning) `detour.left_ms detour.items detour.failed detour.result detour.runs` |
+ 
+ With `CONFIG_KEY_ASSIGN` and at least one assignable key, `link` also reports `key.first.bit` (the first
+ `board.side_keys` entry, for KEY kind 1) and `key.first.press` (its saved `keyfn_t`, [ui.md](ui.md#31-key-assignment)).
+@@ -459,6 +460,7 @@ At most one per 20 ms (busy otherwise; the radio core's queue holds 16).
+ | 41 | n u8 | voice capture (`ambeVoiceCaptureArm`, `CONFIG_VOICE_CAPTURE` builds; status 4 without): the next n voice frames received (up to 32), raw as on air before the FEC, lost frames marked; 0 stops. Arming clears what was captured. The `voice_cap` section shows them. For receive tests that compare the bits with what was sent. `DebugLink.voice_capture(n)`, `voice_frames()` |
+ | 42 | rx_nac u16, tx_nac u16, rx_tgid u16, talkaround u8, flags u8, tx_dst u32, unit_id u32 | the P25 settings ([p25.md](p25.md) 7.2), RAM only, for the VFO and a mode changed for now (a stored P25 channel runs on its own parameters, and takes only `unit_id` from here): NACs 0 to 0xFFF (`rx_nac` 0xF7E takes every NAC), `rx_tgid` 0 plays every call, talkaround 0 auto, 1 on, 2 off, flags bit 0: PTT calls the unit `tx_dst` (24 bits), else the talk group `tx_dst` (16 bits), `unit_id` 0 = the radio's DMR ID. The engine takes them at once, or when a transmission ends; read the `p25` view. BAD_ARG out of range, UNAVAILABLE without `CONFIG_P25`. `rfoundry_debug.py radio p25 [nac=N] [rx_nac=N] [tx_nac=N] [rx_tgid=N] [talkaround=auto\|on\|off] [tg=N\|unit=N] [unit_id=N]` changes only the fields given |
+ | 43 | flags u8, rx_ran u8, tx_ran u8, rx_gid u16, unit_id u16, tx_dst u16 | the NXDN settings ([nxdn.md](nxdn.md) 6.2), RAM only, for the VFO and a channel in NXDN for now (a stored NXDN channel runs on its own): flags bit 0 9600 bit/s (else 4800), bit 1 PTT calls the unit `tx_dst` (else the group `tx_dst`), bit 2 emergency calls; `rx_ran` 0 takes every RAN, `tx_ran` 0 to 63, `rx_gid` 0 plays every call of the RAN, else only that group and calls to `unit_id`, `unit_id` 1 to 65519. The engine takes them at once, or when a transmission ends; a new rate starts it over. Read the `nxdn` view. BAD_ARG out of range, UNAVAILABLE without `CONFIG_NXDN`. `rfoundry_debug.py radio nxdn [rate=9600\|4800] [ran=N] [rx_ran=N] [tx_ran=N] [rx_gid=N] [tg=N\|unit=N] [unit_id=N] [emergency=0\|1]` changes only the fields given |
++| 44 | on u8 | the Capacity Plus rest channel observer ([capplus-rest.md](capplus-rest.md) 4; DM32-Trunking overlay, `CONFIG_CAPPLUS_REST`): 1 observe the DMR carrier the radio is fixed on, 0 end. Receive only: nothing is sent, the channel is not changed. Ending clears the observation; the counters stay until the next start. A running Tier III engine keeps the RX tap. BAD_ARG for another value, UNAVAILABLE without the switch. Read the `capplus` view. `rfoundry_debug.py radio capplus on\|off` |
+ 
+ Op 23 (`DL_OP_TONE_BURST`) now gives the error beep when refused on a DMR channel, in hotspot mode or without
+ `tx_tone`, instead of silently doing nothing.
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 9633eea5..8665ecd0 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -930,6 +930,31 @@ run-t3view: t3ViewTest t3ViewTestMgr t3ViewTestMgrRx dmrRxViewTest dmrRxViewTest
+ 	./dmrRxViewTestOff
+ .PHONY: run-t3view
+ 
++# DM32-Trunking overlay: the Capacity Plus Site Status decoder and rest channel observer (core/dmr/capplus,
++# docs/spec/capplus-rest.md), plain and under ASan and UBSan; its debug link section with the switch and without. The
++# observer builds only receive-only (RFOUNDRY_LAB_NO_RF=1)
++TESTS   += capplusTest capplusTestSan capplusViewTest capplusViewTestOff
++CAPPLUS := $(CORE)/dmr/capplus/capplus_rest.c $(CORE)/dmr/capplus/capplus_obs.c $(CORE)/dmr/call/dmr_lc.c $(CORE)/dmr/fec/dmrFec.c
++CAPPDEP := $(CAPPLUS) $(wildcard $(CORE)/dmr/capplus/*.h) $(ROOT)/hal/hal_dmr_modem.h
++CAPPFLAGS := $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_CAPPLUS_REST=1 -DRFOUNDRY_LAB_NO_RF=1
++capplusTest: capplusTest.c $(CAPPDEP)
++	$(CC) $(CAPPFLAGS) -o $@ capplusTest.c $(CAPPLUS)
++capplusTestSan: capplusTest.c $(CAPPDEP)
++	$(CC) $(CAPPFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ capplusTest.c $(CAPPLUS)
++CAPPV := $(CORE)/debuglink/debuglink_view_capplus.c $(CORE)/debuglink/dl_fmt.c
++capplusViewTest: capplusViewTest.c $(CAPPV) $(CAPPDEP) $(wildcard $(CORE)/debuglink/*.h)
++	$(CC) $(CAPPFLAGS) -o $@ capplusViewTest.c $(CAPPV) $(CAPPLUS)
++capplusViewTestOff: capplusViewTest.c $(CAPPV) $(wildcard $(CORE)/debuglink/*.h)
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -o $@ capplusViewTest.c $(CAPPV)
++
++run: run-capplus
++run-capplus: capplusTest capplusTestSan capplusViewTest capplusViewTestOff
++	./capplusTest
++	ASAN_OPTIONS=detect_leaks=0 ./capplusTestSan
++	./capplusViewTest
++	./capplusViewTestOff
++.PHONY: run-capplus
++
+ # The debug link's hardware options command (core/debuglink/debuglink_hwopt.c), with options and without
+ TESTS   += hwoptTest hwoptTestNone
+ HWOPTT  := hwoptTest.c $(CORE)/debuglink/debuglink_hwopt.c $(CORE)/debuglink/dl_fmt.c
+diff --git a/tests/host/capplusTest.c b/tests/host/capplusTest.c
+new file mode 100644
+index 00000000..85b3fb82
+--- /dev/null
++++ b/tests/host/capplusTest.c
+@@ -0,0 +1,252 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The DM32-Trunking Authors
++// The Capacity Plus Site Status decoder and the rest channel observer (core/dmr/capplus, DM32-Trunking overlay,
++// docs/spec/capplus-rest.md): the research kit's 21 named synthetic vectors, every value of octet 2, and the observer's
++// rules: which bursts update the last observation, which counters a rejected one raises, the context, the state
++#include <stdio.h>
++#include <string.h>
++#include "dmr/call/dmr_lc.h"
++#include "dmr/capplus/capplus_rest.h"
++#include "dmr/capplus/capplus_obs.h"
++
++static int failures, checks;
++#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++// The kit's synthetic_vectors.tsv (tests/capplus in DM32-Trunking): case, PDU, result, LSN (255 none), single block
++static const struct {
++	const char *name, *hex;
++	capplus_rest_result_t result;
++	uint8_t lsn;
++	bool single;
++} vectors[] = {
++	{ "single_lsn_1", "be10c100000000000000357d", CAPPLUS_REST_OK, 1, true },
++	{ "single_lsn_2", "be10c200000000000000fd08", CAPPLUS_REST_OK, 2, true },
++	{ "single_lsn_3", "be10c300000000000000badb", CAPPLUS_REST_OK, 3, true },
++	{ "single_lsn_4", "be10c4000000000000007dc3", CAPPLUS_REST_OK, 4, true },
++	{ "unrelated_bit5", "be10e1000000000000004e15", CAPPLUS_REST_OK, 1, true },
++	{ "first_fragment_only", "be1083000000000000004c0b", CAPPLUS_REST_OK, 3, false },
++	{ "first_fragment_only_bit5", "be10a400000000000000f07b", CAPPLUS_REST_OK, 4, false },
++	{ "last_fragment_only", "be1044000000000000008042", CAPPLUS_REST_CONTINUATION, 255, true },
++	{ "continuation_with_no_flags", "be100200000000000000f659", CAPPLUS_REST_CONTINUATION, 255, true },
++	{ "zero_lsn", "be10c00000000000000072ae", CAPPLUS_REST_UNSUPPORTED_LSN, 255, true },
++	{ "lsn_outside_profile", "be10c5000000000000003a10", CAPPLUS_REST_UNSUPPORTED_LSN, 255, true },
++	{ "unexpected_bit3", "be10c9000000000000002ba7", CAPPLUS_REST_UNSUPPORTED_LSN, 255, true },
++	{ "unexpected_bit4", "be10d10000000000000008c9", CAPPLUS_REST_UNSUPPORTED_LSN, 255, true },
++	{ "incorrect_fid", "be00c1000000000000006683", CAPPLUS_REST_NOT_TARGET, 255, true },
++	{ "incorrect_opcode", "bf10c1000000000000005a38", CAPPLUS_REST_NOT_TARGET, 255, true },
++	{ "protected_flag", "fe10c1000000000000004767", CAPPLUS_REST_NOT_TARGET, 255, true },
++	{ "unexpected_lb", "3e10c100000000000000d149", CAPPLUS_REST_NOT_TARGET, 255, true },
++	{ "bad_crc_tail", "be10c100000000000000357c", CAPPLUS_REST_BAD_CRC, 255, true },
++	{ "corrupted_rest_field_not_rechecksummed", "be10c200000000000000357d", CAPPLUS_REST_BAD_CRC, 255, true },
++	{ "short", "be10c10000000000000035", CAPPLUS_REST_NOT_TARGET, 255, true },
++	{ "long", "be10c100000000000000357d00", CAPPLUS_REST_NOT_TARGET, 255, true },
++};
++
++static size_t unhex(const char *s, uint8_t *out, size_t max)
++{
++	size_t n = 0;
++	unsigned v;
++	while (n < max && s[2 * n] != '\0' && sscanf(s + 2 * n, "%2x", &v) == 1) {
++		out[n++] = (uint8_t)v;
++	}
++	return n;
++}
++
++// A Site Status CSBK with octet 2 = b2 and the standard CRC (mask 0xA5A5)
++static void site_status(uint8_t *pdu, uint8_t b2)
++{
++	memset(pdu, 0, 12);
++	pdu[0] = 0xBE;
++	pdu[1] = 0x10;
++	pdu[2] = b2;
++	dmr_crc16_append(pdu, 0xA5A5);
++}
++
++static void test_vectors(void)
++{
++	for (size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); i++) {
++		uint8_t pdu[16];
++		size_t len = unhex(vectors[i].hex, pdu, sizeof(pdu));
++		capplus_rest_t r = { .lsn = 255, .single_block = true };
++		capplus_rest_result_t got = capplus_rest_decode(pdu, len, &r);
++		if (got != vectors[i].result || r.lsn != vectors[i].lsn || r.single_block != vectors[i].single) {
++			printf("FAIL vector %s: result %d lsn %u single %u\n", vectors[i].name, got, r.lsn, r.single_block);
++			failures++;
++		}
++		checks++;
++		CHECK(capplus_rest_decode(NULL, 12, &r) == CAPPLUS_REST_NOT_TARGET);
++		CHECK(capplus_rest_decode(pdu, len, NULL) == CAPPLUS_REST_NOT_TARGET);
++		CHECK(capplus_rest_candidate(pdu, len) == (len == 12 && pdu[0] == 0xBE && pdu[1] == 0x10));
++	}
++	// Every value of octet 2 with a good CRC: F clear a continuation; LSN 1-4 under the mask 0x1F, else unsupported
++	unsigned ok = 0, cont = 0, unsup = 0;
++	for (unsigned v = 0; v < 256; v++) {
++		uint8_t pdu[12];
++		site_status(pdu, (uint8_t)v);
++		capplus_rest_t r = { .lsn = 255, .single_block = true };
++		capplus_rest_result_t got = capplus_rest_decode(pdu, 12, &r);
++		capplus_rest_result_t want = v < 0x80u ? CAPPLUS_REST_CONTINUATION :
++					     ((v & 0x1Fu) >= 1u && (v & 0x1Fu) <= 4u) ? CAPPLUS_REST_OK :
++					     CAPPLUS_REST_UNSUPPORTED_LSN;
++		CHECK(got == want);
++		if (want == CAPPLUS_REST_OK) {
++			CHECK(r.lsn == (v & 0x1Fu) && r.single_block == ((v & 0x40u) != 0));
++			ok++;
++		} else {
++			CHECK(r.lsn == 255 && r.single_block);	// only OK writes out
++			cont += want == CAPPLUS_REST_CONTINUATION;
++			unsup += want == CAPPLUS_REST_UNSUPPORTED_LSN;
++		}
++	}
++	CHECK(ok == 16 && cont == 128 && unsup == 112);
++	printf("# %u named vectors, 256 octet-2 values: %u ok, %u continuation, %u unsupported\n",
++	       (unsigned)(sizeof(vectors) / sizeof(vectors[0])), ok, cont, unsup);
++}
++
++static dmr_burst_t csbk(uint8_t b2, int8_t ts, uint8_t cc, bool chip_ok)
++{
++	dmr_burst_t b;
++	memset(&b, 0, sizeof(b));
++	b.kind = DMR_BURST_CSBK;
++	b.sync = DMR_SYNC_BS;
++	b.ts = ts;
++	b.cc = cc;
++	b.crc_ok = chip_ok;
++	b.len = 12;
++	site_status(b.payload, b2);
++	return b;
++}
++
++static const capplus_ctx_t ctx_a = { 438512500u, 0x1234u, 2 };
++
++// The observation is the same as before: the LSN, where and when
++static bool same_obs(const capplus_obs_t *o, uint8_t lsn, int8_t ts, uint32_t hz, uint32_t at)
++{
++	return o->valid && o->lsn == lsn && o->rx_ts == ts && o->rx_hz == hz && o->at_ms == at;
++}
++
++static void test_observer(void)
++{
++	capplus_obs_t o;
++	capplus_obs_init(&o);
++	dmr_burst_t b = csbk(0xC3, 1, 2, true);
++	CHECK(capplus_obs_burst(&o, &b, 0, 100) == CAPPLUS_OBS_NOT_ON && !o.valid);	// not observing
++
++	capplus_obs_set_state(&o, CAPPLUS_OBS_ON);
++	CHECK(capplus_obs_burst(&o, &b, 0, 100) == CAPPLUS_OBS_NOT_ON);	// no context yet
++	CHECK(capplus_obs_context(&o, &ctx_a, 10));
++	CHECK(!capplus_obs_context(&o, &ctx_a, 11) && o.mark == 10);	// the same context: nothing changes
++
++	// Accepted on TS1, TS2 and an unknown slot; the slot it came on is kept apart from the LSN
++	CHECK(capplus_obs_burst(&o, &b, 10, 100) == CAPPLUS_OBS_ACCEPTED && same_obs(&o, 3, 1, 438512500u, 100));
++	CHECK(o.single_block);
++	b = csbk(0xC1, 2, 2, true);
++	CHECK(capplus_obs_burst(&o, &b, 11, 130) == CAPPLUS_OBS_ACCEPTED && same_obs(&o, 1, 2, 438512500u, 130));
++	b = csbk(0x84, 0, 2, true);
++	CHECK(capplus_obs_burst(&o, &b, 12, 160) == CAPPLUS_OBS_ACCEPTED && same_obs(&o, 4, 0, 438512500u, 160));
++	CHECK(!o.single_block);		// F- updates
++	CHECK(capplus_obs_age(&o, 1160) == 1000);
++	CHECK(o.n.candidates == 3 && o.n.observations == 3);
++
++	// Rejections: none changes or refreshes the observation (LSN 4, unknown slot, at 160)
++	capplus_obs_counts_t n0 = o.n;
++	b = csbk(0xC2, 1, 3, true);		// another color code
++	CHECK(capplus_obs_burst(&o, &b, 13, 200) == CAPPLUS_OBS_FOREIGN);
++	b = csbk(0xC2, 1, 2, true);
++	b.sync = DMR_SYNC_MS;			// a mobile's burst
++	CHECK(capplus_obs_burst(&o, &b, 14, 200) == CAPPLUS_OBS_FOREIGN);
++	b = csbk(0xC2, 3, 2, true);		// a slot out of range
++	CHECK(capplus_obs_burst(&o, &b, 15, 200) == CAPPLUS_OBS_FOREIGN);
++	b = csbk(0xC2, 1, 2, true);
++	b.payload[11] ^= 1u;			// the software check fails, the chip said good
++	CHECK(capplus_obs_burst(&o, &b, 16, 200) == CAPPLUS_OBS_CRC_BAD);
++	b = csbk(0xC2, 1, 2, false);		// the chip flagged it, the CRC is good
++	CHECK(capplus_obs_burst(&o, &b, 17, 200) == CAPPLUS_OBS_CRC_BAD);
++	b = csbk(0xC2, 1, 2, false);
++	b.payload[10] ^= 0x80u;			// both failed: both counted
++	CHECK(capplus_obs_burst(&o, &b, 18, 200) == CAPPLUS_OBS_CRC_BAD);
++	b = csbk(0x42, 1, 2, true);		// a continuation (-L)
++	CHECK(capplus_obs_burst(&o, &b, 19, 200) == CAPPLUS_OBS_CONTINUATION);
++	b = csbk(0xC5, 1, 2, true);		// LSN 5: outside the verified profile
++	CHECK(capplus_obs_burst(&o, &b, 20, 200) == CAPPLUS_OBS_UNSUPPORTED);
++	b = csbk(0xC9, 1, 2, true);		// bit 3 set
++	CHECK(capplus_obs_burst(&o, &b, 21, 200) == CAPPLUS_OBS_UNSUPPORTED);
++	b = csbk(0xC2, 1, 2, true);
++	b.len = 11;				// wrong length
++	CHECK(capplus_obs_burst(&o, &b, 22, 200) == CAPPLUS_OBS_IGNORED);
++	b = csbk(0xC2, 1, 2, true);
++	b.payload[1] = 0x00;			// another FID
++	dmr_crc16_append(b.payload, 0xA5A5);
++	CHECK(capplus_obs_burst(&o, &b, 23, 200) == CAPPLUS_OBS_IGNORED);
++	b = csbk(0xC2, 1, 2, true);
++	b.payload[0] = 0xBF;			// another opcode
++	dmr_crc16_append(b.payload, 0xA5A5);
++	CHECK(capplus_obs_burst(&o, &b, 24, 200) == CAPPLUS_OBS_IGNORED);
++	b = csbk(0xC2, 1, 2, true);
++	b.payload[0] = 0xFE;			// PF set
++	dmr_crc16_append(b.payload, 0xA5A5);
++	CHECK(capplus_obs_burst(&o, &b, 25, 200) == CAPPLUS_OBS_IGNORED);
++	b = csbk(0xC2, 1, 2, true);
++	b.kind = DMR_BURST_DATA_HEADER;		// the same octets in another burst kind
++	CHECK(capplus_obs_burst(&o, &b, 26, 200) == CAPPLUS_OBS_IGNORED);
++	CHECK(same_obs(&o, 4, 0, 438512500u, 160) && !o.single_block);
++	CHECK(o.n.observations == n0.observations);
++	CHECK(o.n.foreign == n0.foreign + 3);
++	CHECK(o.n.candidates == n0.candidates + 6);	// CRC x3, continuation, two unsupported; not the ignored ones
++	CHECK(o.n.chip_crc_bad == n0.chip_crc_bad + 2 && o.n.sw_crc_bad == n0.sw_crc_bad + 2);
++	CHECK(o.n.continuations == n0.continuations + 1 && o.n.unsupported == n0.unsupported + 2);
++
++	// A new carrier: the observation goes; a burst queued before (seq < mark) is stale and changes nothing
++	capplus_ctx_t ctx_b = ctx_a;
++	ctx_b.rx_hz = 438762500u;
++	CHECK(capplus_obs_context(&o, &ctx_b, 40));
++	CHECK(!o.valid && o.n.resets == 1 && o.ctx.rx_hz == 438762500u);
++	b = csbk(0xC1, 1, 2, true);
++	CHECK(capplus_obs_burst(&o, &b, 39, 300) == CAPPLUS_OBS_STALE && !o.valid && o.n.stale == 1);
++	CHECK(capplus_obs_burst(&o, &b, 40, 300) == CAPPLUS_OBS_ACCEPTED && same_obs(&o, 1, 1, 438762500u, 300));
++	// A new profile on the same carrier (color code, then the channel's key): cleared again
++	capplus_ctx_t ctx_c = ctx_b;
++	ctx_c.cc = 5;
++	CHECK(capplus_obs_context(&o, &ctx_c, 41) && !o.valid && o.n.resets == 2);
++	b = csbk(0xC1, 1, 2, true);
++	CHECK(capplus_obs_burst(&o, &b, 41, 330) == CAPPLUS_OBS_FOREIGN && !o.valid);	// the old CC is foreign now
++	b = csbk(0xC2, 1, 5, true);
++	CHECK(capplus_obs_burst(&o, &b, 42, 360) == CAPPLUS_OBS_ACCEPTED && o.lsn == 2);
++	ctx_c.profile ^= 1u;
++	CHECK(capplus_obs_context(&o, &ctx_c, 43) && !o.valid && o.n.resets == 3);
++	// The queue numbers wrap: a signed difference
++	CHECK(capplus_obs_context(&o, &ctx_a, 0xFFFFFFFEu));
++	b = csbk(0xC3, 1, 2, true);
++	CHECK(capplus_obs_burst(&o, &b, 0xFFFFFFFDu, 400) == CAPPLUS_OBS_STALE);
++	CHECK(capplus_obs_burst(&o, &b, 1u, 400) == CAPPLUS_OBS_ACCEPTED && o.lsn == 3);
++
++	// Out of observing (Tier III took the tap): the observation and the context go; the counters stay
++	uint32_t seen = o.n.observations;
++	capplus_obs_set_state(&o, CAPPLUS_OBS_TIER3);
++	CHECK(!o.valid && !o.ctx_set && o.n.observations == seen);
++	CHECK(capplus_obs_burst(&o, &b, 2u, 430) == CAPPLUS_OBS_NOT_ON && !o.valid);
++	capplus_obs_set_state(&o, CAPPLUS_OBS_ON);	// back: a context is needed before anything counts
++	CHECK(capplus_obs_burst(&o, &b, 3u, 460) == CAPPLUS_OBS_NOT_ON);
++	CHECK(capplus_obs_context(&o, &ctx_a, 3u));
++	CHECK(capplus_obs_burst(&o, &b, 3u, 460) == CAPPLUS_OBS_ACCEPTED);
++	// Ended, then started again: a new session counts from zero
++	capplus_obs_set_state(&o, CAPPLUS_OBS_OFF);
++	CHECK(!o.valid && o.n.observations == seen + 1);
++	capplus_obs_set_state(&o, CAPPLUS_OBS_WAIT);
++	CHECK(o.n.observations == 0 && o.n.resets == 0 && !o.valid);
++
++	// The published copy is what was published
++	capplus_obs_t snap;
++	o.lsn = 7;
++	capplus_obs_publish(&o);
++	capplus_obs_snapshot(&snap);
++	CHECK(memcmp(&snap, &o, sizeof(o)) == 0);
++}
++
++int main(void)
++{
++	test_vectors();
++	test_observer();
++	printf("capplusTest: %d checks, %d failures\n", checks, failures);
++	return failures != 0;
++}
+diff --git a/tests/host/capplusViewTest.c b/tests/host/capplusViewTest.c
+new file mode 100644
+index 00000000..311ec44c
+--- /dev/null
++++ b/tests/host/capplusViewTest.c
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The DM32-Trunking Authors
++// The debug link's capplus section (core/debuglink/debuglink_view_capplus.c, DM32-Trunking overlay,
++// docs/spec/capplus-rest.md 5): built with CONFIG_CAPPLUS_REST it shows the observer's published snapshot, "none" for
++// no observation, the slot heard on apart from the LSN, the age, every counter; it fits one GET_VIEW reply at its
++// widest. Built without, it says only cp.built=0
++#include <stdio.h>
++#include <string.h>
++#include "debuglink/debuglink.h"
++#include "debuglink/dl_frame.h"
++#if CONFIG_CAPPLUS_REST
++#include "dmr/capplus/capplus_obs.h"
++#endif
++
++static int failures;
++#define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
++
++static size_t section(char *buf, uint32_t now_ms, bool *full)
++{
++	dl_text_t t;
++	dl_text_init(&t, buf, DL_REPLY_MAX - 6u - 16u);
++	debuglink_view_capplus(&t, now_ms);
++	*full = t.full;
++	buf[t.len] = '\0';
++	return t.len;
++}
++
++static bool has(const char *text, const char *key)
++{
++	return strstr(text, key) != NULL;
++}
++
++int main(void)
++{
++	static char text[DL_REPLY_MAX];
++	bool full;
++#if CONFIG_CAPPLUS_REST
++	capplus_obs_t o;
++	capplus_obs_init(&o);
++	capplus_obs_publish(&o);
++	section(text, 1000, &full);
++	CHECK(!full && strncmp(text, "cp.built=1\ncp.state=off\ncp.tap=none\ncp.valid=0\ncp.rest_lsn=none\n", 63) == 0);
++	CHECK(!has(text, "cp.src_hz") && !has(text, "cp.age_ms"));	// no observation: no source, no age
++
++	o.state = CAPPLUS_OBS_ON;
++	o.tap = CAPPLUS_TAP_CAPPLUS;
++	o.ctx_set = true;
++	o.ctx = (capplus_ctx_t){ 438512500u, 99u, 2 };
++	o.valid = true;
++	o.lsn = 3;
++	o.single_block = true;
++	o.rx_ts = 0;
++	o.rx_hz = 438512500u;
++	o.at_ms = 400;
++	o.n = (capplus_obs_counts_t){ 11, 12, 13, 14, 15, 16, 17, 18, 19 };
++	capplus_obs_publish(&o);
++	section(text, 1650, &full);
++	CHECK(!full && has(text, "\ncp.state=on\ncp.tap=capplus\ncp.valid=1\ncp.rest_lsn=3\ncp.single_block=1\n"));
++	CHECK(has(text, "\ncp.src_hz=438512500\ncp.src_ts=unknown\ncp.age_ms=1250\n"));
++	CHECK(has(text, "\ncp.ctx_hz=438512500\ncp.ctx_cc=2\n"));
++	CHECK(has(text, "\ncp.candidates=11\ncp.observations=12\ncp.chip_crc_bad=13\ncp.sw_crc_bad=14\n"
++		       "cp.continuations=15\ncp.unsupported=16\ncp.foreign=17\ncp.stale=18\ncp.resets=19\n"));
++	o.rx_ts = 2;
++	o.state = CAPPLUS_OBS_TIER3;
++	o.tap = CAPPLUS_TAP_TIER3;
++	capplus_obs_publish(&o);
++	section(text, 1650, &full);
++	CHECK(has(text, "\ncp.state=tier3\ncp.tap=tier3\n") && has(text, "\ncp.src_ts=2\n"));
++	o.state = CAPPLUS_OBS_WAIT;
++	capplus_obs_publish(&o);
++	section(text, 1650, &full);
++	CHECK(has(text, "\ncp.state=wait\n"));
++
++	// Every field at its widest fits one reply, the last key whole
++	memset(&o.n, 0xFF, sizeof(o.n));
++	o.rx_hz = o.ctx.rx_hz = 0xFFFFFFFFu;
++	o.ctx.cc = 255;
++	o.at_ms = 1;
++	capplus_obs_publish(&o);
++	size_t n = section(text, 0, &full);
++	printf("# capplus widest: %u bytes of %u\n", (unsigned)n, (unsigned)(DL_REPLY_MAX - 6u - 16u));
++	CHECK(!full && has(text, "\ncp.resets=4294967295\n") && has(text, "\ncp.age_ms=4294967295\n"));
++	// No key a host could read as an address or a payload
++	CHECK(!has(text, "_id=") && !has(text, "dst") && !has(text, "src=") && !has(text, "payload") && !has(text, "tg="));
++#else
++	section(text, 0, &full);
++	CHECK(!full && strcmp(text, "cp.built=0\n") == 0 && !has(text, "cp.state"));
++#endif
++	if (failures) {
++		printf("capplusViewTest: %d failures\n", failures);
++		return 1;
++	}
++	printf("capplusViewTest: all passed\n");
++	return 0;
++}
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 1b2a9c9d..20a0a1b7 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -4222,6 +4222,9 @@ void radio_req_volume_override(int8_t step) { req(RREQ_VOLUME_OVERRIDE, step); }
+ void radio_req_volume_hold(bool hold) { req(RREQ_VOLUME_HOLD, hold); }
+ void radio_req_clear_temporary(void) { req(RREQ_CLEAR_TEMP, 0); }
+ void radio_req_retune(void) { req(RREQ_RETUNE, 0); }
++#if CONFIG_CAPPLUS_REST
++void radio_req_capplus(bool on) { req(RREQ_CAPPLUS, on ? 1 : 0); }	// DM32-Trunking overlay (debuglink_view_radio.c)
++#endif
+ #if CONFIG_NXDN
+ // As radio_task.c does it: the settings to the module, the request to the state machine
+ void radio_req_nxdn_settings(const radio_nxdn_settings_t *s)
+diff --git a/tests/host/t3ViewTest.c b/tests/host/t3ViewTest.c
+index 9449d664..52f23a56 100644
+--- a/tests/host/t3ViewTest.c
++++ b/tests/host/t3ViewTest.c
+@@ -112,7 +112,7 @@ int main(void)
+ 	wide.mgr.last_fail = RADIO_T3_FAIL_NO_CTRL;
+ 	wide.mgr.stop_why = RADIO_T3_WHY_RESTART;
+ 	section(mgr_section, text, &full);
+-	CHECK(!full && has(text, "t3m.built=1\nt3m.diag=7\n") && has(text, "t3m.listens=") && has(text, "t3m.staged_ctrl=") &&
++	CHECK(!full && has(text, "t3m.built=1\nt3m.diag=8\n") && has(text, "t3m.listens=") && has(text, "t3m.staged_ctrl=") &&
+ 	      has(text, "t3m.last_fail=no_control") && has(text, "t3m.stop_why=restart") && has(text, "t3m.sent=") &&
+ 	      has(text, "t3m.no_id=") && has(text, "t3m.radio_id_set=0") && has(text, "t3m.staged_own_id_set=1"));
+ 	// ... and the receive chain's (t3_rx_diag), every count at its widest and the levels at their longest
+diff --git a/tools/rfoundry_debug.py b/tools/rfoundry_debug.py
+index 539a4cc9..5a462438 100644
+--- a/tools/rfoundry_debug.py
++++ b/tools/rfoundry_debug.py
+@@ -21,6 +21,8 @@
+     rfoundry_debug.py radio nxdn [rate=9600|4800] [ran=N] [rx_ran=N] [tx_ran=N] [rx_gid=N] [tg=N|unit=N]
+                                  [unit_id=N] [emergency=0|1]
+                                                 the NXDN settings (CONFIG_NXDN; RAM only, view section nxdn)
++    rfoundry_debug.py radio capplus on|off           observe the DMR carrier for Capacity Plus Site Status, receive only
++                                                (CONFIG_CAPPLUS_REST lab overlay; view section capplus)
+     rfoundry_debug.py volume [N|knob]                print the speaker volume; N (0 mutes, 0..16) sets it, knob gives the knob back
+     rfoundry_debug.py log [--follow]                 the firmware's dlog() ring
+     rfoundry_debug.py chip                           chip ID, flash size, UID, option bytes (RDP, write protection)
+@@ -215,7 +217,7 @@ VIEW_SECTIONS = ["core", "channel", "dmr", "dmr_call", "dmr_stats", "hotspot", "
+                  "storage", "dmr_ext", "dmr_data_stats", "roam", "aprs", "aprs_set", "dmr_ip", "net", "snmp", "usrp",
+                  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc", "net_link", "cps", "board", "audio", "t3",
+                  "t3_svc", "t3_roam", "voice_cap", "t3_msg", "t3_ra", "p25", "p25_trunk", "nxdn", "power",
+-                 "t3_mgr", "t3_rx_diag", "dmr_rx", "freq_diag", "dmrip"]
++                 "t3_mgr", "t3_rx_diag", "dmr_rx", "freq_diag", "capplus", "dmrip"]
+ 
+ OP_CHANNEL_STEP, OP_ZONE_POS, OP_ZONE, OP_VFO, OP_VFO_SET, OP_VFO_STEP, OP_POWER, OP_SQUELCH, OP_BANDWIDTH, \
+     OP_TONE, OP_MONITOR, OP_CLEAR_TEMP, OP_REPLY_CANCEL, OP_HOTSPOT_EXIT, OP_DMR_TARGET, OP_DMR_CONTACT, \
+@@ -240,6 +242,7 @@ OP_PA_KEYUP = 37
+ OP_VFO_SFR = 38
+ OP_P25 = 42
+ OP_NXDN = 43
++OP_CAPPLUS = 44
+ P25_TALKAROUND = {"auto": 0, "on": 1, "off": 2}
+ CHANNEL_MODES = {"fm": 0, "dmr": 1, "p25": 2, "nxdn": 3}
+ # The VFO's SFR role names (sfrRole_t, docs/spec/sfr.md 4): off, user, user of an ERDM repeater, repeater, ERDM style
+@@ -1469,6 +1472,11 @@ class DebugLink:
+         flags = (1 if rate9600 else 0) | (2 if unit_call else 0) | (4 if emergency else 0)
+         self.radio(OP_NXDN, struct.pack("<BBBHHH", flags, rx_ran, tx_ran, rx_gid, unit_id, tx_dst))
+ 
++    def capplus(self, on):
++        """The Capacity Plus rest channel observer (RADIO op 44; DM32-Trunking overlay, CONFIG_CAPPLUS_REST): observe the
++        DMR carrier the radio is fixed on (True) or end it (False). Receive only; the capplus view section shows it."""
++        self.radio(OP_CAPPLUS, bytes([1 if on else 0]))
++
+     def nxdn_settings_update(self, **kw):
+         """nxdn_settings with the settings in force (the nxdn view section) changed only where kw says."""
+         v = self.view(["nxdn"])
+@@ -2250,6 +2258,10 @@ def cmd_radio(link, a):
+             else:
+                 raise SystemExit(usage)
+         link.nxdn_settings_update(**kw)
++    elif op == "capplus":             # capplus on|off
++        if len(args) != 1 or args[0] not in ("on", "off"):
++            raise SystemExit("capplus on|off")
++        link.capplus(args[0] == "on")
+     elif op == "cc":                  # cc 0..15
+         link.dmr_fields(cc=num(0))
+     elif op == "ts":                  # ts 1|2
+-- 
+2.43.0
+

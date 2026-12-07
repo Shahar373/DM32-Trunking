@@ -3,6 +3,7 @@
 # The submodule itself is never touched: the copy is a local clone of it at the pin (objects shared, no network), with
 # its nested submodules cloned from the local ones, and this project's patch queue applied as commits.
 #   tools/overlay.sh NAME [DEST]      NAME: a folder of firmware/patches/ (rx-only); DEST default build/overlay/NAME
+#                                     A folder with a file BASE gets the queue BASE names applied first
 # Prints DEST. The commits use a fixed author, committer and date, so the same queue on the same pin always gives the
 # same commit hash, and so the same build stamp (upstream stamps the commit and its time).
 set -eu
@@ -28,8 +29,17 @@ git -C "$DEST" -c protocol.file.allow=always -c core.autocrlf=false submodule up
 export GIT_AUTHOR_NAME="DM32-Trunking overlay" GIT_AUTHOR_EMAIL="overlay@invalid" \
 	GIT_COMMITTER_NAME="DM32-Trunking overlay" GIT_COMMITTER_EMAIL="overlay@invalid" \
 	GIT_AUTHOR_DATE="2026-12-03T00:00:00Z" GIT_COMMITTER_DATE="2026-12-03T00:00:00Z"
-for p in "$QUEUE"/*.patch; do
-	git -C "$DEST" -c core.autocrlf=false am -q --keep-cr --committer-date-is-author-date "$p"
-done
+# A queue may extend another: a file BASE in it names the queue applied first (rx-only-capplus on rx-only-sysmgr)
+apply_queue() {
+	if [ -f "$1/BASE" ]; then
+		base=$ROOT/firmware/patches/$(tr -d ' \r\n' < "$1/BASE")
+		[ -d "$base" ] && [ "$base" != "$1" ] || { echo "overlay: $1/BASE names no other queue" >&2; exit 2; }
+		apply_queue "$base"
+	fi
+	for p in "$1"/*.patch; do
+		git -C "$DEST" -c core.autocrlf=false am -q --keep-cr --committer-date-is-author-date "$p"
+	done
+}
+apply_queue "$QUEUE"
 echo "overlay: $NAME on $pin -> $(git -C "$DEST" rev-parse HEAD)" >&2
 echo "$DEST"

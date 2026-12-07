@@ -8,6 +8,9 @@
 #     rx-only-sysmgr  firmware/patches/rx-only-sysmgr (the same no-RF patch, then the System Manager), rx-only-sysmgr.cfg
 #     rx-only-diag  the same tree, rx-only-diag.cfg: profile B, the modem's receive counters (research/29i)
 #     rx-only-freqdiag  the same tree, rx-only-freqdiag.cfg: profile C, B + the read-only frequency diagnostics (research/29j)
+#     rx-only-capplus  firmware/patches/rx-only-capplus (rx-only-sysmgr, then the Capacity Plus pilot), rx-only-capplus.cfg:
+#                   profile B + the pilot (research/30)
+#     rx-only-capplus-off  the same tree, rx-only-diag.cfg: profile B, the pilot's switch off
 #   --repro         build every variant a second time from a fresh copy at another path and compare SHA-256
 # Per variant in DIR/<variant>/: config, build log, warnings, memory regions, sections, largest symbols, stack check,
 # SHA-256, and for rx-only-lab the no-RF checks on the linked image (tools/check-no-rf.sh).
@@ -22,8 +25,8 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	--out) OUT=$2; shift 2 ;;
 	--repro) REPRO=1; shift ;;
-	full|minimal|rx-only-lab|rx-only-sysmgr|rx-only-diag|rx-only-freqdiag) VARIANTS="$VARIANTS $1"; shift ;;
-	*) echo "usage: $0 [--out DIR] [--repro] [full|minimal|rx-only-lab|rx-only-sysmgr|rx-only-diag|rx-only-freqdiag ...]" >&2; exit 2 ;;
+	full|minimal|rx-only-lab|rx-only-sysmgr|rx-only-diag|rx-only-freqdiag|rx-only-capplus|rx-only-capplus-off) VARIANTS="$VARIANTS $1"; shift ;;
+	*) echo "usage: $0 [--out DIR] [--repro] [full|minimal|rx-only-lab|rx-only-sysmgr|rx-only-diag|rx-only-freqdiag|rx-only-capplus|rx-only-capplus-off ...]" >&2; exit 2 ;;
 	esac
 done
 VARIANTS=${VARIANTS:-full minimal rx-only-lab rx-only-sysmgr rx-only-diag rx-only-freqdiag}
@@ -53,6 +56,9 @@ tree_for() {	# tree_for VARIANT COPY: the source tree to build in; COPY=1 makes 
 	rx-only-sysmgr|rx-only-diag|rx-only-freqdiag)
 		if [ "$2" = 1 ]; then "$ROOT/tools/overlay.sh" rx-only-sysmgr "$TMP/rx-only-sysmgr"
 		else "$ROOT/tools/overlay.sh" rx-only-sysmgr; fi ;;
+	rx-only-capplus|rx-only-capplus-off)
+		if [ "$2" = 1 ]; then "$ROOT/tools/overlay.sh" rx-only-capplus "$TMP/rx-only-capplus"
+		else "$ROOT/tools/overlay.sh" rx-only-capplus; fi ;;
 	*)
 		if [ "$2" = 1 ]; then
 			pin=$(tr -d ' \r\n' < "$ROOT/upstream/RadioFoundry.pin")
@@ -75,6 +81,8 @@ args_for() {
 	rx-only-sysmgr) cfg_args "$ROOT/firmware/configs/rx-only-sysmgr.cfg" ;;
 	rx-only-diag) cfg_args "$ROOT/firmware/configs/rx-only-diag.cfg" ;;
 	rx-only-freqdiag) cfg_args "$ROOT/firmware/configs/rx-only-freqdiag.cfg" ;;
+	rx-only-capplus) cfg_args "$ROOT/firmware/configs/rx-only-capplus.cfg" ;;
+	rx-only-capplus-off) cfg_args "$ROOT/firmware/configs/rx-only-diag.cfg" ;;
 	esac
 }
 
@@ -103,8 +111,14 @@ build() {	# build VARIANT NAME TREE: the build directory is named after VARIANT,
 	csky-elf-strip -g -o "$d/stripped.elf" "$img.elf"
 	(cd "$d" && sha256sum rfoundry_dm32.bin rfoundry_dm32.elf rfoundry_dm32.map stripped.elf > sha256.txt)
 	rm -f "$d/stripped.elf"
-	if [ "$v" = rx-only-lab ] || [ "$v" = rx-only-sysmgr ] || [ "$v" = rx-only-diag ] || [ "$v" = rx-only-freqdiag ]; then
+	if [ "$v" != full ] && [ "$v" != minimal ]; then
 		"$ROOT/tools/check-no-rf.sh" "$img.elf" > "$d/no-rf-check.txt" 2>&1 || { cat "$d/no-rf-check.txt" >&2; return 1; }
+	fi
+	# The lab images go to the radio through the 111-sector update window (0xC000..0x7B000, research/29c)
+	if [ "$v" != full ] && [ "$v" != minimal ]; then
+		n=$(wc -c < "$d/rfoundry_dm32.bin")
+		if [ "$n" -le 454656 ]; then echo "fits the 111-sector window: $n of 454656 B, $((454656 - n)) B left" > "$d/window.txt"
+		else echo "fw-variants: $name: $n B, over the 111-sector window (454656 B)" >&2; return 1; fi
 	fi
 	rm -rf "${tree:?}/$bdir"
 	echo "fw-variants: $name: $(head -1 "$d/sha256.txt" | cut -c1-16)... $(wc -c < "$d/rfoundry_dm32.bin") bytes"
@@ -122,6 +136,7 @@ trap 'rm -rf "$TMP"' EXIT
 	echo "upstream commit: $(git -C "$UP" rev-parse HEAD)"
 	echo "rx-only patch queue: $(cat "$ROOT"/firmware/patches/rx-only/*.patch | sha256sum | cut -d' ' -f1)"
 	echo "rx-only-sysmgr patch queue: $(cat "$ROOT"/firmware/patches/rx-only-sysmgr/*.patch | sha256sum | cut -d' ' -f1)"
+	echo "rx-only-capplus patch queue (after its BASE): $(cat "$ROOT"/firmware/patches/rx-only-capplus/*.patch | sha256sum | cut -d' ' -f1)"
 	echo "host: $(uname -srm)"
 } > "$OUT/toolchain.txt"
 for v in $VARIANTS; do
