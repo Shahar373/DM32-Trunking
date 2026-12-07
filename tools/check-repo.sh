@@ -71,6 +71,15 @@ if [ -f hardware/sysmgr-p109-kit/SYSMGR_P109_MANIFEST.txt ] \
 	&& ! grep -q '^approval-status: PROPOSED' hardware/sysmgr-p109-kit/SYSMGR_P109_MANIFEST.txt; then
 	echo "SYSMGR_P109_MANIFEST.txt no longer says approval-status: PROPOSED (approval needs a separate review)" >&2; fail=1
 fi
+# The Capacity Plus pilot's install (research/30): offline preparation only. No script that could write a radio, and
+# the manifest stays PROPOSED and PENDING until the base and the rollback are verified on the owner's files and the
+# install is reviewed and approved in writing
+bad=$(git ls-files 'hardware/capplus-kit/*' | grep -v -E '/(CAPPLUS_MANIFEST\.txt|README\.md)$' || true)
+[ -z "$bad" ] || { echo "hardware/capplus-kit holds more than its manifest and README (no write script yet):" >&2; echo "$bad" >&2; fail=1; }
+if [ -f hardware/capplus-kit/CAPPLUS_MANIFEST.txt ] && { ! grep -q '^approval-status: PROPOSED' hardware/capplus-kit/CAPPLUS_MANIFEST.txt \
+	|| ! grep -q '^verification-status: PENDING' hardware/capplus-kit/CAPPLUS_MANIFEST.txt; }; then
+	echo "CAPPLUS_MANIFEST.txt no longer says approval-status: PROPOSED and verification-status: PENDING" >&2; fail=1
+fi
 # The Tier III lab kit (research/29g) only reads, like the Windows lab kit: no write flag, no debug-link command but a
 # read; its Python runs the debug tool in one place (view_command, asserted to be "view")
 bad=$(git ls-files 'hardware/lab-kit/*.ps1' | xargs -r grep -n -E -i \

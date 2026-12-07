@@ -1,4 +1,4 @@
-From c89758e1abe7e88abe54242aec12bcc60cac391e Mon Sep 17 00:00:00 2001
+From b371d2ba40d1b0750ba93e2072b439dcda8bd9b0 Mon Sep 17 00:00:00 2001
 From: DM32-Trunking overlay <overlay@invalid>
 Date: Mon, 7 Dec 2026 00:00:00 +0000
 Subject: [PATCH] Capacity Plus: receive-only rest channel observer
@@ -33,12 +33,14 @@ With the switch off none of this is compiled: Tier III sets and clears
 the tap itself, as upstream does.
 
 Debug link: section capplus (44; dmrip moves to 45), RADIO op 44,
-t3m.diag 8. The radio task publishes the observer under a sequence
+t3m.diag 8; rfoundry_debug.py radio capplus on|off. The radio task publishes the observer under a sequence
 lock. capplus_obs.c refuses to build without RFOUNDRY_LAB_NO_RF=1.
 
 capplusTest: 21 named vectors, all 256 values of octet 2, the
 observer's rules, plain and under ASan/UBSan. capplusViewTest: the
-section with the switch and without.
+section with the switch and without. capplusCliTest.py: the command
+line through main() (op 44 with 1 or 0, a wrong value sends nothing,
+both views), the tool's section numbers against the firmware's.
 ---
  Makefile                                |   4 +
  config/features.mk                      |   8 +-
@@ -58,21 +60,23 @@ section with the switch and without.
  core/radio/radio_sm.c                   | 142 +++++++++++++
  core/radio/radio_sm.h                   |  12 ++
  core/radio/radio_task.c                 |   3 +
- docs/spec/capplus-rest.md               | 109 ++++++++++
+ docs/spec/capplus-rest.md               | 123 ++++++++++++
  docs/spec/debuglink.md                  |   6 +-
- tests/host/Makefile                     |  25 +++
+ tests/host/Makefile                     |  26 +++
+ tests/host/capplusCliTest.py            | 104 ++++++++++
  tests/host/capplusTest.c                | 252 ++++++++++++++++++++++++
  tests/host/capplusViewTest.c            |  95 +++++++++
  tests/host/radioCoreTest.c              |   3 +
  tests/host/t3ViewTest.c                 |   2 +-
- tools/rfoundry_debug.py                 |  14 +-
- 26 files changed, 1078 insertions(+), 10 deletions(-)
+ tools/rfoundry_debug.py                 |  16 +-
+ 27 files changed, 1198 insertions(+), 11 deletions(-)
  create mode 100644 core/debuglink/debuglink_view_capplus.c
  create mode 100644 core/dmr/capplus/capplus_obs.c
  create mode 100644 core/dmr/capplus/capplus_obs.h
  create mode 100644 core/dmr/capplus/capplus_rest.c
  create mode 100644 core/dmr/capplus/capplus_rest.h
  create mode 100644 docs/spec/capplus-rest.md
+ create mode 100644 tests/host/capplusCliTest.py
  create mode 100644 tests/host/capplusTest.c
  create mode 100644 tests/host/capplusViewTest.c
 
@@ -986,10 +990,10 @@ index c66b33db..e22650ad 100644
  {
 diff --git a/docs/spec/capplus-rest.md b/docs/spec/capplus-rest.md
 new file mode 100644
-index 00000000..29d5ad66
+index 00000000..9da5ccb9
 --- /dev/null
 +++ b/docs/spec/capplus-rest.md
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,123 @@
 +<!-- SPDX-License-Identifier: MIT -->
 +<!-- Copyright (c) 2026 The DM32-Trunking Authors -->
 +# Capacity Plus rest channel observer (receive-only pilot)
@@ -1041,12 +1045,15 @@ index 00000000..29d5ad66
 +| queued after the context began (the queue's event number, `dmr_call_rx_seq`, not below the context's mark) | stale | `stale` |
 +| BS sync, the context's color code, slot 0-2 (0: unknown, accepted) | foreign | `foreign` |
 +| a Site Status candidate (12 octets, octets 0 and 1 as in 2) | ignored | none |
-+| the modem's CRC flag | CRC bad | `chip_crc_bad` |
++| the modem's flag (`crc_ok`: for a CSBK, the HR_C7000's CRC-16 **or** slot type Golay error bit) | CRC bad | `chip_crc_bad` |
 +| the CRC checked in software (run even when the modem flagged it) | CRC bad | `sw_crc_bad` |
 +| F set | continuation | `continuations` |
 +| LSN 1-4 | unsupported | `unsupported` |
 +
-+`candidates` counts the bursts that pass the candidate check. One burst can raise both CRC counters. Only a burst that
++`candidates` counts the bursts that pass the candidate check. One burst can raise both CRC counters. The modem's flag
++covers the slot type's Golay check as well as the CRC: `chip_crc_bad` alone does not say which failed. Read it with the
++`dmr_rx` section (`CONFIG_DMR_RX_STATS`): `dmrrx.err_crc16` and `dmrrx.err_golay` count the modem's own error bits,
++over every burst kind. Only a burst that
 +passes every check updates the observation: the LSN, the carrier and slot it was heard on, and the time. Anything else
 +changes none of them.
 +
@@ -1075,7 +1082,16 @@ index 00000000..29d5ad66
 +## 5. Debug link
 +
 +The `capplus` section (44): [debuglink.md](debuglink.md) 3.7. The radio task publishes the observer under a sequence
-+lock; the view reads a consistent copy. Example while observing:
++lock; the view reads a consistent copy. From the host, with this tree's `tools/rfoundry_debug.py` (upstream's has no
++`capplus` op or section):
++
++```
++rfoundry_debug.py radio capplus on
++rfoundry_debug.py view --section capplus --section dmr_rx
++rfoundry_debug.py radio capplus off
++```
++
++Example while observing:
 +
 +```
 +cp.built=1
@@ -1097,10 +1113,12 @@ index 00000000..29d5ad66
 +## 6. Tests
 +
 +`tests/host/capplusTest.c` (the decoder's synthetic vectors, every value of octet 2, the observer's rules; also under
-+ASan and UBSan), `tests/host/capplusViewTest.c` (the section with the switch and without). The pilot through the radio
++ASan and UBSan), `tests/host/capplusViewTest.c` (the section with the switch and without), `tests/host/capplusCliTest.py`
++(`rfoundry_debug.py radio capplus on|off` and `view --section capplus --section dmr_rx` through `main()`, the tool's
++section numbers against the firmware's). The pilot through the radio
 +core, the call stack and the modem driver is tested in the DM32-Trunking repository (`tests/capplus`).
 diff --git a/docs/spec/debuglink.md b/docs/spec/debuglink.md
-index f6214c0c..f587a2e3 100644
+index f6214c0c..4a2ef8e8 100644
 --- a/docs/spec/debuglink.md
 +++ b/docs/spec/debuglink.md
 @@ -382,11 +382,12 @@ short. View 5: the `cps.*` and `cpsf.*` keys moved from `storage` to `cps` (27),
@@ -1113,7 +1131,7 @@ index f6214c0c..f587a2e3 100644
  | 42 | `dmr_rx` | the DMR modem's own receive counters (DM32-Trunking overlay, `CONFIG_DMR_RX_STATS`; other builds `dmrrx.built=0` and nothing else; `dmrrx.have=0` when the board's modem keeps none), counted by the driver as it takes each burst, before any protocol looks at it, and cleared with the driver's counters (RESET_COUNTERS, start): `dmrrx.built have` (1) `dmrrx.in_sync` (a usable burst since the receiver last started over), `dmrrx.ticks` (slot ticks) `bursts` (bursts framed, a sync found, whatever happens to them next) `acquired` (receptions begun: the first usable burst after a restart) `lost` (receptions over for want of bursts) `stale` (restarts with no burst since the one before) `restarts late_entry abnormal`, by kind `voice lc_header terminator csbk data idle unusable`, `crc_bad` (delivered with the modem's verdict failed), each check the modem reports failed, per burst, `err_crc8 err_golay err_qr err_cs err_crc16 err_rs err_block`, `overflow` (events the driver dropped for a full queue), of the `unusable` bursts (`t3m.diag` 7) `usbd` (data sync, data type 11, a standard Unified Single Block Data burst the driver doesn't pass on) `dt_reserved` (data sync, data types 12 to 15) `rc` (the reverse channel sync type), `last_flags` (the last burst's failed checks, hex: b0 block, b1 RS, b2 CRC-16, b3 checksum, b4 QR, b5 Golay, b6 CRC-8) `last_cc last_ts` (-1 none), `analog_init` (the analog control word the platform wrote at modem set-up; a value written, not a register read) and the core's `rssi_dbm noise` again. Counts, the modem's flags and dBm only: no address, no payload, no frequency. Diagnostics only: the driver takes what it took before |
  | 43 | `freq_diag` | frequency diagnostics, read only (DM32-Trunking overlay, `CONFIG_FREQ_DIAG`; other builds `freqdiag.built=0` and nothing else): viewing the section takes a sample through `hal_radio_t.freq_sample`, at most every 250 ms (sooner: the last sample, `rate_limited` counts it), and nothing runs while no host asks. The board reads its chips only in digital receive, tuned, not transmitting and not asleep. `freqdiag.built ver have` (`ver` the key set's version, 1; `have` 0: the board gives no sample), raw words as read (0 when not read, `raw_flags` says which were: b0 phase, b1 status, b2 AFC word, b3 lock bit set, b4 the receiver changed during the sample) `freqdiag.state` (`rx`, `not_digital`, `not_tuned`, `tx`, `asleep`, `no_rf`, `none` before the first) `raw_flags phase_raw phase_reread_raw` (the modem's AF phase register, then the same read again at once: a register that clears when read shows a narrower second word) `phase_reserved` (bits outside the documented fields) `afc_reg` (the RF chip's register a driver names as AFC control: raw, its meaning not verified) `afc_status_raw` (the RF chip's status word), derived values in counts `freqdiag.phase_max phase_min` (signed) `phase_center` ((max + min) / 2, half away from zero) `phase_amplitude` ((max - min) / 2) `phase_limit` (the largest magnitude the phase can read at the modem's AF gain, inferred; 0 not known) `phase_clip` (`none`, `max`, `min`, `both`: which extreme is at the limit; `max` alone makes the center a lower bound, `min` alone an upper bound) `pll_locked` (1, 0, -1 not read), and the verdict `freqdiag.valid reason` (`ok`, `no_sample`, `no_hook`, `state`, `race`, `settling` (under 100 ms since a tune or mode change), `no_phase`, `reserved`, `order`, `pll`, `clipped` (an extreme at the limit, a range pinned there included), `no_af` (range under 32 counts away from the limits), `stale` (over 2 s old)) `sample_age_ms ms_since_tune samples invalid_samples rate_limited` (counts saturate) `user_trim_ppb` (the Freq trim setting). No key is in Hz: one phase count is not a known number of Hz. No frequency, address or payload. Diagnostics only: nothing is written, nothing is tuned |
 -| 44 | `dmrip` | the debug link over the air (7), only in builds with `CONFIG_DEBUGLINK_DMRIP` (other builds answer the section number with BAD_ARG, out of range): `dmrip.built` (1) `dmrip.id` (the DMR ID the radio answers to) `dmrip.port dmrip.key` (`uid`, `set` or `none`) `dmrip.session dmrip.counter`, counters `dmrip.rx busy bad_auth not_ours old repeats gone refused answered chunks dropped hello`, and the detour runner `detour.phase` (0 idle, 1 arming, 2 clear, 3 running, 4 returning) `detour.left_ms detour.items detour.failed detour.result detour.runs` |
-+| 44 | `capplus` | the Capacity Plus rest channel observer, receive only (DM32-Trunking overlay, `CONFIG_CAPPLUS_REST`; other builds `cp.built=0` and nothing else; [capplus-rest.md](capplus-rest.md) 5): `cp.built` (1) `cp.state` (`off` not asked for, `wait` asked for but the radio is not on a fixed DMR carrier, `tier3` a Tier III engine has the tap, `on` observing) `cp.tap` (who has the call stack's RX tap: `none`, `capplus`, `tier3`) `cp.valid` (1: an observation since the context began), the last observation `cp.rest_lsn` (1-4, `none` without one) and with one `cp.single_block` (L set with F) `cp.src_hz` (the carrier it was heard on) `cp.src_ts` (the slot it was heard on: `1`, `2`, `unknown`; not the LSN's slot) `cp.age_ms`, the context `cp.ctx_hz ctx_cc` (0 none), and the session's counts `cp.candidates` (Site Status candidates with BS sync, our color code, in context) `observations` (accepted) `chip_crc_bad` (candidates the modem flagged) `sw_crc_bad` (candidates whose CSBK CRC failed in software; one burst may raise both) `continuations unsupported` (LSN outside 1-4) `foreign` (CSBKs without BS sync, another color code, a slot out of range) `stale` (CSBKs queued before the context changed) `resets` (observations cleared). An LSN is the system's logical slot number; its frequency and slot are not known to the radio. No address, no payload |
++| 44 | `capplus` | the Capacity Plus rest channel observer, receive only (DM32-Trunking overlay, `CONFIG_CAPPLUS_REST`; other builds `cp.built=0` and nothing else; [capplus-rest.md](capplus-rest.md) 5): `cp.built` (1) `cp.state` (`off` not asked for, `wait` asked for but the radio is not on a fixed DMR carrier, `tier3` a Tier III engine has the tap, `on` observing) `cp.tap` (who has the call stack's RX tap: `none`, `capplus`, `tier3`) `cp.valid` (1: an observation since the context began), the last observation `cp.rest_lsn` (1-4, `none` without one) and with one `cp.single_block` (L set with F) `cp.src_hz` (the carrier it was heard on) `cp.src_ts` (the slot it was heard on: `1`, `2`, `unknown`; not the LSN's slot) `cp.age_ms`, the context `cp.ctx_hz ctx_cc` (0 none), and the session's counts `cp.candidates` (Site Status candidates with BS sync, our color code, in context) `observations` (accepted) `chip_crc_bad` (candidates the modem flagged: its CRC-16 or the slot type's Golay failed, as in the `dmr_rx` section's `dmrrx.err_crc16` and `err_golay`) `sw_crc_bad` (candidates whose CSBK CRC failed in software; one burst may raise both) `continuations unsupported` (LSN outside 1-4) `foreign` (CSBKs without BS sync, another color code, a slot out of range) `stale` (CSBKs queued before the context changed) `resets` (observations cleared). An LSN is the system's logical slot number; its frequency and slot are not known to the radio. No address, no payload |
 +| 45 | `dmrip` | the debug link over the air (7), only in builds with `CONFIG_DEBUGLINK_DMRIP` (other builds answer the section number with BAD_ARG, out of range): `dmrip.built` (1) `dmrip.id` (the DMR ID the radio answers to) `dmrip.port dmrip.key` (`uid`, `set` or `none`) `dmrip.session dmrip.counter`, counters `dmrip.rx busy bad_auth not_ours old repeats gone refused answered chunks dropped hello`, and the detour runner `detour.phase` (0 idle, 1 arming, 2 clear, 3 running, 4 returning) `detour.left_ms detour.items detour.failed detour.result detour.runs` |
  
  With `CONFIG_KEY_ASSIGN` and at least one assignable key, `link` also reports `key.first.bit` (the first
@@ -1127,10 +1145,10 @@ index f6214c0c..f587a2e3 100644
  Op 23 (`DL_OP_TONE_BURST`) now gives the error beep when refused on a DMR channel, in hotspot mode or without
  `tx_tone`, instead of silently doing nothing.
 diff --git a/tests/host/Makefile b/tests/host/Makefile
-index 9633eea5..8665ecd0 100644
+index 9633eea5..f2d7f39a 100644
 --- a/tests/host/Makefile
 +++ b/tests/host/Makefile
-@@ -930,6 +930,31 @@ run-t3view: t3ViewTest t3ViewTestMgr t3ViewTestMgrRx dmrRxViewTest dmrRxViewTest
+@@ -930,6 +930,32 @@ run-t3view: t3ViewTest t3ViewTestMgr t3ViewTestMgrRx dmrRxViewTest dmrRxViewTest
  	./dmrRxViewTestOff
  .PHONY: run-t3view
  
@@ -1157,11 +1175,122 @@ index 9633eea5..8665ecd0 100644
 +	ASAN_OPTIONS=detect_leaks=0 ./capplusTestSan
 +	./capplusViewTest
 +	./capplusViewTestOff
++	python3 -B capplusCliTest.py
 +.PHONY: run-capplus
 +
  # The debug link's hardware options command (core/debuglink/debuglink_hwopt.c), with options and without
  TESTS   += hwoptTest hwoptTestNone
  HWOPTT  := hwoptTest.c $(CORE)/debuglink/debuglink_hwopt.c $(CORE)/debuglink/dl_fmt.c
+diff --git a/tests/host/capplusCliTest.py b/tests/host/capplusCliTest.py
+new file mode 100644
+index 00000000..08a666bb
+--- /dev/null
++++ b/tests/host/capplusCliTest.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: MIT
++# Copyright (c) 2026 The DM32-Trunking Authors
++"""tools/rfoundry_debug.py, the Capacity Plus pilot's command line (DM32-Trunking overlay, docs/spec/capplus-rest.md):
++through main() with a stand-in link that records each request and answers GET_VIEW, nothing opened. `radio capplus
++on|off` sends RADIO op 44 with 1 or 0, a wrong value sends nothing; `view --section capplus --section dmr_rx` asks for
++both sections by the firmware's numbers and prints their keys. Run by `make -C tests/host run-capplus`."""
++import contextlib
++import io
++import os
++import re
++import struct
++import sys
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
++import rfoundry_debug as rd  # noqa: E402
++
++fails = 0
++
++
++def check(ok, what):
++    global fails
++    if not ok:
++        fails += 1
++        print(f"FAIL {what}")
++
++
++SECTIONS = {
++    "capplus": "section=capplus\ncp.built=1\ncp.state=on\ncp.tap=capplus\ncp.valid=1\ncp.rest_lsn=3\n"
++               "cp.candidates=12\ncp.observations=10\ncp.chip_crc_bad=1\ncp.sw_crc_bad=1\n",
++    "dmr_rx": "section=dmr_rx\ndmrrx.csbk=14\ndmrrx.err_crc16=1\ndmrrx.err_golay=0\n",
++}
++
++
++class FakeLink(rd.DebugLink):
++    """The real DebugLink above request(): every request is recorded, GET_VIEW answers SECTIONS, the rest OK"""
++    log = []
++
++    def __init__(self, port=None, timeout=1.0, s=None, dmrip_key=None):
++        self.port, self.timeout, self.air, self.packed_shots = str(port), timeout, False, None
++
++    def close(self):
++        pass
++
++    def request(self, cmd, payload=b"", timeout=None, busy_wait=2.0):
++        FakeLink.log.append((cmd, bytes(payload)))
++        if cmd == rd.GET_VIEW:
++            name = rd.VIEW_SECTIONS[payload[0]]
++            return rd.ST_OK, struct.pack("<IB", 1234, payload[0] + 1) + SECTIONS.get(name, f"section={name}\n").encode()
++        return rd.ST_OK, b""
++
++
++def run(*argv):
++    """(exit code or None, stdout, requests) of main(argv)"""
++    FakeLink.log = []
++    out = io.StringIO()
++    code = None
++    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
++        try:
++            code = rd.main(["--port", "COM4", *argv])
++        except SystemExit as e:
++            code = e.code if e.code is not None else 0
++    return code, out.getvalue(), list(FakeLink.log)
++
++
++rd.DebugLink = FakeLink
++
++# The section numbers: the tool's list against the firmware's table (core/debuglink/debuglink_view.c)
++src = open(os.path.join(HERE, "..", "..", "core", "debuglink", "debuglink_view.c")).read()
++table = re.search(r"section_names\[DL_VIEW_COUNT\]\s*=\s*\{(.*?)\};", src, re.S).group(1)
++table = re.sub(r"#if[^\n]*\n|#endif[^\n]*\n", "", table)  # dmrip, the only conditional entry, is last in both
++fw = re.findall(r'"([a-z0-9_]+)"', table)
++check(fw == rd.VIEW_SECTIONS[:len(fw)], "the tool's VIEW_SECTIONS against the firmware's section_names")
++check(rd.VIEW_SECTIONS.index("capplus") == 44 and fw[44] == "capplus", "capplus is section 44")
++check(rd.OP_CAPPLUS == 44, "RADIO op 44")
++
++# radio capplus on / off: one RADIO request each, op 44 then 1 or 0
++code, _, log = run("radio", "capplus", "on")
++check(not code, f"radio capplus on: exit {code}")
++check(log == [(rd.RADIO, bytes([44, 0x01]))], f"radio capplus on sent {log}")
++code, _, log = run("radio", "capplus", "off")
++check(not code, f"radio capplus off: exit {code}")
++check(log == [(rd.RADIO, bytes([44, 0x00]))], f"radio capplus off sent {log}")
++
++# A wrong value, none or two: refused, nothing sent
++for bad in (("radio", "capplus", "1"), ("radio", "capplus", "ON"), ("radio", "capplus"), ("radio", "capplus", "on", "off")):
++    code, _, log = run(*bad)
++    check(code not in (None, 0), f"{' '.join(bad)}: exit {code}, want a refusal")
++    check(log == [], f"{' '.join(bad)} sent {log}")
++
++# Both sections in one view, by their numbers, every key printed
++code, out, log = run("view", "--section", "capplus", "--section", "dmr_rx")
++check(not code, f"view: exit {code}")
++check(log == [(rd.GET_VIEW, bytes([44])), (rd.GET_VIEW, bytes([rd.VIEW_SECTIONS.index("dmr_rx")]))], f"view sent {log}")
++for k in ("cp.state=on", "cp.rest_lsn=3", "cp.candidates=12", "cp.observations=10", "cp.chip_crc_bad=1",
++          "cp.sw_crc_bad=1", "dmrrx.err_crc16=1", "dmrrx.err_golay=0"):
++    check(k in out.splitlines(), f"view printed no {k}")
++check(all(not k.startswith("section=") for k in out.splitlines()), "view printed a section= line")
++code, out, _ = run("view", "--section", "capplus", "--section", "dmr_rx", "--json")
++check(not code and '"cp.rest_lsn": "3"' in out and '"dmrrx.err_golay": "0"' in out, f"view --json: {out!r}")
++
++print(f"capplusCliTest: {'all passed' if fails == 0 else f'{fails} failure(s)'}")
++sys.exit(1 if fails else 0)
 diff --git a/tests/host/capplusTest.c b/tests/host/capplusTest.c
 new file mode 100644
 index 00000000..85b3fb82
@@ -1549,7 +1678,7 @@ index 9449d664..52f23a56 100644
  	      has(text, "t3m.no_id=") && has(text, "t3m.radio_id_set=0") && has(text, "t3m.staged_own_id_set=1"));
  	// ... and the receive chain's (t3_rx_diag), every count at its widest and the levels at their longest
 diff --git a/tools/rfoundry_debug.py b/tools/rfoundry_debug.py
-index 539a4cc9..5a462438 100644
+index 539a4cc9..edad1a48 100644
 --- a/tools/rfoundry_debug.py
 +++ b/tools/rfoundry_debug.py
 @@ -21,6 +21,8 @@
@@ -1601,6 +1730,15 @@ index 539a4cc9..5a462438 100644
      elif op == "cc":                  # cc 0..15
          link.dmr_fields(cc=num(0))
      elif op == "ts":                  # ts 1|2
+@@ -3198,7 +3210,7 @@ def main(argv=None):
+                                   "monitor", "clear", "reply-cancel", "hotspot-exit", "target", "contact", "call-back",
+                                   "target-clear", "privacy", "scan", "scan-vfo", "beep", "burst", "set", "usb",
+                                   "usb-settings", "ppp", "vibrate", "mode", "cc", "ts", "sfr", "copy-vfo", "voice-test", "dtmf",
+-                                  "tx-limit", "tx-drive", "pa-keyup", "pa-sweep", "pa-keyrun", "p25", "nxdn"])
++                                  "tx-limit", "tx-drive", "pa-keyup", "pa-sweep", "pa-keyrun", "p25", "nxdn", "capplus"])
+     p.add_argument("args", nargs="*")
+     p = sub.add_parser("data", help="DMR data: sms, call alert, radio check, settings, inbox")
+     p.add_argument("op", choices=["sms", "alert", "check", "settings", "inbox", "read", "emergency", "em-settings",
 -- 
 2.43.0
 

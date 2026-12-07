@@ -12,6 +12,8 @@
 - [lab-kit/](lab-kit/README.md): the Tier III receive lab kit (Phase 10.7): synthetic signals, offline verification,
   read-only counter collection and comparison, the test matrix, the bench approval. Hebrew guide
   [LAB_GUIDE_HE.md](lab-kit/LAB_GUIDE_HE.md). Offline parts run; the bench needs approval.
+- [capplus-kit/](capplus-kit/README.md): the Capacity Plus pilot install (research/30): manifest and offline
+  preparation only, PROPOSED and PENDING VERIFICATION; no script writes a radio.
 - Upstream's hardware reference: `upstream/RadioFoundry/docs/spec/hardware-dm32.md`, `modem-hrc7000.md`,
   `codec-dm32.md`, and the bring-up checklist `docs/testing/dm32-bringup.md`.
 
